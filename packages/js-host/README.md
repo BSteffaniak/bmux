@@ -198,8 +198,22 @@ What else differs from Node:
 - More than three streams and sockets as `stdio` throw.
 - `fork` and `spawn` with `'ipc'` work with Node as the other end, too, but not on Windows: there
   they throw for other programs than `bmux js`, and a script that Node started has no
-  `process.send`. Sending a socket or server throws. One that Node sends does not arrive, which Node
-  warns of; the messages after it do.
+  `process.send`.
+- `send` takes a `net.Socket` or a `net.Server`, with `keepOpen`, and what arrives is one. Where this
+  differs from Node:
+  - What came over a socket and was not read by the script goes along, and what the script wrote
+    before is sent first. Node loses the one, and may lose the other. Until the other side of the
+    connection took that, later messages wait. If the program at the other end is Node, a socket of
+    which something was read already stays here, with an `ERR_INVALID_HANDLE_TYPE`.
+  - A server that sent a connection to another program does not wait for its end when it closes,
+    nor does `getConnections` count it. A Node that sent it to `bmux js` waits in vain.
+  - Sockets of `dgram`, connections of a server of `http` before they are upgraded, and on Windows
+    what has a path cannot be sent. A server of `http` arrives as one of `net`, as in Node.
+  - `httpServer.emit('connection', socket)` does not serve that socket.
+  - A restricted program gets only what it could open: a server needs the permission to listen at
+    its port. For a connection, that for its own port is enough, or that for the network, since the
+    system does not say which side opened it. With a path, those for that path count. Of all others
+    a warning tells, and the message comes without.
 - `fork` passes on the options before the script (`process.execArgv`), such as `--permission` and
   `--max-heap`, but only if `execPath` is `process.execPath`.
 - The channel is always a descriptor of its own, whatever the place of `'ipc'` in `stdio`:

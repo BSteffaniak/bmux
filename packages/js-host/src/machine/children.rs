@@ -78,6 +78,8 @@ pub struct Plan {
     #[cfg_attr(not(unix), expect(dead_code, reason = "only Unix has these"))]
     pub group: Option<u32>,
     pub streams: [Leads; 3],
+    /// Whether it is this program again, as far as that is known.
+    pub is_own: bool,
     /// How the messages of its channel to the script are written, if it has one.
     pub channel: Option<Messages>,
 }
@@ -308,10 +310,7 @@ impl Side {
             let written = match self {
                 Self::In(pipe) => (&**pipe).write(bytes),
                 #[cfg(unix)]
-                Self::Channel(socket, _) => guest.as_ref().map_or_else(
-                    || (&**socket).write(bytes),
-                    |guest| sharing::write_with(socket, bytes, guest),
-                ),
+                Self::Channel(socket, _) => write_along(socket, bytes, &guest),
                 #[cfg(windows)]
                 Self::Writer(pipe) => (&**pipe).write(bytes),
                 _ => return Err(io::ErrorKind::Unsupported.into()),
@@ -375,6 +374,15 @@ impl Side {
         }
         Ok(())
     }
+}
+
+/// Writes once, with `guest` along if there is one.
+#[cfg(unix)]
+fn write_along(channel: &UnixStream, bytes: &[u8], guest: &Guest) -> io::Result<usize> {
+    guest.as_ref().map_or_else(
+        || (&*channel).write(bytes),
+        |guest| sharing::write_with(channel, bytes, guest),
+    )
 }
 
 /// Whether it is no error of the pipe, but to be tried again.
@@ -481,14 +489,23 @@ impl Pipe {
 
     /// Writes what there is room for now and returns how much that was: nothing while something
     /// else has yet to be written before it. [`Pipe::write`] tells of errors.
-    pub fn write_now(&self, bytes: &[u8]) -> usize {
+    ///
+    /// If anything was written, so was `guest`.
+    #[cfg_attr(not(unix), allow(clippy::trivially_copy_pass_by_ref))]
+    pub fn write_now(
+        &self,
+        bytes: &[u8],
+        #[cfg_attr(not(unix), allow(unused_variables))] guest: &Guest,
+    ) -> usize {
         // What the thread wrote before is in the pipe then.
         if self.unwritten.load(Ordering::Acquire) > 0 {
             return 0;
         }
         let written = match &self.direct {
             Some(Direct::In(pipe)) => (&**pipe).write(bytes),
-            #[cfg(any(unix, windows))]
+            #[cfg(unix)]
+            Some(Direct::Channel(channel)) => write_along(channel, bytes, guest),
+            #[cfg(windows)]
             Some(Direct::Channel(channel)) => (&**channel).write(bytes),
             None => Ok(0),
         };
@@ -497,7 +514,7 @@ impl Pipe {
 
     /// Writes all of it. Nobody hears whether that worked.
     pub fn write_unheard(&self, mut bytes: Vec<u8>) {
-        bytes.drain(..self.write_now(&bytes));
+        bytes.drain(..self.write_now(&bytes, &None));
         if !bytes.is_empty() {
             self.unwritten.fetch_add(1, Ordering::Relaxed);
             self.ask(Job::WriteUnheard(bytes));
@@ -637,7 +654,8 @@ fn open_channel(
     command: &mut Command,
     plan: &Plan,
 ) -> io::Result<Option<(Channel, impl Sized + use<>)>> {
-    let open = |messages| super::channel::open(command, messages);
+    let is_own = plan.is_own;
+    let open = |messages| super::channel::open(command, messages, is_own);
     plan.channel.map(open).transpose()
 }
 

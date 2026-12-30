@@ -1,5 +1,6 @@
 //! That nothing gets past the permissions.
 #![allow(clippy::disallowed_methods)] // One test reads the sources.
+#![allow(clippy::disallowed_types)] // Sockets that others would send.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,7 +13,7 @@ use bmux_js_resolve::FileKind;
 
 use super::datagrams::{Berth, Datagrams, Group, Options, Setting};
 use super::files::{Change, Copy, Flags, Subject};
-use super::sharing::Guests;
+use super::sharing::Shared;
 use super::sockets::{Listener, Listening, Spot};
 use super::tasks::Pool;
 use super::{Failure, Machine};
@@ -139,11 +140,10 @@ fn needed(name: &str) -> Need {
     match name {
         "kill" | "set_priority" | "spawn" => Need::ChildProcess,
         "start_thread" => Need::Worker,
-        "network" | "connecting" | "look_up" | "way" | "asking" | "listed_names"
-        | "name_servers" | "sending" | "connect_datagrams" | "set_datagrams" | "join_group" => {
-            Need::Network
-        }
-        "datagrams" | "listen" | "serve" | "share" | "want_shared" | "given_shared" => Need::Listen,
+        "take_connection" | "network" | "connecting" | "look_up" | "way" | "asking"
+        | "listed_names" | "name_servers" | "sending" | "connect_datagrams" | "set_datagrams"
+        | "join_group" => Need::Network,
+        "datagrams" | "listen" | "serve" | "share" | "may_share" | "take_server" => Need::Listen,
         "make_directory" | "make_directories" | "remove_directory" | "remove_file"
         | "remove_all" | "symbolic_link" | "change" => Need::Write,
         _ => Need::Read,
@@ -283,7 +283,13 @@ fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
         }
     }
     let port = || Spot::Port(Some(std::net::Ipv4Addr::LOCALHOST.into()), 0);
-    let guests = Guests::default();
+    let socket = || {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        Shared::unknown(socket.into())
+    };
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = std::net::TcpStream::connect(server.local_addr().unwrap()).unwrap();
+    let connection = Shared::unknown(client.into());
     let none = Path::new("/closed/none");
     let copy = Copy {
         exclusive: false,
@@ -302,11 +308,13 @@ fn files_refused(machine: &Machine) -> Vec<(&'static str, Denied)> {
         ("name_servers", machine.name_servers().unwrap_err()),
         ("listen", why(listen(machine, 0))),
         ("share", why(machine.share(port(), LISTENING))),
-        ("want_shared", why(machine.want_shared(&guests, &port()))),
+        ("may_share", why(machine.may_share(&port()))),
+        ("take_server", why(machine.take_server(&socket(), None))),
         (
-            "given_shared",
-            why(machine.given_shared(&guests, "", port())),
+            "take_server",
+            why(machine.take_server(&socket(), Some(port()))),
         ),
+        ("take_connection", why(machine.take_connection(&connection))),
         ("datagrams", why(open_datagrams(machine, bound(0)))),
         ("serve", why(serve(machine, 0))),
         ("open", why(machine.open(none, Flags(0), 0))),
@@ -357,6 +365,7 @@ fn a_plan() -> super::children::Plan {
         user: None,
         group: None,
         streams: [super::children::Leads::Nowhere; 3],
+        is_own: false,
         channel: None,
     }
 }

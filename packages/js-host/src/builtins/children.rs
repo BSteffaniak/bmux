@@ -14,6 +14,7 @@ use crate::host::State;
 use crate::machine::channel::{Channel, Messages};
 use crate::machine::children::{Bounds, Broken, Child, End, KILL, Leads, Pipe, Plan, Started};
 use crate::machine::files::error_number;
+use crate::machine::sharing::Guest;
 #[cfg(unix)]
 use crate::machine::sharing::Shared;
 use crate::machine::tasks::Reply;
@@ -46,8 +47,10 @@ fn plan(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Plan> {
         let at = pair.get(1..)?.find('=')? + 1;
         Some((pair.get(..at)?.to_string(), pair.get(at + 1..)?.to_string()))
     });
+    let file = text(rt, args, 0)?;
     Ok(Plan {
-        file: text(rt, args, 0)?,
+        is_own: state.program.is_own(&file),
+        file,
         name: text(rt, args, 1)?,
         args: list(rt, args, 2)?,
         env: env.collect(),
@@ -80,16 +83,18 @@ fn end(rt: &mut Runtime, end: End) -> Value {
     Value::Object(rt.new_array(vec![code, signal]))
 }
 
-/// `[what reads, what writes, whether messages are "advanced"]`: the first two are pipes.
+/// `[what reads, what writes, whether messages are "advanced", the process at the other end]`: the
+/// first two are pipes, and the last is there if it started this one and is `bmux js`.
 /// With them comes the second.
 fn both(rt: &mut Runtime, state: &State, channel: Channel) -> (Value, Rc<Pipe>) {
     let roots = rt.root_table();
     let is_advanced = channel.messages == Messages::Advanced;
+    let peer = channel.peer.map_or(Value::Undefined, Value::from);
     let ends = Pipe::both(channel).map(Rc::new);
     let writer = Rc::clone(&ends[1]);
     let ends = ends.map(|end| roots.root(state.held.add(rt, end)));
     let ends = ends.iter().map(bmux_js::host::Rooted::value);
-    let all = ends.chain([Value::Bool(is_advanced)]).collect();
+    let all = ends.chain([Value::Bool(is_advanced), peer]).collect();
     (Value::Object(rt.new_array(all)), writer)
 }
 
@@ -107,6 +112,20 @@ fn on_pipe<T: Send + 'static, A: FnOnce(&Pipe, Reply<T>)>(
             act(&pipe, reply);
         }
     }
+}
+
+/// What goes along with bytes: the socket that is the third argument, on Unix.
+#[cfg_attr(
+    not(unix),
+    allow(clippy::missing_const_for_fn, clippy::unnecessary_wraps)
+)]
+fn guest(rt: &Runtime, state: &State, args: &[Value]) -> std::io::Result<Guest> {
+    #[cfg(unix)]
+    if let Some(shared) = state.held.get::<Shared>(rt, args.get(2)) {
+        return shared.guest();
+    }
+    let _ = (rt, state, args);
+    Ok(None)
 }
 
 /// Why a script does not go on, or an error of the system.
@@ -275,13 +294,32 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
                 rt.new_uint8_array_of(piece)
             },
         );
-        // `(pipe, bytes)`: how many of them there was room for. `write` is for the others.
+        // `(reader of a channel, description)`: the socket that came with a message, if there is one.
+        define.now("arrived", |rt, state, args| {
+            let about = text(rt, args, 1)?;
+            let channel = state.held.get::<Pipe>(rt, args.first());
+            let shared = channel.and_then(|channel| channel.guests.next(&about));
+            Ok(shared.map_or(Value::Undefined, |shared| {
+                state.held.add(rt, Rc::new(shared))
+            }))
+        });
+        // `(reader)`: closes the sockets that no message told of.
+        define.now("forgetArrived", |rt, state, args| {
+            if let Some(channel) = state.held.get::<Pipe>(rt, args.first()) {
+                channel.guests.forget();
+            }
+            Ok(Value::Undefined)
+        });
+        // `(pipe, bytes, shared or undefined)`: how many of the bytes there was room for. `write` is
+        // for the others. The socket went along if there were any.
         define.now("writeNow", |rt, state, args| {
             let pipe = state.held.get::<Pipe>(rt, args.first());
             let bytes = args.get(1).and_then(|bytes| rt.bytes_of(bytes));
+            let guest = guest(rt, state, args);
             let count = pipe
                 .zip(bytes)
-                .map_or(0, |(pipe, bytes)| pipe.write_now(&bytes));
+                .zip(guest.ok())
+                .map_or(0, |((pipe, bytes), guest)| pipe.write_now(&bytes, &guest));
             #[allow(clippy::cast_precision_loss)] // No array is that long.
             Ok(Value::Number(count as f64))
         });
@@ -291,16 +329,10 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
             |rt, state, args| {
                 let bytes = copied(rt, args.get(1))?;
                 rt.want_room(bytes.len())?;
-                #[cfg(unix)]
-                let guest = match (state.held.get::<Shared>(rt, args.get(2)))
-                    .map(|shared| shared.guest())
-                    .transpose()
-                {
-                    Ok(guest) => guest.flatten(),
+                let guest = match guest(rt, state, args) {
+                    Ok(guest) => guest,
                     Err(error) => return Ok(Err(error.into())),
                 };
-                #[cfg(not(unix))]
-                let guest = None;
                 Ok(Ok(on_pipe(rt, state, args, move |pipe, reply| {
                     pipe.write(bytes, guest, reply);
                 })))

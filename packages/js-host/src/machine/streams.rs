@@ -14,6 +14,8 @@ use switchy_async::net::{TcpListener, TcpStream};
 #[cfg(unix)]
 use switchy_async::net::{UnixListener, UnixStream};
 
+use socket2::SockRef;
+
 use super::sockets::Modes;
 
 #[cfg(windows)]
@@ -57,6 +59,30 @@ macro_rules! each {
 }
 
 impl Stream {
+    /// One of a socket from another program, where sockets of the thread for them are made.
+    pub fn of(socket: socket2::Socket, is_path: bool) -> io::Result<Self> {
+        socket.set_nonblocking(true)?;
+        #[cfg(unix)]
+        if is_path {
+            return UnixStream::from_std(socket.into()).map(Self::Unix);
+        }
+        if is_path {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        TcpStream::from_std(socket.into()).map(Self::Tcp)
+    }
+
+    /// The same socket once more. Pipes are none.
+    pub fn copy(&self) -> io::Result<socket2::Socket> {
+        match self {
+            Self::Tcp(stream) => SockRef::from(stream).try_clone(),
+            #[cfg(unix)]
+            Self::Unix(stream) => SockRef::from(stream).try_clone(),
+            #[cfg(windows)]
+            _ => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+
     /// Its addresses. An error if it is over.
     pub fn addresses(&self) -> io::Result<Addresses> {
         let Self::Tcp(stream) = self else {
@@ -118,7 +144,11 @@ impl AsyncWrite for Stream {
 
 /// What waits for connections.
 pub enum Door {
-    Tcp(TcpListener),
+    Tcp {
+        listener: TcpListener,
+        /// The same, for other programs.
+        socket: socket2::Socket,
+    },
     #[cfg(unix)]
     Unix {
         /// It goes before the socket: its number is nobody else's for as long.
@@ -146,17 +176,49 @@ impl Door {
         if is_path {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        let listener = TcpListener::from_std(socket.into())?;
-        Ok(Self::Shared(Box::new(Self::Tcp(listener))))
+        Ok(Self::Shared(Box::new(Self::tcp(socket)?)))
+    }
+
+    fn copy(&self) -> io::Result<socket2::Socket> {
+        match self {
+            Self::Shared(door) => door.copy(),
+            Self::Tcp { socket, .. } => socket.try_clone(),
+            #[cfg(unix)]
+            Self::Unix { listener, .. } => SockRef::from(listener).try_clone(),
+            #[cfg(windows)]
+            Self::Pipe(_) => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+
+    /// The socket of `door` for another program, which takes connections as well from then on.
+    pub fn share(door: &mut Option<Self>) -> io::Result<socket2::Socket> {
+        let open = door.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        let socket = open.copy()?;
+        *door = door.take().map(|door| match door {
+            Self::Shared(_) => door,
+            door => Self::Shared(Box::new(door)),
+        });
+        Ok(socket)
     }
 
     pub const fn is_shared(&self) -> bool {
         matches!(self, Self::Shared(_))
     }
 
+    /// One of a port, where sockets of the thread for them are made.
+    pub fn tcp(socket: socket2::Socket) -> io::Result<Self> {
+        // (On Windows, that it does not block is only true of the one that was told so.)
+        let copy = socket.try_clone()?;
+        let listener = TcpListener::from_std(socket.into())?;
+        Ok(Self::Tcp {
+            listener,
+            socket: copy,
+        })
+    }
+
     pub fn poll_accept(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Stream>> {
         match self {
-            Self::Tcp(door) => door
+            Self::Tcp { listener, .. } => listener
                 .poll_accept(cx)
                 .map_ok(|(stream, _)| Stream::Tcp(stream)),
             #[cfg(unix)]
@@ -172,7 +234,7 @@ impl Door {
     /// Its address, unless it has a path.
     pub fn address(&self) -> io::Result<Option<SocketAddr>> {
         match self {
-            Self::Tcp(door) => door.local_addr().map(Some),
+            Self::Tcp { listener, .. } => listener.local_addr().map(Some),
             Self::Shared(door) => door.address(),
             #[cfg(any(unix, windows))]
             _ => Ok(None),

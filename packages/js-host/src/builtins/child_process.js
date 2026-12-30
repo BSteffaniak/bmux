@@ -401,7 +401,8 @@
         if (failed) channel = connect(this, [], true);
         else {
           this._closesNeeded++;
-          channel = connect(this, ends, true, () => closed(this));
+          const peer = natives.isOwn(options.file) ? pid : undefined;
+          channel = connect(this, [...ends.slice(0, 3), peer], true, () => closed(this));
         }
       }
       return failed;

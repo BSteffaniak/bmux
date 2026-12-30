@@ -111,13 +111,13 @@
           const found = open(worker, message);
           if (typeof found === "number") return void say({ ack: message.seq, errno: found });
           // (On Windows it is described for that program, and else goes along.)
-          const text = host.described(found.native, worker.process._handle?.native);
+          const text = host.described(found.native, worker.process.pid);
           if (typeof text === "number") {
             own.get(worker).keys.delete(found.key);
             leave(worker, found.key);
             return void say({ ack: message.seq, errno: text });
           }
-          return void say({ ack: message.seq, key: found.key, text }, undefined, found.native);
+          return void say({ ack: message.seq, key: found.key, text, brings: true }, undefined, found.native);
         }
         case "listening": {
           const { addressType, address = null, port } = message;
@@ -244,13 +244,13 @@
       channel.hold(true);
       say({ seq, ...message });
     }
-    channel.hear = (message) => {
+    channel.hear = (message, native) => {
       if (message.cmd !== CMD) return;
       const then = asked.get(message.ack);
       if (then) {
         asked.delete(message.ack);
         channel.hold(false);
-        then(message);
+        then(message, native);
       } else if (message.act === "disconnect") leave(false);
     };
 
@@ -259,9 +259,8 @@
     const share = {
       ask(address, port, backlog, how, then) {
         host ??= natives.sockets();
-        const { reader } = channel;
         try {
-          host.want(reader, address, port, backlog, how);
+          host.mayShare(address, port, backlog, how);
         } catch (error) {
           nextTick(then, error);
           return;
@@ -272,13 +271,12 @@
           index = indexes.get(kind) ?? 0;
           indexes.set(kind, index + 1);
         }
-        ask({ act: "queryServer", address, port, backlog, how, index }, ({ errno, key, text }) => {
+        ask({ act: "queryServer", address, port, backlog, how, index }, ({ errno, key }, arrived) => {
           if (errno !== undefined) {
-            host.wantNoMore(reader);
             then(errno);
             return;
           }
-          const native = host.given(reader, text ?? "", address, port, backlog, how);
+          const native = host.given(arrived, address, port, backlog, how);
           if (typeof native === "number") {
             say({ act: "close", key });
             then(native);

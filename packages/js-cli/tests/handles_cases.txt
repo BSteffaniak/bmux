@@ -1,0 +1,304 @@
+const { fork } = require("child_process"), net = require("net"), http = require("http");
+const isParent = process.send === undefined, log = (...all) => console.log(...all);
+const told = (who, name) => new Promise((done) => { who.once(name, (...all) => done(all)); });
+// A program as this one, whose messages of one text are printed.
+const start = () => {
+  const child = fork(__filename);
+  child.on("message", (text, handle) => { if (handle === undefined) log("  ", text); });
+  return child;
+};
+const say = (...all) => process.send(all.map((one) => (typeof one === "string" ? one : JSON.stringify(one))).join(" "));
+const open = async (options, ...where) => {
+  const server = net.createServer({ pauseOnConnect: true, ...options });
+  server.listen(...(where.length > 0 ? where : [0, "127.0.0.1"]));
+  await told(server, "listening");
+  return server;
+};
+// Both ends of a connection: that of the client, and that of the server.
+const dial = async (server) => {
+  const where = server.address();
+  const client = net.connect(typeof where === "string" ? where : { port: where.port, host: where.address });
+  const [[socket]] = await Promise.all([told(server, "connection"), told(client, "connect")]);
+  client.setEncoding("utf8");
+  client.text = "";
+  client.on("data", (piece) => { client.text += piece; });
+  client.over = told(client, "end").then(() => client.text);
+  return [client, socket];
+};
+### a connection goes to another program
+if (isParent) (async () => {
+  const child = start(), server = await open(), [client, socket] = await dial(server);
+  client.write("early ");
+  const hears = new Promise((done) => { log(child.send({ a: [1] }, socket, (error) => { log("sent", error); done(); })); });
+  log(socket._handle, socket.destroyed, socket.readyState, server.connections, server._connections, child.send("more"), child.send("and more"));
+  await hears;
+  const heard = (what) => new Promise((done) => { child.on("message", (text) => { if (text.startsWith(what)) done(); }); });
+  const more = heard("got and more"), ended = heard("end");
+  await more;
+  client.end("late");
+  await ended;
+  log(await client.over);
+  socket.on("error", (error) => log(error.code, error.message)).on("close", (had) => { log("closed", had); child.send("quit"); server.close(); });
+  log(socket.write("x"));
+  await told(child, "exit");
+})();
+else process.on("message", (message, socket) => {
+  if (message === "quit") return globalThis.closed.then(([had]) => process.send(`closed ${had}`, () => process.disconnect()));
+  if (!socket) return say("got", message);
+  globalThis.closed = told(socket, "close");
+  say("got", message, socket instanceof net.Socket, socket.readyState, socket.connecting, socket.isPaused(), socket.allowHalfOpen, socket.server, socket.bytesRead, socket.localAddress, socket.remotePort > 0);
+  let text = "";
+  socket.setEncoding("utf8").on("data", (piece) => { text += piece; }).on("end", () => { say("end", text); socket.end(`child has ${text}`); });
+});
+---
+true
+null false open undefined 0 true false
+sent null
+   got {"a":[1]} true open false false false null 0 127.0.0.1 true
+   got more
+   got and more
+   end early late
+child has early late
+false
+ERR_SOCKET_CLOSED Socket is closed
+closed undefined
+   closed false
+### a connection stays open in both
+if (isParent) (async () => {
+  const child = start(), server = await open(), [client, socket] = await dial(server);
+  log(child.send("x", socket, { keepOpen: true }), socket._handle === null, socket.readyState, server._connections);
+  await told(child, "message");
+  while (client.text === "") await new Promise(setImmediate);
+  log(client.text);
+  socket.end("and parent");
+  log(await client.over);
+  child.disconnect();
+  server.close();
+})();
+else process.on("message", (message, socket) => { socket.write("child ", () => { socket.destroy(); say("wrote"); }); });
+---
+true false open 1
+   wrote
+child 
+child and parent
+### a program sends one back
+if (isParent) (async () => {
+  const child = start(), server = await open(), [client, socket] = await dial(server);
+  child.send("x", socket);
+  const [message, back] = await told(child, "message");
+  log(message, back instanceof net.Socket, back === socket);
+  back.end("parent");
+  log(await client.over);
+  child.disconnect();
+  server.close();
+})();
+else process.on("message", (message, socket) => { socket.write("child ", () => process.send("back", socket)); });
+---
+back true false
+child parent
+### a server listens in both
+if (isParent) (async () => {
+  const child = start(), server = await open(), exit = told(child, "exit");
+  log(child.send("server", server), server.listening);
+  await told(child, "message");
+  const { port } = server.address();
+  server.close(() => log("closed here"));
+  await told(server, "close");
+  for (let i = 0; i < 3; i++) {
+    let text = "";
+    const client = net.connect(port, "127.0.0.1").setEncoding("utf8").on("data", (piece) => { text += piece; });
+    await told(client, "end");
+    log(text);
+  }
+  await exit;
+})();
+else process.on("message", (message, server) => {
+  let count = 0;
+  say(message, server instanceof net.Server, server.listening, server.address().address, server.address().port > 0, server._connections, server.pauseOnConnect);
+  server.on("connection", (socket) => {
+    socket.end(`child ${++count} ${socket.server === server}`);
+    if (count === 3) server.close(() => { say("closed there"); process.disconnect(); });
+  });
+});
+---
+true true
+   server true true 127.0.0.1 true 0 false
+closed here
+child 1 true
+child 2 true
+child 3 true
+   closed there
+### a server of HTTP arrives as one of net
+if (isParent) (async () => {
+  const child = start(), server = http.createServer((request, response) => response.end("parent"));
+  await told(server.listen(0, "127.0.0.1"), "listening");
+  child.send("http", server);
+  await told(child, "message");
+  const { port } = server.address();
+  server.close();
+  await told(server, "close");
+  const client = net.connect(port, "127.0.0.1").setEncoding("utf8");
+  client.on("data", log);
+  await told(client, "close");
+  child.disconnect();
+})();
+else process.on("message", (message, server) => {
+  say(server.constructor.name, server instanceof http.Server);
+  server.on("connection", (socket) => { socket.end("raw"); server.close(); });
+});
+---
+   Server false
+raw
+### what is closed does not arrive
+if (isParent) (async () => {
+  const child = start(), server = await open(), [client, socket] = await dial(server);
+  socket.destroy();
+  const heard = () => told(child, "message");
+  log(child.send("destroyed", socket, (error) => log(error)));
+  await heard();
+  log(child.send("new", new net.Socket()));
+  await heard();
+  log(child.send("not listening", net.createServer()));
+  await heard();
+  const [, other] = await dial(server);
+  // (Both may come at once.)
+  let count = 0;
+  const both = new Promise((done) => { child.on("message", () => { if (++count === 2) done(); }); });
+  log(child.send("first", other), child.send("second", other));
+  await both;
+  child.disconnect();
+  await told(child, "exit");
+  server.close();
+})();
+else process.on("message", (message, handle) => { say(message, handle === undefined ? "nothing" : handle.constructor.name); handle?.destroy(); });
+---
+true
+null
+   destroyed nothing
+true
+   new nothing
+true
+   not listening nothing
+true true
+   first Socket
+   second nothing
+### what cannot be sent
+if (isParent) (async () => {
+  const child = start();
+  const fails = (...all) => { try { log(child.send(...all)); } catch (error) { log(error.name, error.code, error.message); } };
+  for (const handle of [{}, 5, "x", http, new (require("events"))()]) fails("a", handle);
+  fails("a", undefined, null);
+  fails("a", undefined, 5);
+  fails(undefined, new net.Socket());
+  const server = await open();
+  const circular = {};
+  circular.self = circular;
+  try { child.send(circular, server); } catch (error) { log(error.name); }
+  fails("server", server);
+  await told(child, "message");
+  child.disconnect();
+  child.on("error", (error) => log("error", error.code));
+  fails("late", server);
+  fails("late", server, (error) => { log("told", error.code); server.close(); });
+})();
+else process.on("message", (message, handle) => { handle.close(); say(message); });
+---
+TypeError ERR_INVALID_HANDLE_TYPE This handle type cannot be sent
+TypeError ERR_INVALID_HANDLE_TYPE This handle type cannot be sent
+TypeError ERR_INVALID_HANDLE_TYPE This handle type cannot be sent
+TypeError ERR_INVALID_HANDLE_TYPE This handle type cannot be sent
+TypeError ERR_INVALID_HANDLE_TYPE This handle type cannot be sent
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+TypeError ERR_MISSING_ARGS The "message" argument must be specified
+TypeError
+true
+   server
+false
+false
+error ERR_IPC_CHANNEL_CLOSED
+told ERR_IPC_CHANNEL_CLOSED
+### all goes before the end
+if (isParent) (async () => {
+  const child = start(), server = await open(), [client, socket] = await dial(server), [client2, socket2] = await dial(server);
+  child.send("one", socket);
+  child.send("between");
+  child.send("two", socket2);
+  const ends = [told(child, "disconnect"), told(child, "exit")];
+  child.disconnect();
+  log(child.connected);
+  log(await client.over, await client2.over);
+  await Promise.all(ends);
+  server.close();
+})();
+else {
+  const all = [];
+  process.on("message", (message, socket) => { all.push(message); socket?.end(`${message} after ${all}`); });
+}
+---
+false
+one after one two after one,between,two
+### many connections at once
+if (isParent) (async () => {
+  const children = [start(), start()], server = await open();
+  const all = [];
+  for (let i = 0; i < 40; i++) {
+    const [client, socket] = await dial(server);
+    children[i % 2].send(i, socket);
+    client.end(`${i}`);
+    all.push(client.over);
+  }
+  const answers = await Promise.all(all);
+  log(answers.length, answers.filter((text) => /^\d+ is \d+$/.test(text)).length);
+  for (const child of children) child.disconnect();
+  server.close();
+})();
+else process.on("message", (message, socket) => { socket.setEncoding("utf8").on("data", (text) => socket.end(`${message} is ${text}`)); });
+---
+40 40
+### with values instead of JSON
+if (isParent) (async () => {
+  const child = fork(__filename, { serialization: "advanced" }), server = await open(), [client, socket] = await dial(server);
+  child.send({ at: new Map([[1, 2n]]) }, socket);
+  log(await client.over);
+  child.disconnect();
+  server.close();
+})();
+else process.on("message", (message, socket) => { socket.end(`${message.at.get(1)}`); });
+---
+2
+### workers of a cluster get them, too
+const cluster = require("cluster");
+if (cluster.isPrimary) (async () => {
+  const worker = cluster.fork(), server = await open(), [client, socket] = await dial(server);
+  cluster.on("message", (from, message, handle) => { log("cluster", message, handle?.constructor.name); handle?.end(" primary"); });
+  worker.send("x", socket);
+  log(await client.over);
+  worker.disconnect();
+  server.close();
+})();
+else process.on("message", (message, socket) => { socket.write(`worker ${message}`, () => process.send("back", socket)); });
+---
+cluster back Socket
+worker x primary
+### sockets at a path
+const path = require("path").join(__dirname, "s");
+if (isParent) (async () => {
+  const child = start(), server = await open({}, path), [client, socket] = await dial(server);
+  client.write("hello");
+  child.send("socket", socket);
+  log(await client.over);
+  child.send("server", server);
+  await told(child, "message");
+  const [other, own] = await dial(server).then((both) => both, log);
+  own.end();
+  child.disconnect();
+  server.close();
+})();
+else process.on("message", (message, handle) => {
+  if (message === "socket") handle.on("data", (piece) => { handle.end(`child ${piece}`); });
+  else { say(handle.listening); handle.close(); }
+});
+---
+child hello
+   true

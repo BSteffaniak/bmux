@@ -882,7 +882,7 @@
       this[kHandle] = handle;
       this[kLines].clear();
       this[kWork] = id;
-      return [id, own, ownPort];
+      return [id, handle, own, ownPort];
     },
     close(callback) {
       const isOpen = Boolean(this._handle);

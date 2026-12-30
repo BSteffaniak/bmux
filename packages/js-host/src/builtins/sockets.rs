@@ -13,9 +13,7 @@ use super::{copied, text};
 use crate::held::Held;
 use crate::host::State;
 use crate::machine::Failure;
-#[cfg(windows)]
-use crate::machine::children::Child;
-use crate::machine::children::Pipe;
+use crate::machine::serve::Server;
 use crate::machine::sharing::Shared;
 use crate::machine::sockets::{Found, Listener, Listening, Modes, Socket, Spot};
 use crate::machine::streams::LONGEST_PATH;
@@ -131,14 +129,109 @@ fn accepted(rt: &mut Runtime, held: &Held, socket: Socket) -> Value {
     shown(rt, all.as_ref().map_or(&[], |all| all), vec![socket])
 }
 
+/// What goes from one program to another over their channel.
+fn define_sharing(define: &mut Define<'_>) {
+    // `(...place)`: a socket for other programs, too.
+    define.now("share", |rt, state, args| {
+        let place = place(rt, state, args, 0)?;
+        let shared = place.and_then(|(spot, options)| state.machine.share(spot, options));
+        kept(rt, state, shared)
+    });
+    // `(connection or what `listen` or `serve` gave)`: the same socket for another program.
+    define.now("copy", |rt, state, args| {
+        let (held, one) = (&state.held, args.first());
+        let socket = held.get::<Socket>(rt, one).map(|one| one.share());
+        let socket = socket.or_else(|| Some(held.get::<Listener>(rt, one)?.share()));
+        let socket = socket.or_else(|| Some(held.get::<Server>(rt, one)?.share()));
+        let gone = || Err(std::io::ErrorKind::NotConnected.into());
+        let shared = socket.unwrap_or_else(gone).map(Shared::unknown);
+        kept(rt, state, shared.map_err(Failure::from))
+    });
+    // `(connection)`: reads no more. A `read` hears of that, or of what came just before.
+    define.now("stopReading", |rt, state, args| {
+        if let Some(socket) = state.held.get::<Socket>(rt, args.first()) {
+            socket.stop_reading();
+        }
+        Ok(Value::Undefined)
+    });
+    // `(shared, number of a process)`: what tells that program of it on Windows; `undefined`
+    // elsewhere.
+    define.now("described", |rt, state, args| {
+        #[cfg(windows)]
+        if let Some(shared) = state.held.get::<Shared>(rt, args.first()) {
+            let text = shared.describe(bits(rt, args, 1)?).map_err(Failure::from);
+            return done(rt, state, text, |rt, _, text| Ok(rt.string_value(&text)));
+        }
+        let _ = (rt, state, args);
+        Ok(Value::Undefined)
+    });
+    define.now("closeShared", |rt, state, args| {
+        drop(state.held.take::<Shared>(rt, args.first()));
+        Ok(Value::Undefined)
+    });
+    // `(...place)`: whether the script may listen there, for whose socket it is about to ask.
+    define.now("mayShare", |rt, state, args| {
+        let place = place(rt, state, args, 0)?;
+        let may = place.and_then(|(spot, _)| state.machine.may_share(&spot));
+        done(rt, state, may, nothing)
+    });
+    // `(shared, ...place)`: what `listen` takes, if the socket listens there.
+    define.now("given", |rt, state, args| {
+        let place = place(rt, state, args, 1)?;
+        let shared = place.and_then(|(spot, _)| {
+            let shared = arrived(rt, state, args)?;
+            state.machine.take_server(&shared, Some(spot))
+        });
+        kept(rt, state, shared)
+    });
+    // `(shared)`: `[what `listen` takes, its path if it has one]`, wherever it listens.
+    define.now("givenServer", |rt, state, args| {
+        let shared = arrived(rt, state, args);
+        let shared = shared.and_then(|shared| state.machine.take_server(&shared, None));
+        done(rt, state, shared, |rt, state, shared| {
+            let roots = rt.root_table();
+            let path = match shared.spot() {
+                Some(Spot::Path(path, _)) => rt.string_value(&path.to_string_lossy()),
+                _ => Value::Undefined,
+            };
+            let path = roots.root(path);
+            let shared = state.held.add(rt, Rc::new(shared));
+            Ok(Value::Object(rt.new_array(vec![shared, path.value()])))
+        })
+    });
+    // `(shared)`: a connection, and whether it is one at a path.
+    define.now("givenSocket", |rt, state, args| {
+        let shared = arrived(rt, state, args);
+        let socket = shared.and_then(|shared| state.machine.take_connection(&shared));
+        done(rt, state, socket, |rt, state, socket| {
+            let is_path = socket.addresses().is_none();
+            let socket = state.held.add(rt, Rc::new(socket));
+            Ok(Value::Object(
+                rt.new_array(vec![socket, Value::Bool(is_path)]),
+            ))
+        })
+    });
+}
+
+/// The socket from another program that is the first argument, which is nobody else's then.
+fn arrived(rt: &Runtime, state: &State, args: &[Value]) -> Result<Rc<Shared>, Failure> {
+    let shared = state.held.take::<Shared>(rt, args.first());
+    shared.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotConnected).into())
+}
+
+fn kept(rt: &mut Runtime, state: &State, shared: Result<Shared, Failure>) -> JsResult<Value> {
+    done(rt, state, shared, |rt, state, shared| {
+        Ok(state.held.add(rt, Rc::new(shared)))
+    })
+}
+
 fn define_servers(define: &mut Define<'_>) {
-    // `(tell, ...place)`: `[number, address, port]`, or only the number if it has a path. If others
-    // have the socket, too, what `shut` takes is the last.
+    // `(tell, ...place)`: `[number, what `shut` takes, address, port]`, without the last two if it has a
+    // path.
     // `tell(undefined, [socket, its address, its port, address, port])` hears of each connection.
     define.now("listen", |rt, state, args| {
         let tell = rt.root_table().root(given(args, 0));
         let place = place(rt, state, args, 1)?;
-        let is_shared = matches!(place, Ok((Spot::Shared(_), _)));
         let (id, signal) = state.works.signal();
         let listener =
             place.and_then(|(spot, options)| state.machine.listen(&spot, options, signal));
@@ -151,14 +244,13 @@ fn define_servers(define: &mut Define<'_>) {
                 let next = own.next();
                 Ok(next.map_or(Value::Undefined, |socket| accepted(rt, &held, socket)))
             });
-            let mut first = vec![number_of(id)];
-            if is_shared {
-                first.push(state.held.add(rt, listener));
-            }
+            let listener = state.held.add(rt, listener);
+            let first = vec![number_of(id), listener];
             Ok(shown(rt, address.as_slice(), first))
         })
     });
-    // `(what \`listen\` gave)`: takes no more connections, and returns those that were not told yet.
+    // `(what \`listen\` gave)`: takes no more connections, and returns those that were not told yet if
+    // others have the socket, too.
     define.now("shut", |rt, state, args| {
         let listener = state.held.take::<Listener>(rt, args.first());
         let late = listener.map_or_else(Vec::new, |listener| listener.shut());
@@ -169,62 +261,6 @@ fn define_servers(define: &mut Define<'_>) {
             .collect();
         let late = late.iter().map(bmux_js::host::Rooted::value).collect();
         Ok(Value::Object(rt.new_array(late)))
-    });
-    // `(...place)`: a socket for other programs, too.
-    define.now("share", |rt, state, args| {
-        let place = place(rt, state, args, 0)?;
-        let shared = place.and_then(|(spot, options)| state.machine.share(spot, options));
-        done(rt, state, shared, |rt, state, shared| {
-            Ok(state.held.add(rt, Rc::new(shared)))
-        })
-    });
-    // `(shared, child)`: what tells that program of it on Windows; `undefined` elsewhere.
-    define.now("described", |rt, state, args| {
-        #[cfg(windows)]
-        if let (Some(shared), Some(child)) = (
-            state.held.get::<Shared>(rt, args.first()),
-            state.held.get::<Child>(rt, args.get(1)),
-        ) {
-            let text = shared.describe(child.id).map_err(Failure::from);
-            return done(rt, state, text, |rt, _, text| Ok(rt.string_value(&text)));
-        }
-        let _ = (rt, state, args);
-        Ok(Value::Undefined)
-    });
-    define.now("closeShared", |rt, state, args| {
-        drop(state.held.take::<Shared>(rt, args.first()));
-        Ok(Value::Undefined)
-    });
-    // `(reader of the channel, ...place)`: a socket for that may come over it.
-    define.now("want", |rt, state, args| {
-        let place = place(rt, state, args, 1)?;
-        let channel = state.held.get::<Pipe>(rt, args.first());
-        let wanted = place.and_then(|(spot, _)| {
-            channel.map_or(Ok(()), |channel| {
-                state.machine.want_shared(&channel.guests, &spot)
-            })
-        });
-        done(rt, state, wanted, nothing)
-    });
-    define.now("wantNoMore", |rt, state, args| {
-        if let Some(channel) = state.held.get::<Pipe>(rt, args.first()) {
-            channel.guests.want_no_more();
-        }
-        Ok(Value::Undefined)
-    });
-    // `(reader, description, ...place)`: the socket that came over it.
-    define.now("given", |rt, state, args| {
-        let about = text(rt, args, 1)?;
-        let place = place(rt, state, args, 2)?;
-        let channel = state.held.get::<Pipe>(rt, args.first());
-        let shared = place.and_then(|(spot, _)| {
-            let channel = channel.ok_or(std::io::ErrorKind::NotConnected);
-            let channel = channel.map_err(std::io::Error::from)?;
-            state.machine.given_shared(&channel.guests, &about, spot)
-        });
-        done(rt, state, shared, |rt, state, shared| {
-            Ok(state.held.add(rt, Rc::new(shared)))
-        })
     });
     // `(number, whether the program goes on for it)`
     define.now("keepListening", |rt, state, args| {
@@ -292,6 +328,7 @@ fn define_connecting(define: &mut Define<'_>) {
 pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
     Define::object(rt, state, |define| {
         define_servers(define);
+        define_sharing(define);
         super::serve::define(define);
         super::datagrams::define(define, state);
         super::resolving::define(define);

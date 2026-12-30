@@ -10,6 +10,8 @@
 const NUMBER: &str = "NODE_CHANNEL_FD";
 /// Has the handles of the pipes: that to read from and that to write to.
 const HANDLES: &str = "BMUX_JS_CHANNEL";
+/// Has the number of the process at the other end, if that is `bmux js`.
+const PEER: &str = "BMUX_JS_CHANNEL_PEER";
 /// Has the name of how messages are written.
 const MODE: &str = "NODE_CHANNEL_SERIALIZATION_MODE";
 
@@ -42,6 +44,8 @@ impl Messages {
 #[derive(Debug)]
 pub struct Channel {
     pub(crate) messages: Messages,
+    /// The process at the other end, if that started this one and is `bmux js` as well.
+    pub(crate) peer: Option<u32>,
     #[cfg(unix)]
     pub(super) socket: std::os::unix::net::UnixStream,
     #[cfg(windows)]
@@ -67,6 +71,9 @@ impl Channel {
             Some(env.remove(at).1)
         };
         let (number, handles, mode) = (take(NUMBER), take(HANDLES), take(MODE));
+        // (Another program between them handed on what is not about it.)
+        let peer = take(PEER).and_then(|id| id.parse().ok());
+        let peer = peer.filter(|id| parent().is_none_or(|parent| parent == *id));
         let handles = handles.filter(|_| cfg!(windows)).map(|own| (HANDLES, own));
         let known = handles.or_else(|| Some((NUMBER, number?)));
         let Some((name, number)) = known.filter(|(_, number)| !number.is_empty()) else {
@@ -82,7 +89,7 @@ impl Channel {
             return wrong(&format!("there is no serialization '{mode}'"));
         };
         Self::of(&number, messages)
-            .map(Some)
+            .map(|channel| Some(Self { peer, ..channel }))
             .or_else(|why| wrong(&format!("{name} is '{number}', which {why}")))
     }
 
@@ -90,6 +97,18 @@ impl Channel {
     fn of(_number: &str, _messages: Messages) -> Result<Self, String> {
         Err("is not available in bmux js here".to_string())
     }
+}
+
+/// The process that started this one, where that is known.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_wraps)] // Elsewhere it is not known.
+fn parent() -> Option<u32> {
+    Some(std::os::unix::process::parent_id())
+}
+
+#[cfg(not(unix))]
+const fn parent() -> Option<u32> {
+    None
 }
 
 #[cfg(unix)]
@@ -101,7 +120,7 @@ mod unix {
     use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
     use switchy_process::Command;
 
-    use super::{Channel, MODE, Messages, NUMBER};
+    use super::{Channel, MODE, Messages, NUMBER, PEER};
 
     impl Channel {
         #[allow(unsafe_code)] // A number is all there is of it.
@@ -130,7 +149,11 @@ mod unix {
             ready
                 .and_then(|()| socket.set_nonblocking(true))
                 .map_err(|error| error.to_string())?;
-            Ok(Self { messages, socket })
+            Ok(Self {
+                messages,
+                peer: None,
+                socket,
+            })
         }
     }
 
@@ -144,6 +167,7 @@ mod unix {
     pub(in crate::machine) fn open(
         command: &mut Command,
         messages: Messages,
+        is_own: bool,
     ) -> io::Result<(Channel, UnixStream)> {
         let (socket, theirs) = UnixStream::pair()?;
         socket.set_nonblocking(true)?;
@@ -151,7 +175,15 @@ mod unix {
         command
             .env(NUMBER, theirs.as_raw_fd().to_string())
             .env(MODE, messages.name());
-        Ok((Channel { messages, socket }, theirs))
+        if is_own {
+            command.env(PEER, std::process::id().to_string());
+        }
+        let channel = Channel {
+            messages,
+            peer: None,
+            socket,
+        };
+        Ok((channel, theirs))
     }
 }
 
@@ -173,7 +205,7 @@ mod windows {
         CreatePipe, PIPE_NOWAIT, PIPE_READMODE_BYTE, SetNamedPipeHandleState,
     };
 
-    use super::{Channel, HANDLES, MODE, Messages};
+    use super::{Channel, HANDLES, MODE, Messages, PEER};
 
     /// So much a pipe holds, as those of Node do.
     const SIZE: u32 = 64 * 1024;
@@ -185,6 +217,7 @@ mod windows {
                 .ok_or("is not available in bmux js on Windows")?;
             Ok(Self {
                 messages,
+                peer: None,
                 reader: inherited(reader)?.into(),
                 writer: inherited(writer)?.into(),
             })
@@ -264,6 +297,7 @@ mod windows {
     pub(in crate::machine) fn open(
         command: &mut Command,
         messages: Messages,
+        is_own: bool,
     ) -> io::Result<(Channel, (PipeReader, PipeWriter))> {
         let (reader, their_writer) = new_pipe()?;
         let (their_reader, writer) = new_pipe()?;
@@ -274,8 +308,12 @@ mod windows {
         command
             .env(HANDLES, format!("{from},{to}"))
             .env(MODE, messages.name());
+        if is_own {
+            command.env(PEER, std::process::id().to_string());
+        }
         let channel = Channel {
             messages,
+            peer: None,
             reader,
             writer,
         };

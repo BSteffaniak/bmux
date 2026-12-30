@@ -52,9 +52,9 @@ use files::OpenFiles;
 use network::{Network, Times};
 use resolving::{Asking, Settings};
 use serve::{Secure, Server};
-use sharing::{Guests, Shared};
+use sharing::Shared;
 use signals::Signals;
-use sockets::{Found, Listener, Listening, Sockets, Spot};
+use sockets::{Found, Listener, Listening, Modes, Sockets, Spot};
 use streams::{Door, Way};
 use tasks::{Signal, Task};
 use watch::Watcher;
@@ -534,12 +534,7 @@ impl Machine {
     /// The way to the socket at `path`. Needs [`Need::Network`], and [`Need::Read`] and
     /// [`Need::Write`] for `path`: who speaks with a server does what that may do.
     pub fn way(&self, path: &Path) -> Result<Way, Failure> {
-        self.need(Need::Network)?;
-        if !streams::is_file(path) {
-            self.need_everywhere(path)?;
-        }
-        let first = self.reach(Need::Read, path)?;
-        self.reach(Need::Write, path)?;
+        let first = self.may_speak_at(path)?;
         let gone = |need| self.denied(need, path, None);
         let real = self
             .reach(Need::Write, &first)
@@ -550,6 +545,17 @@ impl Machine {
         }
         let is_checked = !(self.permits(Need::Read, None) && self.permits(Need::Write, None));
         Way::new(&real, is_checked)?.ok_or_else(|| gone(Need::Read).into())
+    }
+
+    /// Where a server at `path` is, without links, if the script may speak with it.
+    fn may_speak_at(&self, path: &Path) -> Result<PathBuf, Denied> {
+        self.need(Need::Network)?;
+        if !streams::is_file(path) {
+            self.need_everywhere(path)?;
+        }
+        let real = self.reach(Need::Read, path)?;
+        self.reach(Need::Write, path)?;
+        Ok(real)
     }
 
     /// Serves at `spot`; `signal` tells of each connection. Needs [`Need::Listen`], and for a
@@ -572,8 +578,10 @@ impl Machine {
             }
             Spot::Path(path, modes) => (path, *modes),
             Spot::Shared(shared) => {
-                self.may_serve(&shared.spot)?;
-                let is_path = matches!(shared.spot, Spot::Path(..));
+                let spot = shared.spot.as_ref();
+                let spot = spot.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+                self.may_serve(spot)?;
+                let is_path = matches!(spot, Spot::Path(..));
                 let socket = shared.take()?;
                 let worker = self.sockets()?.worker();
                 return Ok(worker.within(|| Door::shared(socket, is_path))?);
@@ -591,7 +599,8 @@ impl Machine {
         match spot {
             Spot::Port(_, port) => Ok(self.may_listen(*port)?),
             Spot::Path(path, _) => self.path_to_serve(path).map(drop),
-            Spot::Shared(shared) => self.may_serve(&shared.spot),
+            // (Which it was allowed to when it came.)
+            Spot::Shared(_) => Err(io::Error::from(io::ErrorKind::InvalidInput).into()),
         }
     }
 
@@ -602,7 +611,7 @@ impl Machine {
             Spot::Port(address, port) => {
                 self.may_listen(*port)?;
                 let socket = sockets::open_port(*address, *port, options)?;
-                Ok(Shared::new(socket, spot))
+                Ok(Shared::new(socket, Some(spot)))
             }
             #[cfg(unix)]
             Spot::Path(path, modes) => {
@@ -615,19 +624,57 @@ impl Machine {
         }
     }
 
-    /// Has a socket kept that comes over the channel of `guests`, for a server at `spot`: others
-    /// are closed. Needs [`Need::Listen`] and what else [`Self::listen`] does.
-    pub fn want_shared(&self, guests: &Guests, spot: &Spot) -> Result<(), Failure> {
-        self.may_serve(spot)?;
-        guests.want();
-        Ok(())
+    /// Fails unless a server may be at `spot`, for whose socket the script is about to ask another
+    /// program. Needs [`Need::Listen`] and what else [`Self::listen`] does.
+    pub fn may_share(&self, spot: &Spot) -> Result<(), Failure> {
+        self.may_serve(spot)
     }
 
-    /// The socket that came first over the channel of `guests`, if it is one for a server at `spot`;
-    /// `text` describes it on Windows. Needs [`Need::Listen`] and what else [`Self::listen`] does.
-    pub fn given_shared(&self, guests: &Guests, text: &str, spot: Spot) -> Result<Shared, Failure> {
+    /// The socket of a server, from another program: only if it listens at `spot`, or wherever it
+    /// listens if there is none. Needs [`Need::Listen`] and what else [`Self::listen`] does there.
+    pub fn take_server(&self, shared: &Shared, spot: Option<Spot>) -> Result<Shared, Failure> {
+        let spot = spot.map_or_else(|| shared.own_spot(), Ok)?;
+        self.is_certain(&spot)?;
         self.may_serve(&spot)?;
-        Ok(guests.next(text, spot)?)
+        Ok(shared.checked(spot)?)
+    }
+
+    /// A connection from another program. That may be one that a server took or one to a server,
+    /// which the system does not tell. Needs [`Need::Network`], or [`Need::Listen`] for its own
+    /// port; with a path, what [`Self::listen`] or [`Self::way`] needs there; and all
+    /// files if neither end has a path.
+    pub fn take_connection(&self, shared: &Shared) -> Result<sockets::Socket, Failure> {
+        let [own, other] = shared.ends()?;
+        let is_path = own.as_socket().is_none();
+        match own.as_socket() {
+            Some(own) if self.may_listen(own.port()).is_ok() => {}
+            Some(_) => self.need(Need::Network)?,
+            None => {
+                let path = sharing::path_of(&own).or_else(|| sharing::path_of(&other));
+                let spot = Spot::Path(path.unwrap_or_default(), Modes::OWN);
+                self.is_certain(&spot)?;
+                if let Spot::Path(path, _) = &spot
+                    && self.may_serve(&spot).is_err()
+                {
+                    self.may_speak_at(path)?;
+                }
+            }
+        }
+        let sockets = self.sockets()?;
+        let socket = shared.take()?;
+        let stream = sockets
+            .worker()
+            .within(|| streams::Stream::of(socket, is_path))?;
+        Ok(sockets.socket_of(Some(stream)))
+    }
+
+    /// Fails unless all files are open or `spot` has a whole path: what another program calls so
+    /// may be anywhere else.
+    fn is_certain(&self, spot: &Spot) -> Result<(), Denied> {
+        match spot {
+            Spot::Path(path, _) if !path.is_absolute() => self.need_everywhere(path),
+            _ => Ok(()),
+        }
     }
 
     /// Where the socket of a server at `path` really is, and whether that has to be checked when

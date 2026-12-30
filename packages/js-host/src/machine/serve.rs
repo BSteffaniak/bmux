@@ -755,6 +755,16 @@ impl Server {
         }
     }
 
+    /// The socket for another program, which takes connections as well from then on.
+    pub fn share(&self) -> io::Result<socket2::Socket> {
+        let mut door = lock(&self.door);
+        let socket = streams::Door::share(&mut door.listener)?;
+        door.last
+            .get_or_insert_with(|| Arc::new(Last(Arc::clone(&self.desk))));
+        drop(door);
+        Ok(socket)
+    }
+
     /// Takes no more connections. The address is free again. If the socket is shared,
     /// [`Said::Shut`] follows.
     pub fn close(&self) {
@@ -1111,8 +1121,8 @@ mod tests {
         let site = Site::new();
         let listener = site.listener.try_clone().unwrap();
         listener.set_nonblocking(true).unwrap();
-        let listener = site.worker.within(|| net::TcpListener::from_std(listener));
-        let listener = streams::Door::Tcp(listener.unwrap());
+        let listener = site.worker.within(|| streams::Door::tcp(listener.into()));
+        let listener = listener.unwrap();
         let door = Arc::new(Mutex::new(Door {
             listener: Some(listener),
             rules: site.rules,

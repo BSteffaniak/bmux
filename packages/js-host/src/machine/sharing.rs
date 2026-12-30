@@ -1,17 +1,18 @@
-//! Ports that a program shares with those it started, for `cluster`: it listens, and hands the
-//! socket over their channel, so that each takes connections by itself.
+//! Sockets that go from one program to another over their channel: the ports that `cluster` shares
+//! with its workers, and the servers and connections of `send`.
 //!
 //! On Unix a socket goes along with the bytes of a message. On Windows the system describes it for
-//! one other process, and the description is text in the message.
+//! one other process, and the description is text in the message. It has to be taken there while
+//! the socket is still open here.
 
 use std::cell::Cell;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::PathBuf;
 
-use socket2::{Socket, Type};
+use socket2::{SockAddr, Socket, Type};
 
-use super::sockets::Spot;
+use super::sockets::{Modes, Spot};
 
 /// What goes along with bytes over a channel.
 #[cfg(unix)]
@@ -20,11 +21,12 @@ pub type Guest = Option<std::os::fd::OwnedFd>;
 #[cfg(not(unix))]
 pub type Guest = Option<std::convert::Infallible>;
 
-/// The socket of a port or a path, before somebody accepts connections with it.
+/// A socket that comes from another program or goes to one.
 pub struct Shared {
     socket: Cell<Option<Socket>>,
-    /// Where scripts asked for it: that has to be allowed also when it is used.
-    pub(super) spot: Spot,
+    /// Where a server listens with it: that has to be allowed also when it is used. `None` as long
+    /// as nobody has looked at what it is.
+    pub(super) spot: Option<Spot>,
     /// The file of a path, which goes with this.
     #[cfg(unix)]
     _made: Option<super::socket_files::Made>,
@@ -39,12 +41,12 @@ impl Shared {
     ) -> Self {
         Self {
             socket: Cell::new(Some(socket)),
-            spot,
+            spot: Some(spot),
             _made: made,
         }
     }
 
-    pub(super) const fn new(socket: Socket, spot: Spot) -> Self {
+    pub(super) const fn new(socket: Socket, spot: Option<Spot>) -> Self {
         Self {
             socket: Cell::new(Some(socket)),
             spot,
@@ -53,7 +55,16 @@ impl Shared {
         }
     }
 
-    /// The socket, for who accepts connections. Only the first gets it.
+    /// One that nobody has looked at.
+    pub const fn unknown(socket: Socket) -> Self {
+        Self::new(socket, None)
+    }
+
+    pub const fn spot(&self) -> Option<&Spot> {
+        self.spot.as_ref()
+    }
+
+    /// The socket, for who uses it here. Only the first gets it.
     pub(super) fn take(&self) -> io::Result<Socket> {
         self.socket
             .take()
@@ -73,8 +84,29 @@ impl Shared {
         self.with(|socket| socket.try_clone().map(|socket| Some(socket.into())))
     }
 
+    /// Where it listens, as far as it says so itself.
+    pub(super) fn own_spot(&self) -> io::Result<Spot> {
+        let address = self.with(Socket::local_addr)?;
+        if let Some(address) = address.as_socket() {
+            return Ok(Spot::Port(Some(address.ip()), address.port()));
+        }
+        let path = path_of(&address).ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(Spot::Path(path, Modes::OWN))
+    }
+
+    /// Its own address and that of the other side. An error if it is no connection.
+    pub(super) fn ends(&self) -> io::Result<[SockAddr; 2]> {
+        self.with(|socket| {
+            if socket.r#type()? != Type::STREAM {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Ok([socket.local_addr()?, socket.peer_addr()?])
+        })
+    }
+
     /// Makes sure that it is what was asked for: a socket that listens, at that address.
-    fn checked(socket: Socket, spot: Spot) -> io::Result<Self> {
+    pub(super) fn checked(&self, spot: Spot) -> io::Result<Self> {
+        let socket = self.take()?;
         let address = socket.local_addr()?;
         let is_there = match &spot {
             Spot::Port(ip, port) => address.as_socket().is_some_and(|own: SocketAddr| {
@@ -89,8 +121,25 @@ impl Shared {
         }
         // (It is so already, for all that have it.)
         socket.set_nonblocking(true)?;
-        Ok(Self::new(socket, spot))
+        Ok(Self::new(socket, Some(spot)))
     }
+}
+
+/// The path of an address. One that is no file starts with `\0`, as Node writes it.
+#[cfg(unix)]
+pub(super) fn path_of(address: &SockAddr) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
+    if let Some(name) = address.as_abstract_namespace() {
+        let name = [b"\0", name].concat();
+        return Some(OsString::from_vec(name).into());
+    }
+    address.as_pathname().map(PathBuf::from)
+}
+
+#[cfg(not(unix))]
+pub(super) const fn path_of(_address: &SockAddr) -> Option<PathBuf> {
+    None
 }
 
 #[cfg(all(unix, not(target_vendor = "apple")))]
@@ -122,47 +171,42 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// What came over a channel for scripts that asked for it.
 #[derive(Default)]
 pub struct Guests {
-    wanted: AtomicUsize,
     #[cfg(unix)]
     here: std::sync::Mutex<std::collections::VecDeque<std::os::fd::OwnedFd>>,
 }
 
 impl Guests {
-    /// Another one may come from now on.
-    pub fn want(&self) {
-        self.wanted.fetch_add(1, Ordering::AcqRel);
-    }
-
-    /// One comes no more.
-    pub fn want_no_more(&self) {
-        let less = |count: usize| count.checked_sub(1);
-        let _ = self
-            .wanted
-            .try_update(Ordering::AcqRel, Ordering::Acquire, less);
-    }
-
-    #[cfg(unix)]
-    fn wants(&self) -> bool {
-        self.wanted.load(Ordering::Acquire) > 0
-    }
-
-    /// The socket that came first, which was asked for as `spot`. `text` describes it on Windows.
-    pub(super) fn next(&self, text: &str, spot: Spot) -> io::Result<Shared> {
+    /// The socket that came first, for a message that says that it brings one. `text` is what the
+    /// message has of it on Windows. `None` if there is none that can be used.
+    #[cfg_attr(not(unix), allow(clippy::unused_self))]
+    pub fn next(&self, text: &str) -> Option<Shared> {
         #[cfg(unix)]
         let socket = {
             let _ = text;
             lock(&self.here).pop_front().map(Socket::from)
         };
         #[cfg(windows)]
-        let socket = {
-            // Also if nobody asked for it: it is closed only once it is here.
-            let socket = windows::described(text)?;
-            (self.wanted.load(Ordering::Acquire) > 0).then_some(socket)
+        let socket = if text.is_empty() {
+            None
+        } else {
+            windows::described(text).ok()
         };
         #[cfg(not(any(unix, windows)))]
-        let socket: Option<Socket> = None;
-        self.want_no_more();
-        Shared::checked(socket.ok_or(io::ErrorKind::NotConnected)?, spot)
+        let socket: Option<Socket> = {
+            let _ = text;
+            None
+        };
+        socket.map(Shared::unknown)
+    }
+
+    /// Closes all that no message told of.
+    #[cfg_attr(not(unix), allow(clippy::unused_self, clippy::missing_const_for_fn))]
+    pub fn forget(&self) {
+        #[cfg(unix)]
+        {
+            let gone = std::mem::take(&mut *lock(&self.here));
+            drop(gone);
+        }
     }
 }
 
@@ -181,7 +225,7 @@ mod unix {
 
     use super::Guests;
 
-    /// So many may come with one message to be looked at. What is more, the system closes.
+    /// So many may wait for their messages. What is more is closed at once.
     const MOST: usize = 16;
 
     /// Writes as [`io::Write::write`], with `guest` along.
@@ -201,17 +245,13 @@ mod unix {
     }
 
     impl Guests {
-        /// Reads as [`io::Read::read`] and keeps the sockets that come along, if somebody asked for
-        /// them. All others are closed at once: by the system if nobody asked for any, and
-        /// else here.
+        /// Reads as [`io::Read::read`] and keeps the sockets that come along, until it is clear
+        /// whether a message tells of them.
         pub(in crate::machine) fn read(
             &self,
-            mut channel: &UnixStream,
+            channel: &UnixStream,
             piece: &mut [u8],
         ) -> io::Result<usize> {
-            if !self.wants() {
-                return io::Read::read(&mut channel, piece);
-            }
             let mut room = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MOST))];
             let mut along = RecvAncillaryBuffer::new(&mut room);
             let mut bytes = [IoSliceMut::new(piece)];
@@ -233,7 +273,7 @@ mod unix {
                     #[cfg(target_vendor = "apple")]
                     rustix::io::fcntl_setfd(&one, rustix::io::FdFlags::CLOEXEC)?;
                     let mut here = super::lock(&self.here);
-                    if here.len() < self.wanted.load(super::Ordering::Acquire) {
+                    if here.len() < MOST {
                         here.push_back(one);
                     }
                 }
@@ -372,16 +412,15 @@ mod tests {
         Spot::Port(Some(Ipv4Addr::LOCALHOST.into()), port)
     }
 
-    /// What a program gets that sent `guest` to one that asked for a socket at `spot`.
+    /// What a program gets that sent `guest` to one that looks for a server at `spot`.
     fn hand(guest: impl Into<OwnedFd>, spot: Spot) -> std::io::Result<Shared> {
         let (here, there) = UnixStream::pair().unwrap();
         let guests = Guests::default();
-        guests.want();
         assert_eq!(write_with(&here, b"abc", &guest.into()).unwrap(), 3);
         let mut piece = [0; 9];
         assert_eq!(guests.read(&there, &mut piece).unwrap(), 3);
         assert_eq!(&piece[..3], b"abc");
-        guests.next("", spot)
+        guests.next("").unwrap().checked(spot)
     }
 
     #[test]
@@ -427,35 +466,35 @@ mod tests {
         drop(TcpListener::from(copy()));
     }
 
-    /// All that nobody asked for is closed as soon as it comes.
+    /// All that no message tells of is closed, and what is too much at once.
     #[test]
-    fn what_nobody_asked_for_is_closed() {
-        for wanted in [0, 1] {
-            let (here, there) = UnixStream::pair().unwrap();
-            let guests = Guests::default();
-            for _ in 0..wanted {
-                guests.want();
-            }
-            // The other end says when all copies of this one are gone.
-            let mut ends = Vec::new();
-            for _ in 0..3 {
-                let (reader, writer) = std::io::pipe().unwrap();
-                write_with(&here, b"x", &writer.into()).unwrap();
-                ends.push(reader);
-            }
-            drop(here);
-            let mut count = 0;
-            loop {
-                match guests.read(&there, &mut [0; 9]).unwrap() {
-                    0 => break,
-                    more => count += more,
-                }
-            }
-            assert_eq!(count, 3);
-            for mut end in ends.into_iter().skip(wanted) {
-                assert_eq!(end.read(&mut [0; 1]).unwrap(), 0);
-            }
-            drop(guests);
+    fn what_no_message_tells_of_is_closed() {
+        let (here, there) = UnixStream::pair().unwrap();
+        let guests = Guests::default();
+        // The other end says when all copies of this one are gone.
+        let mut ends = Vec::new();
+        for _ in 0..20 {
+            let (reader, writer) = std::io::pipe().unwrap();
+            write_with(&here, b"x", &writer.into()).unwrap();
+            ends.push(reader);
         }
+        drop(here);
+        let mut count = 0;
+        loop {
+            match guests.read(&there, &mut [0; 9]).unwrap() {
+                0 => break,
+                more => count += more,
+            }
+        }
+        assert_eq!(count, 20);
+        let is_closed = |end: &mut std::io::PipeReader| {
+            assert_eq!(end.read(&mut [0; 1]).unwrap(), 0);
+        };
+        ends.iter_mut().skip(16).for_each(is_closed);
+        drop(guests.next("").unwrap());
+        is_closed(&mut ends[0]);
+        guests.forget();
+        ends.iter_mut().for_each(is_closed);
+        assert!(guests.next("").is_none());
     }
 }

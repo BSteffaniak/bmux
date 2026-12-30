@@ -116,7 +116,7 @@ fn node_can_be_either_end() {
     }
 }
 
-/// A socket cannot be taken here. The messages after it still arrive.
+/// A socket for datagrams cannot be taken here. The messages after it still arrive.
 #[test]
 fn a_socket_of_node_holds_nothing_up() {
     let Some(node) = node() else { return };
@@ -125,10 +125,10 @@ fn a_socket_of_node_holds_nothing_up() {
 if (process.send) process.on("message", (m) => { log(m); process.disconnect(); });
 else {
   const c = fork(__filename, { execPath: process.argv[2], execArgv: [] });
-  const server = require("net").createServer().listen(0, "127.0.0.1", () => {
-    c.send("server", server);
+  const socket = require("dgram").createSocket("udp4").bind(0, "127.0.0.1", () => {
+    c.send("socket", socket);
     c.send("after");
-    server.close();
+    socket.close();
   });
 }
 "#;

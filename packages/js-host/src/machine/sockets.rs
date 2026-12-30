@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use socket2::{Domain, Protocol, SockRef, Type};
 use switchy_async::io::{AsyncRead as _, AsyncWrite as _, ReadBuf};
-use switchy_async::net::{TcpListener, TcpStream};
+use switchy_async::net::TcpStream;
 use switchy_async::net_runtime::task::JoinHandle;
 use switchy_async::net_runtime::time::sleep;
 
@@ -156,9 +156,7 @@ impl Sockets {
     /// Opens a port of `address`, or of all if there is none.
     pub fn door(&self, address: Option<IpAddr>, port: u16, options: Listening) -> io::Result<Door> {
         let socket = open_port(address, port, options)?;
-        self.worker
-            .within(|| TcpListener::from_std(socket.into()))
-            .map(Door::Tcp)
+        self.worker.within(|| Door::tcp(socket))
     }
 
     /// Takes who comes to `door`; `signal` tells of each connection.
@@ -222,6 +220,14 @@ pub enum Spot {
 pub struct Modes {
     pub readable: bool,
     pub writable: bool,
+}
+
+impl Modes {
+    /// As the system says.
+    pub const OWN: Self = Self {
+        readable: false,
+        writable: false,
+    };
 }
 
 fn listener(address: SocketAddr, options: Listening) -> io::Result<socket2::Socket> {
@@ -303,17 +309,23 @@ impl Listener {
         self.address
     }
 
-    /// Takes no more connections. Returns those that nobody has seen yet, which are lost for others
-    /// that share the socket.
+    /// Takes no more connections. If others share the socket, it returns those that nobody has seen
+    /// yet, which are lost for them.
     pub fn shut(&self) -> Vec<Socket> {
         let mut waiting = lock(&self.waiting);
         let (door, accepted) = (waiting.door.take(), std::mem::take(&mut waiting.accepted));
         drop(waiting);
+        let is_shared = door.as_ref().is_some_and(Door::is_shared);
         drop(door);
-        let sockets = accepted.into_iter();
+        let sockets = accepted.into_iter().filter(|_| is_shared);
         sockets
             .map(|stream| self.sockets.socket_of(Some(stream)))
             .collect()
+    }
+
+    /// The socket for another program, which takes connections as well from then on.
+    pub fn share(&self) -> io::Result<socket2::Socket> {
+        Door::share(&mut lock(&self.waiting).door)
     }
 
     /// The connection that came first.
@@ -469,6 +481,23 @@ impl Socket {
             drop(line);
             reply.send(result);
         });
+    }
+
+    /// Reads no more. Who waits for what comes next hears of it, or of an error if nothing came.
+    pub fn stop_reading(&self) {
+        let task = lock(&self.tasks)[Side::Read as usize].take();
+        if let Some(task) = task {
+            task.abort();
+        }
+    }
+
+    /// The same connection for another program. What was not read yet is there for who reads first.
+    pub fn share(&self) -> io::Result<socket2::Socket> {
+        let gone = || Err(io::ErrorKind::NotConnected.into());
+        lock(&self.line)
+            .stream
+            .as_ref()
+            .map_or_else(gone, Stream::copy)
     }
 
     /// Sends `bytes`, and tells `reply` when the system has them all.

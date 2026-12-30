@@ -7,7 +7,6 @@
 (function (natives, require, process) {
   "use strict";
   const { fail, invalidType } = require("internal/errors");
-  const { unavailable } = require("internal/stand-ins");
   const { _errnoException: systemError } = require("util");
   const EventEmitter = require("events");
   const { setTimeout, clearTimeout } = require("timers");
@@ -27,6 +26,10 @@
   const WAIT = 200;
   // What `cluster` needs of a channel is under this.
   const kOwn = Symbol("channel");
+  // What a socket that waits for a listener counts, so that not many are open for nobody.
+  const SOCKET = 64 * 1024;
+  // How often a socket is sent again that did not arrive, as in Node.
+  const TRIES = 3;
   // Messages of Node itself, which scripts do not see.
   const OWN = /^NODE_./;
 
@@ -56,6 +59,11 @@
     }
   }
 
+  // As Node has it for a socket that is not connected yet.
+  function notConnected() {
+    const { errors } = require("internal/system");
+    return systemError([...errors.keys()].find((number) => errors.get(number)[0] === "EBADF"), "write");
+  }
   const tooLong = () => new RangeError("A message of the channel is longer than 512 MB");
 
   // The two ways to write messages. `take` calls `hear` with the bytes of each message that `piece`
@@ -63,6 +71,8 @@
   class Lines {
     #pieces = [];
     #size = 0;
+    // Whether there is a part of a message.
+    get isWithin() { return this.#size > 0; }
     write(message) { return Buffer.from(`${JSON.stringify(message)}\n`); }
     read(line) { return JSON.parse(line.toString()); }
     take(piece, hear) {
@@ -107,6 +117,7 @@
     #size = 0;
     // How much there has to be for the next message, as far as that is known.
     #wanted = LENGTH;
+    get isWithin() { return this.#size > 0; }
     write(message) {
       const serializer = new this.#format.Serializer();
       serializer.writeHeader();
@@ -145,7 +156,8 @@
 
   // Connects `target` with the ends `[reader, writer]` of a channel, that the program goes on for if
   // it `keeps` it. `closed` is called after the event `disconnect`.
-  function connect(target, [reader, writer, isAdvanced], keeps, closed) {
+  // (`peer` is the process there if it is `bmux js`.)
+  function connect(target, [reader, writer, isAdvanced, peer], keeps, closed) {
     const messages = isAdvanced ? new Values() : new Lines();
     let isOpen = true;
     // The number of the work that reads.
@@ -153,11 +165,16 @@
     let isEnding = false;
     // Who waits for the end.
     let ending = null;
-    // The messages that were read and not told yet, from `first` on: `{ message, weight }`, and
-    // how much that is.
+    // The messages that were read and not told yet, from `first` on: `{ message, weight, socket }`,
+    // and how much that is. `socket` is `{ kind, native, bytes }` if one came along.
     let unheard = [], first = 0, kept = 0;
     // What waits to be written, from `next` on: `{ bytes, callback }`.
     let queue = [], next = 0, waiting = 0;
+    // A socket that goes to the other end, until that says that it has it, and what was sent after
+    // it, which waits: `{ message, callback, guest, kind }`, the last for a socket.
+    let going = null, behind = null;
+    // Whether the channel ends once nothing waits any more.
+    let isLeaving = false;
 
     // ---------- reading ----------
     function read() {
@@ -171,6 +188,8 @@
         }
         try {
           messages.take(Buffer.from(piece.buffer, piece.byteOffset, piece.length), hear);
+          // Sockets that came with no message that says so.
+          if (!messages.isWithin) host.forgetArrived(reader);
         } catch (error) {
           breakOff(error);
         }
@@ -188,26 +207,65 @@
         return false;
       }
       if (typeof message?.cmd === "string" && OWN.test(message.cmd)) {
-        // A socket came along that nobody takes. Else no message would follow.
-        if (message.cmd === "NODE_HANDLE") write({ cmd: "NODE_HANDLE_NACK" });
-        else {
-          nextTick(() => {
-            own.hear?.(message);
-            target.emit("internalMessage", message, undefined);
-          });
-        }
+        hearOwn(message, bytes.length);
         return true;
       }
-      const weight = bytes.length + EACH;
-      kept += weight;
-      unheard.push({ message, weight });
-      nextTick(tell);
+      keep(message, bytes.length);
       return true;
+    }
+    function keep(message, length, socket) {
+      const weight = length + EACH + (socket ? SOCKET : 0);
+      kept += weight;
+      unheard.push({ message, weight, socket });
+      nextTick(tell);
+    }
+    // (Now, since sockets come in the order of their messages.)
+    const arrived = (about) => host.arrived(reader, typeof about === "string" ? about : "");
+    function hearOwn(message, length) {
+      switch (message.cmd) {
+        case "NODE_HANDLE": {
+          const native = arrived(message.about);
+          // Node wraps it once more when it sends it again.
+          const { type: kind, msg, read: bytes } = message.type === "net.Native" && message.msg?.cmd === "NODE_HANDLE" ? message.msg : message;
+          if (native === undefined || (kind !== "net.Socket" && kind !== "net.Server")) {
+            if (native !== undefined) forget(native);
+            write({ cmd: "NODE_HANDLE_NACK" });
+            return;
+          }
+          write({ cmd: "NODE_HANDLE_ACK" });
+          keep(msg, length, { kind, native, bytes: Buffer.from(typeof bytes === "string" ? bytes : "", "base64") });
+          return;
+        }
+        case "NODE_HANDLE_ACK": return answered(true);
+        case "NODE_HANDLE_NACK": return answered(false);
+      }
+      const native = message.brings === true ? arrived(message.text) : undefined;
+      nextTick(() => {
+        try {
+          own.hear?.(message, native);
+        } finally {
+          if (native !== undefined) forget(native);
+        }
+        target.emit("internalMessage", message, undefined);
+      });
+    }
+    // (Only if nobody has it by now.)
+    const forget = (native) => natives.sockets().closeShared(native);
+    // The socket or server that came with a message; `undefined` if it is over or not allowed.
+    function open({ kind, native, bytes }) {
+      try {
+        return require("internal/sockets").takeIn(kind, native, bytes);
+      } catch (error) {
+        process.emitWarning(`A ${kind} that came with a message was closed: ${error.message}`);
+        return undefined;
+      } finally {
+        forget(native);
+      }
     }
     // Tells the next message, if somebody listens. Each has a turn, since a listener may throw.
     function tell() {
       if (first === unheard.length || target.listenerCount("message") === 0) return;
-      const { message, weight } = unheard[first];
+      const { message, weight, socket } = unheard[first];
       unheard[first++] = undefined;
       if (first === unheard.length) {
         unheard = [];
@@ -215,7 +273,7 @@
       }
       kept -= weight;
       read();
-      target.emit("message", message, undefined);
+      target.emit("message", message, socket && open(socket));
     }
     target.on("newListener", (name) => {
       if (name === "message" && isOpen) for (let i = first; i < unheard.length; i++) nextTick(tell);
@@ -226,17 +284,81 @@
       if (callback) callback(error);
       else target.emit("error", error);
     };
+    // Sends what a script sent, or `cluster`, after all that was sent before. Whether there is
+    // room for more.
+    function pass(item) {
+      if (behind) {
+        behind.push(item);
+        // (So does Node.)
+        return behind.length === 1;
+      }
+      if (!item.kind) return write(item.message, item.callback, item.guest);
+      go(item);
+      return true;
+    }
+    // Sends a socket, once it has no more to do here.
+    function go(item) {
+      behind ??= [];
+      going = item;
+      // The program goes on until it is there.
+      own.hold(true);
+      if (item.isReady) handOver();
+    }
+    function handOver() {
+      const { message, kind, native, bytes, error, callback } = going;
+      if (error) {
+        nextTick(failed, error, callback);
+        goOn();
+        return;
+      }
+      const about = peer === undefined ? undefined : natives.sockets().described(native, peer);
+      if (typeof about === "number") {
+        nextTick(failed, systemError(about, "write"), callback);
+        forget(native);
+        goOn();
+        return;
+      }
+      const whole = { cmd: "NODE_HANDLE", type: kind, msg: message };
+      if (about !== undefined) whole.about = about;
+      if (bytes.length > 0) whole.read = Buffer.concat(bytes).toString("base64");
+      going.callback = undefined;
+      write(whole, callback, native);
+    }
+    function answered(isThere) {
+      if (!going?.native) return;
+      if (!isThere) {
+        going.tries = (going.tries ?? 0) + 1;
+        if (going.tries <= TRIES) return void handOver();
+        process.emitWarning("Handle did not reach the receiving process correctly", "SentHandleNotReceivedWarning");
+      }
+      forget(going.native);
+      goOn();
+    }
+    function goOn() {
+      own.hold(false);
+      going = null;
+      while (behind.length > 0) {
+        const item = behind.shift();
+        if (item.kind) return void go(item);
+        write(item.message, item.callback, item.guest);
+      }
+      behind = null;
+      if (isLeaving) close();
+    }
+
     // Whether there is room for more. (`guest` is a socket that goes along.)
     function write(message, callback, guest) {
       let bytes = messages.write(message), isWaiting = true;
-      if (guest === undefined && next === queue.length) {
-        const written = host.writeNow(writer, bytes);
+      if (next === queue.length) {
+        const written = host.writeNow(writer, bytes, guest);
         if (written === bytes.length) {
           if (callback) nextTick(callback, null);
           return true;
         }
-        if (written > 0) bytes = bytes.subarray(written);
-        else isWaiting = false;
+        if (written > 0) {
+          bytes = bytes.subarray(written);
+          guest = undefined;
+        } else isWaiting = false;
       }
       queue.push({ bytes, callback, isWaiting, guest });
       waiting += bytes.length;
@@ -268,13 +390,16 @@
       if (reading !== null) host.keep(reading, false);
       host.close(reader);
       host.close(writer);
-      const unsent = queue.slice(next);
+      const unsent = [...queue.slice(next), ...(going ? [going] : []), ...(behind ?? [])];
+      for (const { kind, native } of unsent) if (kind && native) forget(native);
       queue = [];
       next = 0;
+      going = behind = null;
       target.connected = false;
       target.channel = null;
       nextTick(() => {
         // Nobody hears of these any more.
+        for (let i = first; i < unheard.length; i++) if (unheard[i].socket) forget(unheard[i].socket.native);
         unheard = [];
         first = 0;
         target.emit("disconnect");
@@ -300,7 +425,7 @@
     });
     const own = {
       reader, hear: undefined,
-      post: write,
+      post: (message, callback, guest) => pass({ message, callback, guest }),
       // The program goes on as long as somebody holds it.
       hold(holds_) {
         holds += holds_ ? 1 : -1;
@@ -313,7 +438,7 @@
       if (typeof handle === "function") [handle, options, callback] = [undefined, undefined, handle];
       else if (typeof options === "function") [options, callback] = [undefined, options];
       else if (options !== undefined && (options === null || typeof options !== "object")) throw invalidType("options", "object", options);
-      if (!isOpen) {
+      if (!isOpen || isLeaving) {
         const error = fail(Error, "ERR_IPC_CHANNEL_CLOSED", "Channel closed");
         nextTick(failed, error, callback);
         return false;
@@ -322,18 +447,35 @@
       if (!["string", "object", "number", "boolean"].includes(typeof message)) {
         throw invalidType("message", ["string", "object", "number", "boolean"], message);
       }
-      if (handle != null) {
-        const { Socket, Server } = require("net");
-        if (handle instanceof Socket || handle instanceof Server) throw unavailable("subprocess.send", " with a socket or server");
-        throw fail(TypeError, "ERR_INVALID_HANDLE_TYPE", "This handle type cannot be sent");
+      const kind = handle == null ? null : require("internal/sockets").kindOf(handle);
+      if (kind === null) return pass({ message, callback });
+      if (handle.connecting) {
+        nextTick(failed, notConnected(), callback);
+        return true;
       }
-      return write(message, callback);
+      // (Before the socket goes: this throws if it cannot be written.)
+      messages.write(message);
+      const item = { message, callback, kind, isReady: false };
+      const stays = Boolean(options?.keepOpen);
+      require("internal/sockets").move(handle, { stays, takesBytes: peer !== undefined }, (error, native, bytes) => {
+        if (!isOpen) {
+          if (native !== undefined) forget(native);
+          return;
+        }
+        Object.assign(item, { error, native, bytes, isReady: true });
+        if (going === item) handOver();
+      });
+      return pass(item);
     };
     defineProperty(target.send, "name", { value: "" });
     target.connected = true;
     target.disconnect = function () {
-      if (isOpen) close();
-      else target.emit("error", fail(Error, "ERR_IPC_DISCONNECTED", "IPC channel is already disconnected"));
+      if (isOpen && !isLeaving) {
+        // First all goes that was sent.
+        if (behind === null) return void close();
+        isLeaving = true;
+        target.connected = false;
+      } else target.emit("error", fail(Error, "ERR_IPC_DISCONNECTED", "IPC channel is already disconnected"));
     };
     defineProperty(target.disconnect, "name", { value: "" });
     read();

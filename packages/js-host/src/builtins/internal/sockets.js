@@ -22,6 +22,8 @@
   const kServe = Symbol("serve");
   // A server that was closed, but has yet to hear of connections it took.
   const kShutting = Symbol("shutting");
+  // Of a socket that goes to another program: what has yet to be done here before.
+  const kMoving = Symbol("moving");
   const { defineProperties, getOwnPropertyDescriptors } = Object;
   // Sockets that are open: one that nobody holds stays open, too.
   const open = new Set();
@@ -151,6 +153,7 @@
     // (The number is 0 for the first work of a program.)
     handle.reading = 1 + later.read((error, piece) => {
       handle.reading = 0;
+      if (socket[kMoving]?.handle === handle) return socket[kMoving].came(piece);
       if (socket._handle !== handle) return;
       touch(socket);
       if (error) socket.destroy(error);
@@ -167,12 +170,16 @@
     if (!handle.keeps) host.keep(handle.reading - 1, false);
   }
 
+  // The handle of a socket that still sends.
+  const sender = (socket) => socket._handle ?? socket[kMoving]?.handle ?? null;
+
   function send(socket, bytes, callback) {
-    const handle = socket._handle;
+    const handle = sender(socket);
     if (!handle) return callback(closed());
     touch(socket);
     later.write((error, result) => {
-      if (socket._handle !== handle) return callback(socket.errored ?? closed());
+      if (socket[kMoving]) nextTick(() => socket[kMoving]?.settle());
+      if (sender(socket) !== handle) return callback(socket.errored ?? closed());
       touch(socket);
       if (typeof result === "number") error = systemError(result, "write");
       if (error) return callback(error);
@@ -285,11 +292,12 @@
         this.once("connect", () => this._final(callback));
         return;
       }
-      const handle = this._handle;
+      const handle = sender(this);
       if (!handle) return callback();
       later.end((error, result) => {
+        if (this[kMoving]) nextTick(() => this[kMoving]?.settle());
         // That the other side is gone already is told by reading.
-        if (this._handle === handle && typeof result === "number") {
+        if (sender(this) === handle && typeof result === "number") {
           const failure = systemError(result, "shutdown");
           if (failure.code !== "ENOTCONN") error ??= failure;
         }
@@ -297,6 +305,7 @@
       }, handle.native);
     },
     _destroy(error, callback) {
+      const isKnown = this.connecting;
       this.connecting = false;
       calm(this);
       const handle = this._handle;
@@ -311,14 +320,11 @@
         callback(error);
       } else {
         callback(error);
-        nextTick(finish);
+        // (As in Node, of one that was never there, or went elsewhere, it does not say so.)
+        nextTick(isKnown ? finish : () => { this.emit("close"); });
       }
-      const server = this._server;
-      if (server) {
-        this._server = null;
-        server._connections--;
-        server._emitCloseIfDrained();
-      }
+      uncount(this);
+      this[kMoving]?.settle();
     },
     resetAndDestroy() {
       if (this._handle instanceof Pipe) throw fail(TypeError, "ERR_INVALID_HANDLE_TYPE", "This handle type cannot be sent");
@@ -337,6 +343,15 @@
     },
   }));
   lacking(Socket, "net.Socket", "setTypeOfService getTypeOfService");
+
+  // Its server knows of it no more.
+  function uncount(socket) {
+    const server = socket._server;
+    if (!server) return;
+    socket._server = null;
+    server._connections--;
+    server._emitCloseIfDrained();
+  }
 
   function keep(socket, keeps) {
     const handle = socket._handle;
@@ -576,22 +591,20 @@
       const place = isShared ? [native, port, backlog, how | SHARED] : [address, port, backlog, how];
       found = server[kServe] ? server[kServe](...place) : host.listen(tell, ...place);
     } catch (denied) {
-      if (isShared) share.closed(key);
+      if (key !== undefined) share.closed(key);
       nextTick(() => server.emit("error", denied));
       return;
     }
     if (typeof found === "number") {
-      if (isShared) share.closed(key);
+      if (key !== undefined) share.closed(key);
       const [, message] = errors.get(found) ?? errors.get(UNKNOWN);
       const error = errorAt(found, "listen", address ?? "::", port);
       error.message = error.message.replace(error.code, `${error.code}: ${message}`);
       nextTick(() => server.emit("error", error));
       return;
     }
-    // (Which is what `shut` needs, if others have the socket, too.)
-    const shut = isShared && !server[kServe] ? found.splice(1, 1)[0] : undefined;
-    server._handle = { id: found[0], address: found[1], port: found[2], path: how & AT_PATH ? address : undefined, shut, key };
-    if (isShared) share.opened(server, key, Boolean(how & AT_PATH), address, port);
+    server._handle = { id: found[0], native: found[1], address: found[2], port: found[3], path: how & AT_PATH ? address : undefined, isShared, key };
+    if (key !== undefined) share.opened(server, key, Boolean(how & AT_PATH), address, port);
     if (server._unref) server.unref();
     nextTick(() => {
       if (server._handle) server.emit("listening");
@@ -682,11 +695,11 @@
         this._handle = null;
         if (handle.key !== undefined) share.closed(handle.key);
         if (this[kServe]) {
-          this._unlisten(handle.key !== undefined);
+          this._unlisten(handle.isShared);
           // (Then connections may still come that this program took and the others cannot.)
-          if (handle.key !== undefined) return this;
+          if (handle.isShared) return this;
         } else {
-          const late = handle.shut ? host.shut(handle.shut) : [];
+          const late = host.shut(handle.native);
           host.unlisten(handle.id);
           if (late.length > 0) {
             this[kShutting] = true;
@@ -739,6 +752,120 @@
     return connect(socket, options, callback);
   }
 
+  // ---------- from one program to another ----------
+  const isWindows = process.platform === "win32";
+  const unsendable = () => fail(TypeError, "ERR_INVALID_HANDLE_TYPE", "This handle type cannot be sent");
+  // How a channel calls `one`, or `null` if it is closed, so that there is nothing to send.
+  function kindOf(one) {
+    const isServer = one instanceof Server;
+    if (!isServer && !(one instanceof Socket)) throw unsendable();
+    const handle = one._handle;
+    if (!handle) {
+      // (Those of a server of HTTP have a handle only after an upgrade.)
+      if (!isServer && one[kPeer] === undefined && one.remoteAddress !== undefined) throw unavailable("subprocess.send", " with a socket that a server of HTTP reads");
+      return null;
+    }
+    if (!isServer && !(handle instanceof TCP)) throw unsendable();
+    if (isWindows && (handle instanceof Pipe || handle.path !== undefined)) throw unavailable("subprocess.send", " with a named pipe");
+    return isServer ? "net.Server" : "net.Socket";
+  }
+
+  // The bytes that came and that nobody has read here yet.
+  function unread(socket) {
+    const state = socket._readableState;
+    const { decoder } = state;
+    const all = state.buffer.slice(state.bufferIndex).map((chunk) => (typeof chunk === "string" ? Buffer.from(chunk, state.encoding) : chunk));
+    // Of the last character there may be only a part.
+    if (decoder && decoder.lastNeed > 0) {
+      all.push(decoder.lastChar.subarray(0, decoder.lastTotal - decoder.lastNeed));
+      decoder.text(Buffer.alloc(0), 0);
+    }
+    state.buffer.length = 0;
+    state.bufferIndex = 0;
+    state.length = 0;
+    return all;
+  }
+
+  // Takes `one` out of this program, for another; a server and what `stays` go on here, too. Calls
+  // `done(error, native, bytes)` with a copy of the socket and what came before and nobody read,
+  // when all that was written before is sent. If the other program does not know of such bytes
+  // (`takesBytes`), they are not lost: `one` stays here, and `done` gets the error.
+  function move(one, { stays, takesBytes }, done) {
+    const copy = (native) => {
+      const copied = host.copy(native);
+      if (typeof copied === "number") done(systemError(copied, "write"));
+      return typeof copied === "number" ? undefined : copied;
+    };
+    const handle = one._handle;
+    if (one instanceof Server || stays) {
+      const native = copy(handle.native);
+      if (native === undefined) return;
+      if (one instanceof Server) handle.isShared = true;
+      done(null, native, []);
+      return;
+    }
+    const bytes = unread(one);
+    const { _server: server } = one;
+    one._handle = null;
+    open.delete(one);
+    calm(one);
+    uncount(one);
+    while (one.writableCorked > 0) one.uncork();
+    one[kMoving] = {
+      handle,
+      // What a read that was under way still got.
+      came(piece) {
+        if (piece && typeof piece !== "number") bytes.push(Buffer.from(piece.buffer, piece.byteOffset, piece.length));
+        this.settle();
+      },
+      settle() {
+        if (handle.reading) return;
+        const isSending = !one.destroyed && !one.errored && (one.writableLength > 0 || (one.writableEnded && !one.writableFinished));
+        if (isSending) return;
+        one[kMoving] = undefined;
+        if (bytes.length > 0 && !takesBytes && !one.destroyed) {
+          one._handle = handle;
+          open.add(one);
+          if (server) {
+            one._server = server;
+            server._connections++;
+          }
+          for (const piece of bytes) one.push(piece);
+          done(fail(Error, "ERR_INVALID_HANDLE_TYPE", "This socket cannot be sent: some of what came was read already, and only bmux js can take that along"));
+          return;
+        }
+        const native = copy(handle.native);
+        host.close(handle.native, false);
+        if (native !== undefined) done(null, native, bytes);
+      },
+    };
+    if (handle.reading) host.stopReading(handle.native);
+    one[kMoving].settle();
+  }
+
+  // The server or socket for `native`, which came from another program with `bytes` that were
+  // read there. Throws if it may not be used, and returns `undefined` if it is over.
+  function takeIn(kind, native, bytes) {
+    if (kind === "net.Server") {
+      const found = host.givenServer(native);
+      if (typeof found === "number") return undefined;
+      const [shared, path] = found;
+      const server = new Server();
+      if (path !== undefined) server._pipeName = path;
+      openAt(server, path, 0, 0, path === undefined ? 0 : AT_PATH, shared);
+      return server;
+    }
+    const found = host.givenSocket(native);
+    if (typeof found === "number") return undefined;
+    const [connection, isPath] = found;
+    const socket = new Socket({ handle: isPath ? new Pipe(connection) : new TCP(connection) });
+    if (bytes.length > 0) {
+      socket[kReceived] = bytes.length;
+      socket.push(bytes);
+    }
+    return socket;
+  }
+
   const shareBy = (one) => { share = one; };
-  return { Socket, Server, createConnection, normalize, kServe, kShutting, attach, calm, shareBy };
+  return { kindOf, move, takeIn, Socket, Server, createConnection, normalize, kServe, kShutting, attach, calm, shareBy };
 })
