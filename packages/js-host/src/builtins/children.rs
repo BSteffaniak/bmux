@@ -14,6 +14,7 @@ use crate::host::State;
 use crate::machine::channel::{Channel, Messages};
 use crate::machine::children::{Bounds, Broken, Child, End, KILL, Leads, Pipe, Plan, Started};
 use crate::machine::files::error_number;
+use crate::machine::jobs::Job;
 use crate::machine::sharing::Guest;
 #[cfg(unix)]
 use crate::machine::sharing::Shared;
@@ -236,10 +237,37 @@ fn spawn(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
     })
 }
 
+/// Those for jobs of Windows (`machine/jobs.rs`).
+fn define_jobs(define: &mut Define<'_>) {
+    // `(name)`
+    define.now("makeJob", |rt, state, args| {
+        let job = state.machine.make_job(&text(rt, args, 0)?);
+        done(rt, state, job, |rt, state, job| {
+            Ok(state.held.add(rt, Rc::new(job)))
+        })
+    });
+    // `(job, whether it is ended)`: how many programs of it run.
+    define.now("askJob", |rt, state, args| {
+        let job = state.held.get::<Job>(rt, args.first());
+        let count = job.map_or(0, |job| {
+            if flag(args, 1) {
+                job.end();
+            }
+            job.count()
+        });
+        Ok(Value::from(count))
+    });
+    define.now("closeJob", |rt, state, args| {
+        drop(state.held.take::<Job>(rt, args.first()));
+        Ok(Value::Undefined)
+    });
+}
+
 /// The object with the functions.
 pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
     Define::object(rt, state, |define| {
         define.now("spawn", spawn);
+        define_jobs(define);
         // The channel to what started this program: that of [`both`], or `null`.
         define.now("parent", |rt, state, _| {
             let channel = state.channel.take();

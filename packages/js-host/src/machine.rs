@@ -10,6 +10,7 @@ pub mod datagrams;
 mod disk;
 pub mod exchange;
 pub mod files;
+pub mod jobs;
 pub mod names;
 pub mod network;
 pub mod os;
@@ -49,6 +50,7 @@ use children::{Plan, Started};
 use datagrams::{Berth, Datagrams, Group, Options, Sending, Setting};
 use exchange::Rules;
 use files::OpenFiles;
+use jobs::Job;
 use network::{Network, Times};
 use resolving::{Asking, Settings};
 use serve::{Secure, Server};
@@ -366,6 +368,12 @@ impl Machine {
             self.signals.sent_to_itself(signal);
         }
         Ok(sent)
+    }
+
+    /// Makes a [`Job`], which only Windows has. Needs [`Need::ChildProcess`].
+    pub fn make_job(&self, name: &str) -> Result<Job, Failure> {
+        self.need(Need::ChildProcess)?;
+        Ok(Job::new(name)?)
     }
 
     /// Starts a program, which nothing restricts. Needs [`Need::ChildProcess`].

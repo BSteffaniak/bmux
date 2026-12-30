@@ -128,13 +128,6 @@ fn watched(cli: &Cli, options: &[String], how: &How) -> Result<Option<Watch>, St
     let Some(mut watch) = cli.watching(options)? else {
         return Ok(None);
     };
-    if cfg!(not(unix)) {
-        return Err(
-            "Scripts of package.json cannot be watched on Windows. Write `node --watch-path=PATH \
-             FILE` into the script"
-                .to_string(),
-        );
-    }
     if how.installed && watch.paths.is_empty() {
         return Err(format!(
             "--watch needs `bmux js` as the `node` of the script: the installed one does not tell \
@@ -406,6 +399,7 @@ impl<'a> Run<'a> {
         }
         let foreground = Foreground::default();
         let job = Job::asked_for();
+        let job = job.map_err(|error| format!("The script cannot be watched: {error}"))?;
         Self {
             project,
             first,

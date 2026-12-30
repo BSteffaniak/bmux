@@ -45,6 +45,8 @@ pub use error::{Error, Result};
 pub use fetch::{Answer, Http, Network};
 pub use npmrc::Environment;
 pub use plan::Omit;
+#[cfg(windows)]
+pub use process::join_job;
 pub use process::{Exit, Foreground, Say, shell_in_foreground};
 pub use project::{Project, command_line};
 pub use scripts::{Approval, installed_node};

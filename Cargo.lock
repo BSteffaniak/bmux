@@ -6632,6 +6632,7 @@ dependencies = [
  "rustix 1.1.6",
  "signal-hook",
  "switchy_async",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

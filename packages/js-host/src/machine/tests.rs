@@ -138,7 +138,7 @@ fn methods() -> BTreeMap<String, bool> {
 /// What the method `name` needs.
 fn needed(name: &str) -> Need {
     match name {
-        "kill" | "set_priority" | "spawn" => Need::ChildProcess,
+        "kill" | "make_job" | "set_priority" | "spawn" => Need::ChildProcess,
         "start_thread" => Need::Worker,
         "take_connection" | "network" | "connecting" | "look_up" | "way" | "asking"
         | "listed_names" | "name_servers" | "sending" | "connect_datagrams" | "set_datagrams"
@@ -392,10 +392,8 @@ fn every_method_that_needs_a_permission_refuses_without() {
     machine.program_file(Path::new("/p/main.js")).unwrap();
     let other = Path::new("/p/other.js");
 
-    let mut parent = 1;
-    if parent == i32::try_from(std::process::id()).unwrap() {
-        parent = 2;
-    }
+    let is_first = std::process::id() == 1;
+    let parent = if is_first { 2 } else { 1 };
     // Signal 0 and the priority of a process that is not there: harmless if they get through.
     let refused = [
         ("read", denied(machine.read(other).unwrap_err())),
@@ -409,6 +407,7 @@ fn every_method_that_needs_a_permission_refuses_without() {
             denied(machine.canonicalize(other).unwrap_err()),
         ),
         ("kill", machine.kill(parent, 0).unwrap_err()),
+        ("make_job", denied(machine.make_job("x").err().unwrap())),
         (
             "set_priority",
             machine.set_priority(i32::MAX, 0).unwrap_err(),
@@ -532,6 +531,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
             "children.rs",
             "datagrams.rs",
             "disk.rs",
+            "jobs.rs",
             "network.rs",
             "os.rs",
             "pipes.rs",

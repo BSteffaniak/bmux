@@ -109,6 +109,34 @@ pub fn shell_in_foreground(script: &OsStr) -> Command {
     shell_for(script)
 }
 
+/// Puts this process into the job called `name`, and with it all that it starts from now on.
+///
+/// # Errors
+///
+/// * There is no such job, or it is somebody else's.
+#[cfg(windows)]
+pub fn join_job(name: &OsStr) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, OpenJobObjectW};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    /// `JOB_OBJECT_ASSIGN_PROCESS`
+    const ASSIGN: u32 = 1;
+    let name: Vec<u16> = name.encode_wide().chain([0]).collect();
+    // SAFETY: the name ends with a zero and lives until the call is over.
+    let job = unsafe { OpenJobObjectW(ASSIGN, 0, name.as_ptr()) };
+    if job.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the handle is new, and nothing else owns it.
+    let job = unsafe { OwnedHandle::from_raw_handle(job) };
+    // SAFETY: the handle is open, and that of this process always is.
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// How a program in the foreground ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {

@@ -2,6 +2,7 @@
 // `node --test --watch` hears of changes with.
 (function (natives, require, process) {
   "use strict";
+  const host = natives.children();
   const { fail } = require("internal/errors");
   const { spawn } = require("child_process");
   const { existsSync, mkdtempSync, openSync, closeSync, readdirSync, readSync, rmSync, statSync, watch } = require("fs");
@@ -16,6 +17,7 @@
   // Changes that come this soon after each other are one, in milliseconds. (As in Node.)
   const TOGETHER = 200;
   const LONGEST = 2 ** 31 - 1;
+  const isWindows = process.platform === "win32";
 
   const isDirectory = (path) => Boolean(statSync(path, { throwIfNoEntry: false })?.isDirectory());
 
@@ -26,11 +28,15 @@
     return `${found.mtimeNs / 1000000000n}.${`${found.mtimeNs % 1000000000n}`.padStart(9, "0")} ${found.size}`;
   }
 
+  // Names there are the same however they are written.
+  const keyOf = isWindows ? (path) => path.toLowerCase() : (path) => path;
+
   // Calls `changed(paths)` with the files that changed, among those it is told of. Directories are
   // watched, not files: what replaces a file is another one.
   class Watched {
     #changed;
-    #files = new Set();
+    // By their keys.
+    #files = new Map();
     #watchers = new Map();
     // Directories where all counts, also in those below.
     #trees = new Set();
@@ -42,14 +48,14 @@
     // With `stamp`, it may have changed since.
     add(file, stamp) {
       file = resolve(file);
-      this.#files.add(file);
+      this.#files.set(keyOf(file), file);
       this.#hold(dirname(file));
       if (stamp !== undefined && stamp !== stampOf(file)) this.#tell(file);
     }
     // Only these files count from now on.
     keep(files) {
-      this.#files = new Set([...files].map((file) => resolve(file)));
-      const wanted = new Set([...this.#files].map((file) => dirname(file)));
+      this.#files = new Map([...files].map((file) => resolve(file)).map((file) => [keyOf(file), file]));
+      const wanted = new Set([...this.#files.values()].map((file) => dirname(file)));
       for (const directory of this.#watchers.keys()) if (!wanted.has(directory) && !this.#trees.has(directory)) this.#drop(directory);
       for (const directory of wanted) this.#hold(directory);
     }
@@ -97,7 +103,8 @@
         if (name === basename(directory) && !existsSync(directory)) this.#drop(directory);
         else if (this.#trees.has(directory) && name !== "node_modules" && name !== ".git" && isDirectory(path)) this.addTree(path);
       }
-      if (this.#files.has(path) || this.#trees.has(directory)) this.#tell(path);
+      const file = this.#files.get(keyOf(path));
+      if (file !== undefined || this.#trees.has(directory)) this.#tell(file ?? path);
     }
     #tell(path) {
       this.#news.add(path);
@@ -181,9 +188,11 @@
   // How long what a script started may take to end after it, in milliseconds, and how often that is
   // looked at.
   const PATIENCE = 5000, PAUSE = 20;
+  const pause = (time) => new Promise((done) => { setTimeout(done, time); });
+  // On Windows a script is a job of the system, and nothing can be asked to end.
 
-  // The arguments are those of `Watch`. A script of a package is a group of programs that begins with
-  // the one that is started here (`job.rs`).
+  // The arguments are those of `Watch`. A script of a package is a group of programs, or a job, that
+  // begins with the one that is started here (`job.rs`).
   function command(args, paths, files, options, keepsOutput, trustsScript, isPackageScript, signal = "SIGTERM") {
     const { stdout } = process;
     const isOfModules = paths.length === 0;
@@ -211,8 +220,16 @@
         }
       };
       if (reports !== undefined) env.BMUX_JS_WATCHED_IN = reports.next(heard);
+      let job;
+      if (isPackageScript && isWindows) {
+        // The program joins it by that name.
+        env.BMUX_JS_WATCHED_JOB = `Local\\bmux-js-${randomUUID()}`;
+        job = host.makeJob(env.BMUX_JS_WATCHED_JOB);
+        if (typeof job === "number" && job < 0) throw require("util")._errnoException(job, "makeJob");
+      }
       const hasChannel = isOfModules && !isPackageScript;
       const own = child = spawn(process.execPath, args, { stdio: hasChannel ? ["inherit", "inherit", "inherit", "ipc"] : "inherit", env });
+      own.job = job;
       let isDone = false;
       own.on("message", heard);
       over = new Promise((done) => {
@@ -248,6 +265,7 @@
     // Whether something of the script `own` still runs.
     function hasRest(own) {
       if (own.isGone || own.pid === undefined) return false;
+      if (isWindows) return host.askJob(own.job, false) > 0;
       try {
         process.kill(-own.pid, 0);
         return true;
@@ -260,22 +278,38 @@
       const timer = setInterval(() => {
         if (hasRest(own)) return;
         own.isGone = true;
+        if (isWindows) host.closeJob(own.job);
         clearInterval(timer);
       }, 500);
     }
     // Ends what a script left running when it ended.
     async function endRest(own) {
+      if (isWindows) {
+        while (hasRest(own)) {
+          host.askJob(own.job, true);
+          await pause(PAUSE);
+        }
+        return;
+      }
       const kill = (by) => { try { process.kill(-own.pid, by); } catch { /* It ended just now. */ } };
       if (hasRest(own)) kill("SIGTERM");
       for (let left = PATIENCE / PAUSE; hasRest(own) && left > -PATIENCE / PAUSE; left--) {
         if (left <= 0) kill("SIGKILL");
-        await new Promise((done) => { setTimeout(done, PAUSE); });
+        await pause(PAUSE);
       }
     }
     let isStopping = false;
     async function stop(by) {
       if (isPackageScript) {
         const own = child;
+        if (isWindows && by === "SIGINT" && !own.isOver) {
+          // Ctrl-C came to all programs of the console, so also to the script.
+          isStopping = true;
+          await Promise.race([over, pause(PATIENCE)]);
+          await stopFirst("SIGTERM");
+          await endRest(own);
+          return 130;
+        }
         const code = await stopFirst("SIGTERM");
         await endRest(own);
         return code;
@@ -317,7 +351,8 @@
       process.on(by, async () => {
         if (isEnding) {
           // Somebody insists.
-          if (isPackageScript && hasRest(child)) process.kill(-child.pid, "SIGKILL");
+          if (isPackageScript && isWindows) host.askJob(child.job, true);
+          else if (isPackageScript && hasRest(child)) process.kill(-child.pid, "SIGKILL");
           child.kill("SIGKILL");
           return;
         }

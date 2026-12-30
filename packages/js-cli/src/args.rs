@@ -218,9 +218,6 @@ impl Cli {
         if self.watch_path.iter().any(String::is_empty) {
             return Err("--watch-path needs a path".to_string());
         }
-        if cfg!(not(unix)) && self.watch_path.is_empty() {
-            return Err(format!("There is no {}", node::NOT_ON_WINDOWS));
-        }
         Ok(Some(Watch {
             arguments: not_about_watching(options),
             paths: self.watch_path.clone(),

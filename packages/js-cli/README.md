@@ -141,7 +141,9 @@ programs loaded. All that the script started ends before that, as with Ctrl-C.
 - A `node --watch FILE` in the script sees to its files itself.
 - What the script leaves running in the background ends before the next run, too. What takes longer
   than 5 seconds after the script itself ended is killed.
-- Scripts are not watched on Windows.
+- On Windows, a script is a job of the system. Nothing in it can be asked to end there, so all of it is
+  ended at once, also when `bmux js` itself is killed. After Ctrl-C, which all of it hears, it has 5
+  seconds to end by itself.
 
 It runs a program again when a file changes that the program loaded, also one that a worker loaded
 or a file of `--env-file`. `--watch-path PATH` watches a file or all in a directory instead, and
@@ -151,8 +153,7 @@ can be given several times. `--watch-kill-signal`, `--watch-preserve-output` and
 - After a run that failed, the files of the last one that worked count, too: Node does not notice
   when a file that was missing comes back. Nor does it always notice a file that an editor replaces.
 - `--test --watch` says "Restarted at" only when tests run. Node says it for every change.
-- `--watch` is not there with `--test-isolation=none`, nor on Windows, where programs have no
-  channel to tell what they load. `--watch-path` works there.
+- `--watch` is not there with `--test-isolation=none`.
 
 ### `node --test`
 

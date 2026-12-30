@@ -4,15 +4,20 @@
 //!
 //! The terminal belongs to the script while that runs, so that it can read keys and gets Ctrl-C.
 //! Between two runs it belongs to the group of what watches.
+//!
+//! On Windows it is a job of the system, which what watches makes and this process joins. All that
+//! it starts is in it, too. There is no terminal to hand over: all of a console hear Ctrl-C.
 
 pub use system::Job;
 
-/// Says that this process is to make a job of the script. (As in `watch-mode.js`.)
+/// Says that this process is to make a job of the script. On Windows it is the name of the job.
+/// (As in `watch-mode.js`.)
 pub const VARIABLE: &str = "BMUX_JS_WATCHED_JOB";
 
 #[cfg(unix)]
 mod system {
     use std::fs::File;
+    use std::io;
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
     use rustix::process::{Pid, Signal, getpgrp, kill_process_group, setpgid};
@@ -50,16 +55,18 @@ mod system {
         ];
 
         /// Makes one of this process, if what started it asks for that.
-        pub fn asked_for() -> Option<Self> {
-            std::env::var_os(VARIABLE)?;
+        pub fn asked_for() -> io::Result<Option<Self>> {
+            if std::env::var_os(VARIABLE).is_none() {
+                return Ok(None);
+            }
             let around = getpgrp();
-            setpgid(None, None).ok()?;
-            Some(Self(Arc::new(Shared {
+            setpgid(None, None)?;
+            Ok(Some(Self(Arc::new(Shared {
                 own: getpgrp(),
                 around,
                 terminal: File::open("/dev/tty").ok(),
                 state: Mutex::default(),
-            })))
+            }))))
         }
 
         fn state(&self) -> MutexGuard<'_, State> {
@@ -159,31 +166,47 @@ mod system {
     }
 }
 
-/// Windows has neither, and no script is watched there.
 #[cfg(not(unix))]
 mod system {
+    use std::io;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::VARIABLE;
+    use crate::INTERRUPT;
 
-    #[derive(Clone)]
-    pub struct Job;
+    #[derive(Clone, Default)]
+    pub struct Job {
+        is_interrupted: Arc<AtomicBool>,
+    }
 
-    #[allow(clippy::unused_self)] // Elsewhere it holds something.
     impl Job {
         pub const SIGNALS: [i32; 0] = [];
 
-        pub fn asked_for() -> Option<Self> {
-            std::env::var_os(VARIABLE).map(|_| Self)
+        /// Joins that of the name that what started this process gave it. Outside of it, nothing
+        /// would end the script.
+        pub fn asked_for() -> io::Result<Option<Self>> {
+            let Some(name) = std::env::var_os(VARIABLE) else {
+                return Ok(None);
+            };
+            bmux_js_install::join_job(&name)?;
+            Ok(Some(Self::default()))
         }
 
+        #[allow(clippy::unused_self)] // Elsewhere it has the terminal.
         pub fn run<T>(&self, program: impl FnOnce() -> T) -> T {
             program()
         }
 
-        pub const fn is_interrupted(&self) -> bool {
-            false
+        /// Whether somebody pressed Ctrl-C: then nothing is to run again.
+        pub fn is_interrupted(&self) -> bool {
+            self.is_interrupted.load(Ordering::Relaxed)
         }
 
-        pub const fn heard(&self, _: i32) -> bool {
+        pub fn heard(&self, number: i32) -> bool {
+            if number == INTERRUPT {
+                self.is_interrupted.store(true, Ordering::Relaxed);
+            }
             true
         }
     }
