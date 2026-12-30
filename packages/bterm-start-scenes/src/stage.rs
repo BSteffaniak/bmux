@@ -22,6 +22,7 @@ pub enum Sky {
     LivingLight,
     DeepSpace,
     RetroGlass,
+    NightCity,
 }
 
 impl Sky {
@@ -30,6 +31,7 @@ impl Sky {
             Self::LivingLight => include_str!("../shaders/living_light.wgsl"),
             Self::DeepSpace => include_str!("../shaders/deep_space.wgsl"),
             Self::RetroGlass => include_str!("../shaders/retro_glass.wgsl"),
+            Self::NightCity => include_str!("../shaders/night_city.wgsl"),
         }
     }
 }
@@ -75,6 +77,10 @@ pub enum Kind {
     /// A picture on an old monitor. `more`: how badly it is received, how much colour it has, and
     /// how strongly its edge glows.
     Channel,
+    /// A picture upside down in a wet road.
+    Mirror,
+    /// Before everything, as large as the window.
+    Rain,
 }
 
 /// Something that hangs in the scene, placed from its middle; `Sprite` in `sprites.wgsl`.
@@ -123,6 +129,8 @@ impl Sprite {
             Kind::World => 5.0,
             Kind::Newborn => 6.0,
             Kind::Channel => 7.0,
+            Kind::Mirror => 8.0,
+            Kind::Rain => 9.0,
         };
         let ([x, y, z], [w, h], [yaw, pitch]) = (self.at, self.size, self.turn);
         let ([r, g, b, a], [m0, m1, m2, m3]) = (self.color, self.more);

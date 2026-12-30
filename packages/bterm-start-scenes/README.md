@@ -6,6 +6,8 @@ draws them in linear light, spreads what is bright, and grades the result.
 
 - **Living Light**: aurora over still water, and one warm light. Sessions stand in a row.
 - **Deep Space**: every session is a world with a face of its own, and one flies between them.
+- **Retro Glass**: an old amber monitor. Sessions stand in a list, and one tunes in to them.
+- **Night City**: a street in the rain. Sessions are its lit signs, and one goes from one to the next.
 
 Look at one without a window, as pictures of chosen moments, or in a window with made-up
 sessions:

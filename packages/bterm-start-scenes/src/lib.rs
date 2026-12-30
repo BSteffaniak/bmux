@@ -5,6 +5,7 @@ mod deep_space;
 mod ink;
 mod kit;
 mod living_light;
+mod night_city;
 mod retro_glass;
 mod stage;
 
@@ -20,6 +21,7 @@ use deep_space::DeepSpace;
 use ink::Pen;
 pub use kit::Spot;
 use living_light::LivingLight;
+use night_city::NightCity;
 use retro_glass::RetroGlass;
 use stage::{Frame, Sky, Sprite, Stage};
 
@@ -158,10 +160,11 @@ pub struct Scenes {
 }
 
 /// Every scene, in the order one comes to them; `short` for a brief arrival.
-const SCENES: [(&str, fn(bool) -> Box<dyn Scene>); 3] = [
+const SCENES: [(&str, fn(bool) -> Box<dyn Scene>); 4] = [
     ("living-light", |short| Box::new(LivingLight::new(short))),
     ("deep-space", |short| Box::new(DeepSpace::new(short))),
     ("retro-glass", |short| Box::new(RetroGlass::new(short))),
+    ("night-city", |short| Box::new(NightCity::new(short))),
 ];
 
 /// What the scenes are called in settings, in order.

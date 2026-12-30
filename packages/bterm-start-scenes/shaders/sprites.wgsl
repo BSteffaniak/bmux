@@ -25,6 +25,8 @@ const SHADE = 4.0;
 const WORLD = 5.0;
 const NEWBORN = 6.0;
 const CHANNEL = 7.0;
+const MIRROR = 8.0;
+const RAIN = 9.0;
 
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var smoothly: sampler;
@@ -297,6 +299,34 @@ fn draw(in: Point) -> @location(0) vec4f {
         return newborn(in.local / half.x) * vec4f(vec3f(in.turn.w), 1.0) * in.opacity;
     }
 
+    if kind == MIRROR {
+        // Stirred, and drawn out downwards the further from what it shows.
+        let depth = 1.0 - uv.y;
+        let deep = uv.y;
+        let place = in.position.xy / frame.size.y;
+        let stir = noise(vec2f(place.x * 60.0, place.y * 210.0 + frame.time * 1.3)) - 0.5;
+        let push = rings(in.position.xy, 3.0, 0.42, 48.0);
+        let at = vec2f(uv.x + stir * 0.022 + push.x * 0.012, depth + stir * 0.05 + push.y * 0.02);
+        let far = max(box(in.local + vec2f(stir * 10.0, 0.0), half, 1.0), 0.0) / max(half.y * 0.10, 1.0);
+        let shown = textureSampleLevel(picture, smoothly, clamp(at, vec2f(0.0), vec2f(1.0)), 3.0 + 2.5 * deep).rgb;
+        let within = exp(-far * far * 1.6);
+        let edge = exp(-abs(box(in.local + vec2f(stir * 16.0, stir * 30.0), half, 1.0)) / (half.y * 0.09));
+        let ends = smoothstep(half.y + in.turn.z, half.y * 0.6, abs(in.local.y)) * smoothstep(half.x + in.turn.z, half.x * 0.9, abs(in.local.x));
+        let puddle = 0.35 + 0.65 * smoothstep(0.38, 0.60, cloud(place * vec2f(3.0, 11.0)));
+        let light = (shown * 1.1 + in.color.rgb * 0.045) * within + in.color.rgb * edge * 0.30;
+        return vec4f(light * in.color.a * puddle * ends * (1.0 - 0.8 * clamp(deep, 0.0, 1.0)), 0.0) * in.opacity;
+    }
+    if kind == RAIN {
+        let p = in.local / frame.size.y;
+        let q = vec2f(p.x * 24.0 + p.y * 1.2, p.y * 1.25 - frame.time * 3.1);
+        let column = floor(q.x);
+        let y = q.y + hash(vec2f(column, 4.0)) * 17.0;
+        let there = step(0.91, hash(vec2f(column, floor(y))));
+        let thin = smoothstep(0.020, 0.0, abs(fract(q.x) - 0.5));
+        let drop = there * thin * smoothstep(0.0, 0.7, fract(y)) * smoothstep(0.80, 0.72, fract(y));
+        let air = textureSampleLevel(behind, smoothly, in.position.xy / frame.size, 0.0).rgb;
+        return vec4f((air * 1.2 + vec3f(0.05, 0.055, 0.075)) * drop * 0.5 * in.opacity, 0.0);
+    }
     if kind == CHANNEL {
         return channel(uv, across, down, in, d, soft, inside);
     }
