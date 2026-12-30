@@ -32,6 +32,7 @@ struct State {
     blocking: Vec<String>,
     open: usize,
     most_open: usize,
+    is_cacheable: bool,
 }
 
 /// A site that answers when the test says so.
@@ -55,6 +56,9 @@ fn respond(state: &State, url: &str) -> Result<HttpResponse, NetworkError> {
             _ => "text/plain",
         },
     );
+    if state.is_cacheable {
+        headers.append("Cache-Control", "max-age=3600");
+    }
     Ok(HttpResponse::new(200, headers, body.clone().into_bytes()))
 }
 
@@ -127,7 +131,11 @@ impl BlockingTransport for Site {
 }
 
 fn engine(site: &Site, ahead: bool) -> HtmlEngine {
-    HtmlEngine::native().with_network(NetworkHooks {
+    engine_with(site, ahead, |_| {})
+}
+
+fn engine_with(site: &Site, ahead: bool, change: impl FnOnce(&mut NetworkHooks)) -> HtmlEngine {
+    let mut hooks = NetworkHooks {
         transport: Some(Arc::new(site.clone())),
         streaming: Some(Arc::new(site.clone())),
         spawn: ahead.then(|| {
@@ -136,7 +144,9 @@ fn engine(site: &Site, ahead: bool) -> HtmlEngine {
             }) as bmux_html::Spawn
         }),
         ..NetworkHooks::default()
-    })
+    };
+    change(&mut hooks);
+    HtmlEngine::native().with_network(hooks)
 }
 
 fn policy() -> PagePolicy {
@@ -587,4 +597,48 @@ fn a_source_that_still_comes_loads_what_it_asks_for() {
         assert_eq!(site.requests(), ["a.css", "a.js", "m.js"]);
         assert_eq!(site.blocking(), Vec::<String>::new());
     }
+}
+
+/// Documents that share a cache load what they have in common once per site.
+#[test]
+fn a_page_uses_what_pages_of_its_site_loaded() {
+    const PAGE: &str = "<link rel=stylesheet href=/a.css><p id=p>-</p>\
+        <script src=/a.js></script>";
+    let cache = bmux_html::fetch::SharedCache::new(1 << 20);
+    let open = |base: &str| {
+        let site = Site::new(
+            &[
+                ("a.css", "p { margin: 0 }"),
+                ("a.js", "document.getElementById('p').textContent = 'ran'"),
+            ],
+            &[],
+        );
+        site.0.lock().unwrap().is_cacheable = true;
+        let files = site.0.lock().unwrap().files.clone();
+        // (The same files on each site.)
+        for (path, body) in files {
+            let url = format!("{}{path}", base);
+            site.0.lock().unwrap().files.insert(url, body);
+        }
+        let engine = engine_with(&site, true, |hooks| {
+            hooks.config = Some(bmux_html::fetch::FetchConfig {
+                shared_cache: Some(cache.clone()),
+                ..Default::default()
+            });
+        });
+        let document = engine
+            .load_response(
+                PAGE,
+                Some(&format!("{base}some/page")),
+                policy(),
+                &DocumentResponse::new(200, Vec::new()),
+            )
+            .unwrap();
+        settle(&document, |document| text(document) == "ran");
+        site.requests().len()
+    };
+    assert_eq!(open(BASE), 2);
+    assert_eq!(open(BASE), 0);
+    assert_eq!(open("https://sub.page.test/"), 2, "other URLs");
+    assert_eq!(open("https://other.test/"), 2);
 }

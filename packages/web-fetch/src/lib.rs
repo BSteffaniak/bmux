@@ -73,6 +73,7 @@ pub mod transport;
 pub use address::{AddressKind, AddressRefusal, PrivateNetworkRule};
 pub use blocking::{BlockingFetcher, block_on};
 pub use body::{Body, BodyStream};
+pub use cached_body::SharedCache;
 pub use error::{NetworkError, NetworkErrorKind};
 pub use fetch::{FetchConfig, Fetcher};
 pub use headers::{HeaderList, Headers};

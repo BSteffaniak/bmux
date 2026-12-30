@@ -28,6 +28,17 @@ pub fn registrable_domain(host: &Host) -> Option<String> {
     }
 }
 
+/// The site of `origin`, such as `https://example.org`: two origins with the same one are
+/// [`same_site`]. `None` for opaque origins.
+#[must_use]
+pub fn site(origin: &Origin) -> Option<String> {
+    let Origin::Tuple { scheme, host, .. } = origin else {
+        return None;
+    };
+    let domain = registrable_domain(host).unwrap_or_else(|| host.to_string());
+    Some(format!("{scheme}://{domain}"))
+}
+
 /// "Schemelessly same site".
 #[must_use]
 pub fn schemelessly_same_site(a: &Origin, b: &Origin) -> bool {

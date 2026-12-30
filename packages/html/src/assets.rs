@@ -625,6 +625,37 @@ fn error(url: &str, error: &NetworkError) -> HtmlError {
     HtmlError::new(kind, format!("{url}: {}", error.message))
 }
 
+/// The network of a document at `base` (its frames get the same), and its fetch configuration.
+fn hooks_in(
+    outer: &NetworkHooks,
+    base: &Url,
+    address: Option<AddressKind>,
+) -> (NetworkHooks, FetchConfig) {
+    let mut config = outer.config.clone().unwrap_or_default();
+    config.cache_partition = cache_partition(&config.cache_partition, base, address);
+    let hooks = NetworkHooks {
+        config: Some(config.clone()),
+        ..outer.clone()
+    };
+    (hooks, config)
+}
+
+/// Whose entries of a shared HTTP cache a document uses: its site's, in pages of the site at the
+/// top. `outer` is the partition of the page that a frame is in (empty for a page). A site that
+/// answers from this machine or its network is another one than the same site on the internet.
+fn cache_partition(outer: &str, base: &Url, address: Option<AddressKind>) -> String {
+    let site = bmux_web_fetch::site::site(&base.origin());
+    let own = format!(
+        "{}/{address:?}",
+        site.unwrap_or_else(|| base.scheme().to_string())
+    );
+    match outer.split(' ').next() {
+        None | Some("") => own,
+        Some(top) if top == own => own,
+        Some(top) => format!("{top} {own}"),
+    }
+}
+
 impl AssetLoader {
     /// Create a loader for a document at `base` (or [`DEFAULT_BASE`]).
     ///
@@ -688,7 +719,8 @@ impl AssetLoader {
             ));
         }
         let directory = directory(&base);
-        let mut config = hooks.config.clone().unwrap_or_default();
+        let (hooks, mut config) = hooks_in(hooks, &base, response.address);
+        let hooks = &hooks;
         let page_policy = ResourcePolicy::from_page_policy(&policy);
         let host_filter = config.policy.filter.take();
         let filter: Arc<dyn bmux_web_fetch::policy::RequestFilter> = Arc::new(PagePolicyFilter {

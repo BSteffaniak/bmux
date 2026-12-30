@@ -5,12 +5,12 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use switchy_http_cache::{HttpCache, Lookup, MemoryStorage, Policy as CachePolicy, Storage as _};
+use switchy_http_cache::{Lookup, Storage as _};
 use switchy_url::{Origin, Url};
 
 use crate::address::{AddressKind, AddressRefusal};
 use crate::body::{Body, BoxFuture, LimitedStream};
-use crate::cached_body::{Cache, CopiedStream, Copies, NewEntry};
+use crate::cached_body::{CopiedStream, NewEntry, SharedCache};
 use crate::cookies::{CookieStore, context_for};
 use crate::cors::{
     PreflightCache, cors_check, needs_preflight, preflight_headers, validate_preflight,
@@ -52,8 +52,13 @@ pub struct FetchConfig {
     pub accept_language: Option<String>,
     /// Where cookies live; `None` sends and stores no cookies.
     pub cookies: Option<Arc<dyn CookieStore>>,
-    /// The HTTP cache size in bytes; `None` disables the cache.
+    /// The size in bytes of an HTTP cache of the fetcher's own; `None` disables it.
     pub cache_bytes: Option<usize>,
+    /// The HTTP cache the fetcher shares with others, instead of one of its own.
+    pub shared_cache: Option<SharedCache>,
+    /// Whose entries of [`Self::shared_cache`] the fetcher uses and makes: those of fetchers
+    /// with another partition are not there for it. Without spaces at its ends.
+    pub cache_partition: String,
     /// Apply opaque response blocking to `no-cors` responses.
     pub orb: bool,
     /// Send `Sec-Fetch-*` metadata headers to potentially trustworthy URLs.
@@ -68,6 +73,8 @@ impl Default for FetchConfig {
             accept_language: None,
             cookies: None,
             cache_bytes: None,
+            shared_cache: None,
+            cache_partition: String::new(),
             orb: true,
             fetch_metadata: true,
         }
@@ -81,6 +88,8 @@ impl std::fmt::Debug for FetchConfig {
             .field("user_agent", &self.user_agent)
             .field("cookies", &self.cookies.is_some())
             .field("cache_bytes", &self.cache_bytes)
+            .field("shared_cache", &self.shared_cache)
+            .field("cache_partition", &self.cache_partition)
             .field("orb", &self.orb)
             .field("fetch_metadata", &self.fetch_metadata)
             .finish_non_exhaustive()
@@ -92,9 +101,7 @@ struct Inner<T> {
     host: Arc<dyn FetchHost>,
     config: FetchConfig,
     preflight: Arc<Mutex<PreflightCache>>,
-    cache: Option<Arc<Cache>>,
-    /// What is copied for the cache.
-    copies: Copies,
+    cache: Option<SharedCache>,
     semaphore: Semaphore,
     /// Bodies that may be open at once, if they are counted apart from the exchanges.
     bodies: Option<Semaphore>,
@@ -129,17 +136,22 @@ fn lock<V>(mutex: &Mutex<V>) -> std::sync::MutexGuard<'_, V> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The URL in a key of the cache (see [`FetchConfig::cache_partition`]).
+fn url_of(key: &str) -> &str {
+    key.rsplit(' ').next().unwrap_or_default()
+}
+
 /// Whether the head says that the body has more bytes than one of the limits.
 fn is_too_long(
     head: &switchy_http_cache::Response,
     limit: Option<u64>,
-    cache_bytes: Option<usize>,
+    cache_bytes: usize,
 ) -> bool {
     let length = head
         .headers
         .get("content-length")
         .and_then(|value| value.trim().parse::<u64>().ok());
-    let cache_bytes = cache_bytes.and_then(|bytes| u64::try_from(bytes).ok());
+    let cache_bytes = u64::try_from(cache_bytes).ok();
     length.is_some_and(|length| {
         limit
             .into_iter()
@@ -160,18 +172,13 @@ impl<T: Transport> Fetcher<T> {
     /// A fetcher over `transport` with `host` and `config`.
     #[must_use]
     pub fn new(transport: T, host: Arc<dyn FetchHost>, config: FetchConfig) -> Self {
-        let cache = config.cache_bytes.map(|bytes| {
-            Arc::new(Mutex::new(HttpCache::new(
-                MemoryStorage::new(bytes),
-                CachePolicy::default(),
-            )))
-        });
+        let cache =
+            (config.shared_cache.clone()).or_else(|| config.cache_bytes.map(SharedCache::new));
         let semaphore = Semaphore::new(config.policy.limits.max_concurrent);
         Self {
             inner: Arc::new(Inner {
                 transport,
                 host,
-                copies: Copies::new(config.cache_bytes.unwrap_or(0)),
                 config,
                 preflight: Arc::default(),
                 cache,
@@ -201,7 +208,6 @@ impl<T: Transport> Fetcher<T> {
                 config,
                 preflight: Arc::clone(&self.inner.preflight),
                 cache: self.inner.cache.clone(),
-                copies: self.inner.copies.clone(),
                 bodies: Some(Semaphore::new(max_bodies)),
             }),
         }
@@ -223,7 +229,7 @@ impl<T: Transport> Fetcher<T> {
     /// cache may have. A body whose copy has no room goes on without one.
     #[must_use]
     pub fn copied_bytes(&self) -> usize {
-        self.inner.copies.bytes()
+        (self.inner.cache.as_ref()).map_or(0, |cache| cache.copies.bytes())
     }
 
     /// The number of entries in the CORS-preflight cache.
@@ -946,7 +952,15 @@ impl<T: Transport> Fetcher<T> {
         let mut wire_url = url.clone();
         wire_url.set_username("");
         wire_url.set_password("");
-        let cache_key = wire_url.without_fragment().to_string();
+        let partition = &self.inner.config.cache_partition;
+        // (A URL has no spaces.)
+        let key_of = |url: &str| format!("{partition} {url}");
+        let cache_key = key_of(wire_url.without_fragment());
+        let is_shared = self.inner.config.shared_cache.is_some();
+        // A frame's document is not shared: it is governed by the address it came from, which
+        // is known of a response of the network only.
+        let cache =
+            (self.inner.cache.as_ref()).filter(|_| !(is_shared && request.is_navigation_request()));
         let cache_request = switchy_http_cache::Request {
             method: request.method.clone(),
             url: cache_key.clone(),
@@ -955,7 +969,7 @@ impl<T: Transport> Fetcher<T> {
 
         let mut stored: Option<Response> = None;
         let mut revalidate: Option<switchy_http_cache::Entry> = None;
-        if let Some(cache) = &self.inner.cache
+        if let Some(SharedCache { cache, .. }) = cache
             && !matches!(cache_mode, CacheMode::NoStore | CacheMode::Reload)
         {
             let mut cache = lock(cache);
@@ -976,6 +990,17 @@ impl<T: Transport> Fetcher<T> {
                     Lookup::Fresh(entry) | Lookup::StaleWhileRevalidate(entry, _)
                         if cache_mode == CacheMode::NoCache =>
                     {
+                        let conditional = switchy_http_cache::policy::conditional_headers(&entry);
+                        if !conditional.is_empty() {
+                            for (name, value) in conditional.iter() {
+                                headers.set(name, value.to_vec());
+                            }
+                            revalidate = Some(entry);
+                        }
+                    }
+                    // Nothing revalidates in the background: a page may use what it has, but
+                    // not all that come after it.
+                    Lookup::StaleWhileRevalidate(entry, _) if is_shared => {
                         let conditional = switchy_http_cache::policy::conditional_headers(&entry);
                         if !conditional.is_empty() {
                             for (name, value) in conditional.iter() {
@@ -1028,7 +1053,8 @@ impl<T: Transport> Fetcher<T> {
             }
             let response_time = self.inner.host.now();
             let mut result = None;
-            if let Some(cache) = &self.inner.cache {
+            if let Some(shared) = cache {
+                let cache = &shared.cache;
                 let head = switchy_http_cache::Response {
                     status: forward.status,
                     headers: forward.header_list.to_wire(),
@@ -1045,9 +1071,9 @@ impl<T: Transport> Fetcher<T> {
                         |value| {
                             Url::parse_with_base(value, Some(&base))
                                 .ok()
-                                .map(Url::into_string)
+                                .map(|url| key_of(&url.into_string()))
                         },
-                        |a, b| match (Url::parse(a), Url::parse(b)) {
+                        |a, b| match (Url::parse(url_of(a)), Url::parse(url_of(b))) {
                             (Ok(a), Ok(b)) => a.origin().same_origin(&b.origin()),
                             _ => false,
                         },
@@ -1080,7 +1106,7 @@ impl<T: Transport> Fetcher<T> {
                 {
                     forward.body = match self
                         .cached(
-                            cache,
+                            shared,
                             body,
                             cache_request,
                             head,
@@ -1105,7 +1131,7 @@ impl<T: Transport> Fetcher<T> {
     /// nobody will read it, else when its end was read.
     async fn cached(
         &self,
-        cache: &Arc<Cache>,
+        shared: &SharedCache,
         body: Body,
         request: switchy_http_cache::Request,
         head: switchy_http_cache::Response,
@@ -1113,16 +1139,14 @@ impl<T: Transport> Fetcher<T> {
     ) -> Result<Body, NetworkError> {
         let limit = self.inner.config.policy.limits.max_body_bytes;
         let entry = NewEntry {
-            cache: Arc::clone(cache),
+            cache: Arc::clone(&shared.cache),
             request,
             head,
             request_time,
             response_time,
         };
         match body {
-            Body::Stream(inner)
-                if is_too_long(&entry.head, limit, self.inner.config.cache_bytes) =>
-            {
+            Body::Stream(inner) if is_too_long(&entry.head, limit, shared.limit()) => {
                 Ok(Body::Stream(inner))
             }
             Body::Stream(inner)
@@ -1130,7 +1154,7 @@ impl<T: Transport> Fetcher<T> {
                     && !is_null_body_status(entry.head.status) =>
             {
                 let limit = limit.and_then(|limit| usize::try_from(limit).ok());
-                let copies = self.inner.copies.clone();
+                let copies = shared.copies.clone();
                 Ok(Body::Stream(Box::new(CopiedStream::new(
                     inner, limit, entry, copies,
                 ))))

@@ -4,12 +4,67 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use switchy_http_cache::{HttpCache, MemoryStorage};
+use switchy_http_cache::{HttpCache, MemoryStorage, Policy as CachePolicy, Storage as _};
 
 use crate::body::{BodyStream, BoxFuture};
 use crate::error::NetworkError;
 
 pub type Cache = Mutex<HttpCache<MemoryStorage>>;
+
+/// An HTTP cache that several fetchers use, such as those of all documents of a profile.
+///
+/// What it holds is told apart by [`FetchConfig::cache_partition`](crate::FetchConfig), so that
+/// a site cannot learn from it what others loaded. Clones share it.
+#[derive(Clone)]
+pub struct SharedCache {
+    pub(crate) cache: Arc<Cache>,
+    pub(crate) copies: Copies,
+}
+
+impl SharedCache {
+    /// A cache in memory of at most `bytes`; what was not used for longest goes first.
+    #[must_use]
+    pub fn new(bytes: usize) -> Self {
+        Self {
+            cache: Arc::new(Mutex::new(HttpCache::new(
+                MemoryStorage::new(bytes),
+                CachePolicy::default(),
+            ))),
+            copies: Copies::new(bytes),
+        }
+    }
+
+    /// Forgets everything.
+    pub fn clear(&self) {
+        self.cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .storage()
+            .clear();
+    }
+
+    /// The bytes it takes.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .storage()
+            .size()
+    }
+
+    pub(crate) const fn limit(&self) -> usize {
+        self.copies.limit
+    }
+}
+
+impl std::fmt::Debug for SharedCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedCache")
+            .field("limit", &self.limit())
+            .finish_non_exhaustive()
+    }
+}
 
 /// A response on its way to the cache.
 pub struct NewEntry {

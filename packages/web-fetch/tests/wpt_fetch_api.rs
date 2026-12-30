@@ -974,3 +974,88 @@ fn response_type_is_basic_for_same_origin() {
     assert!(!response.header_list.contains("set-cookie"));
     assert!(response.header_list.contains("x-ok"));
 }
+
+/// Fetchers that share a cache, each with what its transport was asked.
+fn sharing(cache: &bmux_web_fetch::SharedCache, partition: &str) -> common::Harness {
+    common::harness_with(FetchConfig {
+        shared_cache: Some(cache.clone()),
+        cache_partition: partition.to_string(),
+        ..FetchConfig::default()
+    })
+}
+
+#[test]
+fn a_shared_cache_serves_fetchers_of_one_partition() {
+    const FRESH: &[(&str, &str)] = &[("Cache-Control", "max-age=3600"), ("ETag", "\"v1\"")];
+    let cache = bmux_web_fetch::SharedCache::new(1 << 20);
+    let asked = |partition: &str| {
+        let h = sharing(&cache, partition);
+        counting(&h, "/shared.js", FRESH);
+        let (_, body) = (h.fetcher)
+            .fetch_bytes(page("https://a.test/shared.js"))
+            .unwrap();
+        assert_eq!(body, b"cached body");
+        h.net.requests().len()
+    };
+    assert_eq!(asked("https://one.test"), 1);
+    assert_eq!(asked("https://one.test"), 0, "another document has it");
+    assert_eq!(asked("https://two.test"), 1, "another site cannot tell");
+    assert_eq!(asked("https://one.test https://two.test"), 1);
+    assert!(cache.bytes() > 0);
+    cache.clear();
+    assert_eq!(cache.bytes(), 0);
+    assert_eq!(asked("https://one.test"), 1);
+}
+
+#[test]
+fn a_shared_cache_asks_again_for_what_is_stale() {
+    let cache = bmux_web_fetch::SharedCache::new(1 << 20);
+    for validated in [false, true] {
+        let h = sharing(&cache, "https://one.test");
+        counting(
+            &h,
+            "/stale.js",
+            &[
+                ("Cache-Control", "max-age=0, stale-while-revalidate=86400"),
+                ("ETag", "\"v1\""),
+            ],
+        );
+        let (_, body) = (h.fetcher)
+            .fetch_bytes(page("https://a.test/stale.js"))
+            .unwrap();
+        assert_eq!(body, b"cached body");
+        let requests = h.net.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].headers.contains("if-none-match"), validated);
+    }
+}
+
+#[test]
+fn a_shared_cache_forgets_what_a_post_changed() {
+    let cache = bmux_web_fetch::SharedCache::new(1 << 20);
+    let h = sharing(&cache, "https://one.test");
+    counting(&h, "/r", &[("Cache-Control", "max-age=3600")]);
+    let get = || h.fetcher.fetch_bytes(page("https://a.test/r")).unwrap();
+    get();
+    get();
+    assert_eq!(h.net.requests().len(), 1);
+    let mut post = page("https://a.test/r");
+    post.method = "POST".to_string();
+    h.fetcher.fetch_bytes(post).unwrap();
+    get();
+    assert_eq!(h.net.requests().len(), 3);
+}
+
+#[test]
+fn a_shared_cache_does_not_keep_documents_of_frames() {
+    let cache = bmux_web_fetch::SharedCache::new(1 << 20);
+    let h = sharing(&cache, "https://one.test");
+    counting(&h, "/frame", &[("Cache-Control", "max-age=3600")]);
+    for _ in 0..2 {
+        let mut frame = page("https://a.test/frame");
+        frame.destination = bmux_web_fetch::Destination::IFrame;
+        h.fetcher.fetch_bytes(frame).unwrap();
+    }
+    assert_eq!(h.net.requests().len(), 2);
+    assert_eq!(cache.bytes(), 0);
+}
