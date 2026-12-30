@@ -467,10 +467,18 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
         // Both show it now.
         fixture.all_refused(Some(alpha_pane), &[], SEVERAL).await?;
         // Each view tells the server whether it has focus.
-        for focused in [false, true] {
-            c.focus(focused)?;
-            fixture.hears_focus(&c, focused).await?;
-        }
+        c.focus(false)?;
+        fixture.hears_focus(&c, false).await?;
+        // They type where the focus is.
+        fixture.ok(Some(alpha_pane), &["goto-tab", "2"]).await?;
+        a.shows(gamma).await?;
+        ensure!(c.session() == Some(alpha), "the view without focus moved");
+        c.focus(true)?;
+        fixture.hears_focus(&c, true).await?;
+        fixture
+            .ok(None, &["goto-tab", "1", "--client", &a.id])
+            .await?;
+        a.shows(alpha).await?;
         let named = ["goto-tab", "2", "--client", &a.id];
         fixture.ok(Some(alpha_pane), &named).await?;
         a.shows(gamma).await?;

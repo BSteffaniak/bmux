@@ -70,12 +70,38 @@ fn is_moving(events: &ClientEvents, client: Uuid) -> Result<bool, String> {
     })
 }
 
+/// Those of `clients` whose terminals have focus.
+fn with_focus(
+    events: &ClientEvents,
+    clients: &[(Uuid, SessionId)],
+) -> Result<Vec<(Uuid, SessionId)>, String> {
+    read(events, |state| {
+        let focused = |client: Uuid| !state.unfocused_terminals.contains(&ClientId(client));
+        clients
+            .iter()
+            .filter(|(client, _)| focused(*client))
+            .copied()
+            .collect()
+    })
+}
+
+/// What to do when several terminals could be meant, and focus does not say
+/// which.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Several {
+    /// Refuse: the command would change or close something of the wrong one.
+    Refuse,
+    /// Take the one last used: a panel opened in the wrong one harms nothing.
+    LastUsed,
+}
+
 /// The client a command acts on; see `clients-target-v1.resolve`.
 pub fn resolve(
     events: &ClientEvents,
     caller: Option<Uuid>,
     requested: Option<Uuid>,
     shown: Option<SessionId>,
+    several: Several,
 ) -> Result<Target, String> {
     let caller = caller.ok_or_else(|| "no current client identity".to_string())?;
     let (attached, foreign) = by_owner(events, caller)?;
@@ -98,15 +124,50 @@ pub fn resolve(
         } else {
             &showing
         };
-        match candidates[..] {
-            [] => return Err(NO_ATTACHMENT.to_string()),
-            [only] => only,
+        let focused = with_focus(events, candidates)?;
+        match (&candidates[..], &focused[..]) {
+            ([], _) => return Err(NO_ATTACHMENT.to_string()),
+            ([only], _) | (_, [only]) => *only,
             _ => {
+                let likely = if focused.is_empty() {
+                    &candidates[..]
+                } else {
+                    &focused[..]
+                };
+                if several == Several::LastUsed
+                    && let Some(last) = last_used(events, likely)?
+                {
+                    return target(events, last, attached);
+                }
                 let clients: Vec<_> = candidates.iter().map(|(client, _)| *client).collect();
                 return Err(ambiguous(&clients));
             }
         }
     };
+    target(events, (client_id, session), attached)
+}
+
+/// The one of `clients` the person turned to last.
+fn last_used(
+    events: &ClientEvents,
+    clients: &[(Uuid, SessionId)],
+) -> Result<Option<(Uuid, SessionId)>, String> {
+    read(events, |state| {
+        let turned_to = |client: Uuid| state.last_turned_to(ClientId(client));
+        clients
+            .iter()
+            .filter(|(client, _)| turned_to(*client).is_some())
+            .max_by_key(|(client, _)| turned_to(*client))
+            .copied()
+    })
+}
+
+/// `client`, which shows `session`, and the rest of `attached` beside it.
+fn target(
+    events: &ClientEvents,
+    (client_id, session): (Uuid, SessionId),
+    attached: Vec<(Uuid, SessionId)>,
+) -> Result<Target, String> {
     Ok(Target {
         client_id,
         session_id: (!is_moving(events, client_id)?).then_some(session.0),

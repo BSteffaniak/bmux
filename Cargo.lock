@@ -5660,6 +5660,7 @@ dependencies = [
  "bmux_clients_plugin_api",
  "bmux_contexts_plugin_api",
  "bmux_ipc",
+ "bmux_pane_runtime_plugin_api",
  "bmux_permissions_plugin_api",
  "bmux_plugin",
  "bmux_plugin_schema_macros",
@@ -5674,6 +5675,7 @@ dependencies = [
  "switchy_log",
  "switchy_process",
  "switchy_thread",
+ "switchy_time",
  "switchy_uuid",
 ]
 
@@ -5844,6 +5846,8 @@ dependencies = [
 name = "bmux_command_palette_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [
+ "bmux_attach_input_protocol",
+ "bmux_clients_plugin_api",
  "bmux_keybind",
  "bmux_plugin",
  "bmux_plugin_runtime",

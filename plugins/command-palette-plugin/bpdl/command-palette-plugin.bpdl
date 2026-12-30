@@ -2,8 +2,12 @@
 // services and capabilities are generated from this world.
 plugin bmux.command_palette version 1;
 
+import attach_input = bmux.attach_input;
+
 /// What `bmux.command_palette` provides to and requires from the host and other plugins.
 world command-palette {
+    // Runs what a command line asks this client for.
+    require optional capability bmux.clients.write;
 }
 
 // ── Component and CLI surface (generated manifest settings) ──
@@ -21,4 +25,18 @@ cli-command show "Open the command palette" {
     execution caller-process;
 }
 
+// The kept instance starts this in its attachment for what a command line asked
+// for: only a command there can call services as that client.
+cli-command take "Run what a command line asked this window for" {
+    path command-palette take;
+    execution caller-process;
+    hidden;
+    positional 0 request: string multiple trailing-var-arg allow-hyphen-values
+        summary "Its number, the plugin, the command and its arguments";
+}
+
 keybinding global "ctrl+shift+p" = show;
+
+// Each attachment keeps an instance of this plugin, which runs what command
+// lines ask that attachment for. It shows nothing by itself.
+contribute attach_input.presentation@1 { order: 90 }

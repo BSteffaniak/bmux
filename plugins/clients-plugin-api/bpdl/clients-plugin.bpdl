@@ -148,10 +148,49 @@ interface clients-target-v1 {
     // principal. Otherwise the caller itself when it is attached; else the
     // one attached client of that principal that shows `shown-session-id`
     // (the session of the pane the command runs in); else, when none shows
-    // it, the principal's only attached client. With none or several, or when
-    // only another principal's client shows it, it is an error, whose text
-    // tells the person what to do.
+    // it, the principal's only attached client. Of several, the only one whose
+    // terminal has focus, which is where the person types. With none, or when
+    // that leaves several, or when only another principal's client shows it, it
+    // is an error, whose text tells the person what to do.
     query resolve(client-id: uuid?, shown-session-id: uuid?) -> result<target, string>;
+}
+
+// What one attached client is to run, asked with `clients-run-v1`. Kept for that
+// client alone, until it said `taken`.
+interface clients-run-wanted-v1 {
+    record request {
+        // Never 0, and never the same twice for one server.
+        number: u64,
+        plugin-id: string,
+        command: string,
+        arguments: list<string>,
+    }
+    record wanted {
+        request: request?,
+    }
+
+    @state events wanted;
+}
+
+// Run a plugin's command in an attached client, as if a key there were bound to
+// it: how a command typed in a shell opens a panel in the window it was typed in.
+@capability(CLIENTS_WRITE)
+@access(input)
+interface clients-run-v1 {
+    // Which client is meant, `clients-target-v1.resolve` says, with the session
+    // of `shown-pane-id`; where that leaves several, the one last used is.
+    // Answers with that client once it took the request; whether the command
+    // then succeeds, it shows there. An error's text is for the person.
+    command run(
+        client-id: uuid?,
+        shown-pane-id: uuid?,
+        plugin-id: string,
+        command: string,
+        arguments: list<string>,
+    ) -> result<uuid, string>;
+
+    // By the client that got the request; nobody else has its number.
+    command taken(number: u64) -> unit;
 }
 
 // Which connected clients hold a live attach stream, and whom each follows:
@@ -359,6 +398,7 @@ world clients {
     provide clients-commands;
     provide clients-follow-v1;
     provide clients-target-v1;
+    provide clients-run-v1;
     provide clients-events capability bmux.clients.read;
     provide clients-selection-commands-v1;
     provide clients-selection-state-v1;
@@ -378,6 +418,8 @@ world clients {
     require capability bmux.sessions.read;
     require capability bmux.sessions.write;
     require optional capability bmux.sessions.policy;
+    // The session of the pane a command was typed in.
+    require optional capability bmux.pane_runtime.read;
     require optional capability bmux.snapshot.changes.v1;
 
     provide feature bmux.clients;
@@ -388,6 +430,7 @@ world clients {
     require plugin bmux.sessions ">=0.0.1-alpha.0";
     require plugin bmux.contexts ">=0.0.1-alpha.0";
     publish "bmux.clients/clients-events" forward;
+    publish "bmux.clients/clients-run-wanted-v1" state;
 }
 
 // ── Component and CLI surface (generated manifest settings) ──

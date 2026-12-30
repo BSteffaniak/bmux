@@ -7,9 +7,21 @@ pub mod declaration {
     bmux_plugin_schema_macros::schema! {
         source: "bpdl/command-palette-plugin.bpdl",
         manifest: true,
+        imports: {
+            attach_input: {
+                schema: ::bmux_attach_input_protocol::export_schema,
+                crate_path: ::bmux_attach_input_protocol,
+            },
+        },
     }
 }
 
+use bmux_attach_input_protocol::extension_points::presentation_v1;
+use bmux_attach_input_protocol::kept::{
+    KeptPresentation, KeptSlot, PresentationContributor, follow_state,
+};
+use bmux_clients_plugin_api::clients_run_v1;
+use bmux_clients_plugin_api::clients_run_wanted_v1::{self, Request, Wanted};
 use bmux_keybind::{
     BindableActionArgument, RuntimeAction, action_to_config_name, bindable_action_catalog,
     parse_action,
@@ -31,6 +43,14 @@ use switchy_log::{debug, warn};
 pub struct CommandPalettePlugin {
     binding: bmux_plugin::activation_ports::ActivationPorts,
     task: std::sync::Mutex<Option<rt::JoinHandle<()>>>,
+    /// The attachment that keeps this activation.
+    kept: KeptSlot<()>,
+}
+
+impl PresentationContributor for CommandPalettePlugin {
+    fn kept_presentation(&self) -> Option<std::sync::Arc<KeptPresentation>> {
+        self.kept.presentation()
+    }
 }
 
 impl Drop for CommandPalettePlugin {
@@ -54,6 +74,7 @@ impl CommandPalettePlugin {
         Self {
             binding: bmux_plugin::activation_ports::ActivationPorts::fixed(prompt, actions),
             task: std::sync::Mutex::default(),
+            kept: KeptSlot::default(),
         }
     }
 
@@ -211,6 +232,57 @@ async fn handle_command_palette_response(
             dispatch_action(&actions, &action);
         }
     }
+}
+
+/// Take up what command lines ask this client for (`clients-run-v1`).
+async fn run_wanted(
+    host: bmux_plugin_sdk::PluginHostServices,
+    actions: action_dispatch::ActionDispatchPort,
+) {
+    let kind = clients_run_wanted_v1::STATE_KIND;
+    let nothing = Wanted { request: None };
+    let mut wanted = match follow_state(&host, kind.as_str(), nothing) {
+        Ok(wanted) => wanted,
+        Err(error) => {
+            debug!(%error, "command lines cannot run commands in this client");
+            return;
+        }
+    };
+    let mut last = 0;
+    loop {
+        let request = wanted.borrow_and_update().request.clone();
+        if let Some(request) = request
+            && let Some(action) = new_action(&mut last, &request)
+        {
+            dispatch_action(&actions, &action);
+        }
+        if wanted.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// The action that takes a request, when it is newer than the `last`.
+fn new_action(last: &mut u64, request: &Request) -> Option<String> {
+    (request.number > *last).then(|| {
+        *last = request.number;
+        let mut arguments = vec![
+            request.number.to_string(),
+            request.plugin_id.clone(),
+            request.command.clone(),
+        ];
+        arguments.extend_from_slice(&request.arguments);
+        plugin_action_string("bmux.command_palette", "take", &arguments)
+    })
+}
+
+/// The number of a request and the action it asks for, from the arguments of `take`.
+fn asked(arguments: &[String]) -> Option<(u64, String)> {
+    let [number, plugin_id, command, arguments @ ..] = arguments else {
+        return None;
+    };
+    let action = plugin_action_string(plugin_id, command, arguments);
+    Some((number.parse().ok()?, action))
 }
 
 fn dispatch_action(actions: &action_dispatch::ActionDispatchPort, action: &str) {
@@ -383,6 +455,8 @@ fn uses_default_palette_arguments(plugin_id: &str, command_name: &str) -> bool {
                 "next-tab" | "prev-tab" | "last-tab" | "close-current-tab"
             )
             | ("bmux.sessions", "detach")
+            | ("bmux.shaders", "panel")
+            | ("bmux.theme", "pick-theme")
     )
 }
 
@@ -572,21 +646,46 @@ impl declaration::Commands for CommandPalettePlugin {
     ) -> impl std::future::Future<Output = author::Result<i32>> + Send {
         std::future::ready(self.command_now(cx, &context))
     }
+
+    async fn take(&self, cx: &Call, context: NativeCommandContext) -> author::Result<i32> {
+        let (number, action) = asked(&context.arguments)
+            .ok_or_else(|| author::Error::failed("bmux starts this command itself"))?;
+        let (_, actions) = self.binding.ports()?;
+        if let Some(host) = cx.host()
+            && let Err(error) = clients_run_v1::client::taken(&mut host.clone(), number).await
+        {
+            warn!(%error, "the command line that asked hears nothing");
+        }
+        dispatch_action(&actions, &action);
+        Ok(0)
+    }
 }
 
 impl Plugin for CommandPalettePlugin {
     fn declare(d: &mut Declarations<Self>) {
-        d.commands::<dyn declaration::Commands>();
+        d.commands::<dyn declaration::Commands>()
+            .extend::<presentation_v1::Point>();
     }
 
-    fn activate(
-        &self,
-        cx: &mut Activation,
-    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
-        std::future::ready(self.binding.activate(cx.lifecycle()))
+    // Async by signature; there is nothing to await.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn activate(&self, cx: &mut Activation) -> author::Result<()> {
+        self.binding.activate(cx.lifecycle())?;
+        let Some(kept) = KeptPresentation::for_activation(cx.plugin_id(), cx.capabilities()) else {
+            return Ok(());
+        };
+        self.kept.set(kept, ());
+        // The palette itself does not need the server.
+        if let (Ok(host), Ok((_, actions))) = (cx.host(), self.binding.ports())
+            && let Err(error) = cx.spawn("command palette requests", run_wanted(host, actions))
+        {
+            debug!(%error, "command lines cannot run commands in this client");
+        }
+        Ok(())
     }
 
     async fn deactivate(&self, cx: &mut Deactivation) -> author::Result<()> {
+        self.kept.clear();
         self.binding.close(cx.lifecycle())?;
         let task = self
             .task
@@ -648,6 +747,7 @@ pub fn plugin_definition_with_activation_ports(
                     bind.clone(),
                 ),
                 task: std::sync::Mutex::default(),
+                kept: KeptSlot::default(),
             })
         },
     )
@@ -680,6 +780,7 @@ bmux_plugin_sdk::plugin!(
     create = |scope| Ok(CommandPalettePlugin {
         binding: bmux_plugin::activation_ports::ActivationPorts::from_activation(scope.clone()),
         task: std::sync::Mutex::default(),
+        kept: KeptSlot::default(),
     })
 );
 
@@ -716,8 +817,8 @@ mod tests {
     }
 
     use super::{
-        PaletteEntry, PaletteEntryKind, argument_form, arguments_from_form,
-        bindable_action_key_hint, collect_command_arguments, plugin_action_string,
+        PaletteEntry, PaletteEntryKind, Request, argument_form, arguments_from_form,
+        bindable_action_key_hint, collect_command_arguments, new_action, plugin_action_string,
         plugin_command_entries, plugin_command_key_hint, shell_quote,
         uses_default_palette_arguments,
     };
@@ -976,6 +1077,27 @@ mod tests {
     #[test]
     fn shell_quote_quotes_spaces() {
         assert_eq!(shell_quote("hello world"), "'hello world'");
+    }
+
+    #[test]
+    fn a_request_runs_once() {
+        let request = Request {
+            number: 7,
+            plugin_id: "bmux.theme".to_string(),
+            command: "pick-theme".to_string(),
+            arguments: vec!["effects".to_string()],
+        };
+        let mut last = 0;
+        let action = new_action(&mut last, &request);
+        assert_eq!(
+            action.as_deref(),
+            Some("plugin:bmux.command_palette:take 7 bmux.theme pick-theme effects")
+        );
+        let arguments = ["7", "bmux.theme", "pick-theme", "effects"].map(str::to_string);
+        let action = "plugin:bmux.theme:pick-theme effects".to_string();
+        assert_eq!(super::asked(&arguments), Some((7, action)));
+        assert_eq!(super::asked(&arguments[..2]), None);
+        assert_eq!(new_action(&mut last, &request), None);
     }
 
     #[test]

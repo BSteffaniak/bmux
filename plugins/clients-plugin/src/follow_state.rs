@@ -38,6 +38,9 @@ pub struct FollowState {
     pub attach_detach_allowed: BTreeMap<ClientId, bool>,
     /// Clients whose terminal reported losing focus and has not regained it.
     pub unfocused_terminals: BTreeSet<ClientId>,
+    /// When each attached client was last turned to (attached, or its terminal
+    /// got focus), as a count of such moments.
+    turned_to: BTreeMap<ClientId, u64>,
     /// Clients whose view reported itself hidden (covered, minimized or
     /// suspended) and has not shown again.
     pub hidden_views: BTreeSet<ClientId>,
@@ -146,6 +149,7 @@ impl FollowState {
         self.attached_stream_sessions.remove(&client_id);
         self.attach_detach_allowed.remove(&client_id);
         self.unfocused_terminals.remove(&client_id);
+        self.turned_to.remove(&client_id);
         self.hidden_views.remove(&client_id);
         self.telling_views.remove(&client_id);
         self.follows.remove(&client_id);
@@ -364,8 +368,26 @@ impl FollowState {
         session_id: Option<SessionId>,
     ) {
         if self.connected_clients.contains(&client_id) {
-            self.attached_stream_sessions.insert(client_id, session_id);
+            let previous = self.attached_stream_sessions.insert(client_id, session_id);
+            if previous.flatten().is_none() && session_id.is_some() {
+                self.turn_to(client_id);
+            }
         }
+    }
+
+    /// The person turned to `client`: it is the one last used from now on.
+    pub fn turn_to(&mut self, client: ClientId) {
+        if self.connected_clients.contains(&client) {
+            // Those still here are all that count, so this stays small.
+            let latest = self.turned_to.values().max().map_or(0, |at| at + 1);
+            self.turned_to.insert(client, latest);
+        }
+    }
+
+    /// How recently the person turned to `client`: more is later.
+    #[must_use]
+    pub fn last_turned_to(&self, client: ClientId) -> Option<u64> {
+        self.turned_to.get(&client).copied()
     }
 
     /// Which attached clients someone is looking at: an attached client is

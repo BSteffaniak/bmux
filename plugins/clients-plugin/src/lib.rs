@@ -31,6 +31,7 @@ pub mod declaration {
 mod cli;
 pub mod follow_state;
 mod identity;
+mod run;
 mod selection;
 mod target;
 pub use follow_state::FollowState;
@@ -68,7 +69,7 @@ use bmux_snapshot_runtime::SavedState;
 use declaration::provides::{
     clients_attachment_commands_v1, clients_attachments_v1, clients_commands,
     clients_detachment_v1, clients_follow_v1, clients_identity, clients_presence_commands_v1,
-    clients_presence_state_v1, clients_selection_clear_v1,
+    clients_presence_state_v1, clients_run_v1, clients_selection_clear_v1,
     clients_selection_commands_v1 as selection_commands, clients_selection_state_v1,
     clients_session_removal_v1, clients_state, clients_target_v1, clients_view_visibility_v1,
 };
@@ -627,6 +628,8 @@ pub struct ClientsPlugin {
     /// This activation's follow state, as the adapter that announces what
     /// a change does; none until activation.
     follow: switchy_thread::sync::RwLock<Option<Arc<dyn FollowStateWriter>>>,
+    /// Commands that attached clients are asked to run.
+    runs: run::Runs,
     /// The follow state's snapshot participant.
     snapshot: bmux_snapshot_runtime::OwnParticipants,
 }
@@ -651,6 +654,7 @@ impl ClientsPlugin {
                 ClientEvents::new(None, None).with_principals(Some(principals)),
             ),
             follow: switchy_thread::sync::RwLock::new(None),
+            runs: run::Runs::default(),
             snapshot: bmux_snapshot_runtime::OwnParticipants::new(),
         }
     }
@@ -700,6 +704,7 @@ impl Plugin for ClientsPlugin {
             .provide::<dyn clients_commands::v1::ClientsCommands>()
             .provide::<dyn clients_follow_v1::v1::ClientsFollowV1>()
             .provide::<dyn clients_target_v1::v1::ClientsTargetV1>()
+            .provide::<dyn clients_run_v1::v1::ClientsRunV1>()
             .provide::<dyn clients_detachment_v1::v1::ClientsDetachmentV1>()
             .provide::<dyn clients_selection_state_v1::v1::ClientsSelectionStateV1>()
             .provide::<dyn clients_attachments_v1::v1::ClientsAttachmentsV1>()
@@ -746,6 +751,10 @@ impl Plugin for ClientsPlugin {
         )
         .with_reconciler(reconciler)
         .with_owners(cx.host().ok());
+        self.runs.reach(
+            bmux_plugin::wire_events::WireEventPort::for_activation(&native.capabilities)
+                .map(bmux_plugin::wire_events::WireEventPort::into_sink),
+        );
         let adapter = FollowStateAdapter {
             inner: state,
             events: self.events(),
@@ -942,6 +951,7 @@ impl clients_target_v1::v1::ClientsTargetV1 for ClientsPlugin {
             cx.caller_client_id(),
             client_id,
             shown_session_id.map(SessionId),
+            target::Several::Refuse,
         ))
     }
 }
@@ -1199,6 +1209,7 @@ fn set_terminal_focus(
     })?;
     if focused {
         state.unfocused_terminals.remove(&client);
+        state.turn_to(client);
     } else if state.connected_clients.contains(&client) {
         state.unfocused_terminals.insert(client);
     }
@@ -2242,7 +2253,17 @@ mod presence_tests {
 #[cfg(test)]
 mod follow_for_tests {
     use super::*;
+    use bmux_clients_plugin_api::clients_target_v1::Target;
     use std::collections::BTreeMap;
+
+    fn resolve(
+        events: &ClientEvents,
+        caller: Option<Uuid>,
+        requested: Option<Uuid>,
+        shown: Option<SessionId>,
+    ) -> Result<Target, String> {
+        target::resolve(events, caller, requested, shown, target::Several::Refuse)
+    }
 
     /// Clients as `(id, principal, attached)`.
     fn events_with(clients: &[(Uuid, Uuid, bool)]) -> ClientEvents {
@@ -2314,6 +2335,36 @@ mod follow_for_tests {
         );
     }
 
+    /// What opens a panel takes the terminal last used where focus does not
+    /// tell; what changes something keeps refusing.
+    #[test]
+    fn a_panel_opens_in_the_terminal_last_used_of_several() {
+        let me = Uuid::from_u128(1);
+        let [cli, a, b] = [10, 11, 12].map(Uuid::from_u128);
+        let events = events_with(&[(cli, me, false), (a, me, true), (b, me, true)]);
+        let opens = || {
+            let last = target::Several::LastUsed;
+            target::resolve(&events, Some(cli), None, None, last).map(|target| target.client_id)
+        };
+        let refuses = || resolve(&events, Some(cli), None, None).is_err();
+        let focus = |client, focused| set_terminal_focus(&events, Some(client), focused).unwrap();
+        // Neither terminal says anything about focus: the later one.
+        assert_eq!(opens(), Ok(b));
+        focus(a, true);
+        assert_eq!(opens(), Ok(a));
+        assert!(refuses());
+        // Focus went elsewhere, to the editor they copied the command from.
+        focus(b, true);
+        focus(a, false);
+        focus(b, false);
+        assert_eq!(opens(), Ok(b));
+        assert!(refuses());
+        // The one that is gone is not the last used any more.
+        let state = events.state.clone().unwrap();
+        state.write().unwrap().disconnect_client(ClientId(b));
+        assert_eq!(opens(), Ok(a));
+    }
+
     /// A shell command acts on the client that shows its pane, else on the
     /// only attached one, and otherwise fails.
     #[test]
@@ -2332,13 +2383,13 @@ mod follow_for_tests {
 
         let none = events_with(&[(cli, me, false), (theirs, other, true), (idle, me, false)]);
         for shown in [None, shows(idle)] {
-            let refused = target::resolve(&none, Some(cli), None, shown);
+            let refused = resolve(&none, Some(cli), None, shown);
             assert_eq!(refused, Err(target::NO_ATTACHMENT.to_string()));
         }
 
         let one = events_with(&[(cli, me, false), (a, me, true), (theirs, other, true)]);
         for shown in [None, shows(a), shows(idle)] {
-            assert_eq!(target::resolve(&one, Some(cli), None, shown), of(a, &[]));
+            assert_eq!(resolve(&one, Some(cli), None, shown), of(a, &[]));
         }
 
         let two = events_with(&[
@@ -2348,32 +2399,42 @@ mod follow_for_tests {
             (theirs, other, true),
             (idle, me, false),
         ]);
-        assert_eq!(
-            target::resolve(&two, Some(cli), None, shows(b)),
-            of(b, &[a])
-        );
-        assert_eq!(
-            target::resolve(&two, Some(cli), Some(a), shows(b)),
-            of(a, &[b])
-        );
+        assert_eq!(resolve(&two, Some(cli), None, shows(b)), of(b, &[a]));
+        assert_eq!(resolve(&two, Some(cli), Some(a), shows(b)), of(a, &[b]));
         // An attached caller acts on itself.
-        assert_eq!(target::resolve(&two, Some(a), None, shows(b)), of(a, &[b]));
+        assert_eq!(resolve(&two, Some(a), None, shows(b)), of(a, &[b]));
         for shown in [None, shows(idle)] {
-            let refused = target::resolve(&two, Some(cli), None, shown);
+            let refused = resolve(&two, Some(cli), None, shown);
             assert_eq!(refused, Err(target::ambiguous(&[a, b])));
         }
+        // They type where the focus is.
+        let unfocused = |client| {
+            let state = two.state.as_ref().unwrap();
+            state
+                .write()
+                .unwrap()
+                .unfocused_terminals
+                .insert(ClientId(client));
+        };
+        unfocused(b);
+        assert_eq!(resolve(&two, Some(cli), None, None), of(a, &[b]));
+        // The only one that shows the pane is meant all the same.
+        assert_eq!(resolve(&two, Some(cli), None, shows(b)), of(b, &[a]));
+        unfocused(a);
+        let refused = resolve(&two, Some(cli), None, None);
+        assert_eq!(refused, Err(target::ambiguous(&[a, b])));
         // Whoever looks at the pane is someone else: none of mine is meant.
         for events in [&none, &one, &two] {
-            let refused = target::resolve(events, Some(cli), None, shows(theirs));
+            let refused = resolve(events, Some(cli), None, shows(theirs));
             assert_eq!(refused, Err(target::SHOWN_BY_ANOTHER.to_string()));
         }
-        let named = target::resolve(&one, Some(cli), Some(a), shows(theirs));
+        let named = resolve(&one, Some(cli), Some(a), shows(theirs));
         assert_eq!(named, of(a, &[]));
         for client in [theirs, idle, cli, Uuid::from_u128(99)] {
-            let refused = target::resolve(&two, Some(cli), Some(client), None);
+            let refused = resolve(&two, Some(cli), Some(client), None);
             assert_eq!(refused, Err(target::not_yours(client)));
         }
-        target::resolve(&two, None, None, shows(a)).expect_err("a caller without identity");
+        resolve(&two, None, None, shows(a)).expect_err("a caller without identity");
 
         // One that is on its way to another tab shows neither for now.
         let state = one.state.clone().unwrap();
@@ -2382,7 +2443,7 @@ mod follow_for_tests {
             .unwrap()
             .begin_selection(ClientId(a), 0)
             .unwrap();
-        let moving = target::resolve(&one, Some(cli), None, None).unwrap();
+        let moving = resolve(&one, Some(cli), None, None).unwrap();
         assert_eq!((moving.client_id, moving.session_id), (a, None));
 
         // Two clients that both show the pane.
@@ -2392,7 +2453,7 @@ mod follow_for_tests {
             .write()
             .unwrap()
             .set_attached_stream_session(ClientId(b), shows(a));
-        let refused = target::resolve(&shared, Some(cli), None, shows(a));
+        let refused = resolve(&shared, Some(cli), None, shows(a));
         assert_eq!(refused, Err(target::ambiguous(&[a, b])));
     }
 }
