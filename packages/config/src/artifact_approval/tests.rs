@@ -187,40 +187,44 @@ fn absent_invalid_insecure_and_repository_overlay_are_distinct() {
 
 #[cfg(unix)]
 #[test]
-fn rejected_paths_report_the_path_and_mode() {
-    use std::{
-        fs,
-        os::unix::fs::PermissionsExt,
-        sync::atomic::{AtomicU64, Ordering},
-    };
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
-        "bmux-approval-mode-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir(&root).unwrap();
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-    let host = root.join("host");
+fn rejected_paths_report_path_owner_and_mode() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("bmux-approval-mode-{}", std::process::id()));
+    let parent = root.join("parent");
+    let host = parent.join("host");
     let runtime = root.join("runtime");
-    fs::create_dir(&host).unwrap();
+    fs::create_dir_all(&host).unwrap();
+    for dir in [&root, &parent, &host] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let paths = ConfigPaths::new(
         host.clone(),
         runtime.clone(),
         root.join("data"),
         root.join("state"),
     );
-    fs::set_permissions(&host, fs::Permissions::from_mode(0o775)).unwrap();
-    let error = ArtifactApprovalStore::load(&paths).unwrap_err().to_string();
-    assert!(error.contains(&host.display().to_string()), "{error}");
-    assert!(error.contains("0775"), "{error}");
+    // SAFETY: geteuid has no preconditions.
+    let owner = format!("owner uid {}", unsafe { libc::geteuid() });
+    let assert_rejected = |target: &Path, mode: u32, expected_mode: &str| {
+        fs::set_permissions(target, fs::Permissions::from_mode(mode)).unwrap();
+        let error = ArtifactApprovalStore::load(&paths).unwrap_err().to_string();
+        assert!(error.contains(&target.display().to_string()), "{error}");
+        assert!(error.contains(&owner), "{error}");
+        assert!(error.contains(expected_mode), "{error}");
+    };
 
+    assert_rejected(&parent, 0o775, "0775");
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_rejected(&host, 0o775, "0775");
+    assert_rejected(&host, 0o1775, "1775");
     fs::set_permissions(&host, fs::Permissions::from_mode(0o700)).unwrap();
+
     let authority = host.join(APPROVAL_FILE);
     fs::write(&authority, document(&runtime)).unwrap();
-    fs::set_permissions(&authority, fs::Permissions::from_mode(0o664)).unwrap();
-    let error = ArtifactApprovalStore::load(&paths).unwrap_err().to_string();
-    assert!(error.contains(&authority.display().to_string()), "{error}");
-    assert!(error.contains("0664"), "{error}");
+    assert_rejected(&authority, 0o664, "0664");
     fs::remove_dir_all(root).unwrap();
 }
