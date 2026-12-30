@@ -284,19 +284,17 @@
     }
     // Ends what a script left running when it ended.
     async function endRest(own) {
-      if (isWindows) {
-        while (hasRest(own)) {
-          host.askJob(own.job, true);
-          await pause(PAUSE);
-        }
-        return;
-      }
-      const kill = (by) => { try { process.kill(-own.pid, by); } catch { /* It ended just now. */ } };
+      const kill = (by) => {
+        if (isWindows) return void host.askJob(own.job, true);
+        try { process.kill(-own.pid, by); } catch { /* It ended just now. */ }
+      };
       if (hasRest(own)) kill("SIGTERM");
       for (let left = PATIENCE / PAUSE; hasRest(own) && left > -PATIENCE / PAUSE; left--) {
-        if (left <= 0) kill("SIGKILL");
+        if (left <= 0 || isWindows) kill("SIGKILL");
         await pause(PAUSE);
       }
+      // (The system has not ended what waits for a broken disk, say.)
+      if (hasRest(own)) say(33, "What the script started does not end. Going on without it.");
     }
     let isStopping = false;
     async function stop(by) {
