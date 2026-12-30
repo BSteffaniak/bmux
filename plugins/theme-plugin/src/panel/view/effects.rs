@@ -12,7 +12,7 @@ use bmux_presentation_scene::StateStyle;
 use bmux_shaders_plugin_api::shaders_types::ParameterKind;
 
 use super::super::effects::knob::{self, Part};
-use super::super::effects::{self, Effects, MOVES, Msg as Act, Row};
+use super::super::effects::{self, Effects, LATE, MOVES, Msg as Act, Row};
 use super::super::screen::{Command, Msg, Screen};
 use super::{Frame, Parts, RING, Size, few};
 
@@ -271,11 +271,25 @@ fn row(screen: &Screen, look: &Palette, (index, row): (usize, Row), at: Rect, pa
         }
         Row::Rate => {
             let rate = effects.rate();
-            let value = format!("{rate:.0} a second");
-            // From 0 to 120, as `Turn` takes it.
-            let place = (rate / 120.0).clamp(0.0, 1.0);
+            let value = if rate > 0.0 {
+                format!("{rate:.0} / s")
+            } else {
+                "full rate".to_owned()
+            };
+            let place = effects.rate_place();
+            let color = |to: f64| if to <= place { look.accent } else { look.line };
             name(look, (index, "Pictures", focused, false), at, parts);
-            track(look, (index, place, &value), at, &|_| look.accent, parts);
+            track(look, (index, place, &value), at, &color, parts);
+        }
+        Row::Late => {
+            let options: Vec<_> = LATE
+                .iter()
+                .enumerate()
+                .map(|(at, (_, name, _))| (*name, Msg::Effects(Act::Late(at))))
+                .collect();
+            let label = "When it runs late";
+            let now = Some(effects.late());
+            words(look, (index, label, focused), at, (&options, now), parts);
         }
         Row::Knob(parameter, part) => {
             knob_row(effects, look, (index, parameter, part), at, parts);
@@ -308,6 +322,8 @@ fn shader(
     let problem = entry.is_some_and(|entry| !entry.problems.is_empty());
     if problem {
         end = out.text_before(end, 0, "!", on(look.bad, bg).bold());
+    } else if effects.is_off_for_late(place) {
+        end = out.text_before(end, 0, "off here", on(look.faint, bg));
     } else if let Some(ms) = entry.and_then(effects::cost).filter(|_| one.enabled) {
         end = out.text_before(end, 0, &format!("{ms:.2} ms"), on(look.faint, bg));
     }
@@ -356,7 +372,7 @@ fn name(
     let end = out.text_to(
         2,
         0,
-        LABEL - 2,
+        LABEL - 1,
         label,
         if focused { style.bold() } else { style },
     );
@@ -546,6 +562,30 @@ fn knob_row(
     }
 }
 
+/// What is wrong with the effects on show, if anything is.
+fn problem(effects: &Effects) -> Option<String> {
+    let list = effects.list();
+    let report = effects.report()?;
+    if !report.on && list.iter().any(|one| one.enabled) {
+        let off = "Shaders are switched off: by `bmux shaders off`, or by `enabled = false` in \
+                   bterm.toml";
+        return Some(off.to_owned());
+    }
+    // In the window's own words.
+    let problem = (0..list.len()).find_map(|place| {
+        let entry = effects.known(place)?;
+        entry.problems.first().filter(|_| entry.enabled)
+    });
+    let refused = report.settings_problem.as_ref();
+    problem.or(refused).cloned().or_else(|| {
+        let question = effects.question().filter(|one| !one.crashed)?;
+        let (shown, wanted) = (question.shown_fps, question.wanted_fps);
+        Some(format!(
+            "It gets {shown:.0} of {wanted:.0} pictures a second here"
+        ))
+    })
+}
+
 /// What there is to say about the effects on show, below the picture in the stage. Returns the
 /// rows used.
 pub fn about(screen: &Screen, look: &Palette, at: Rect, parts: &mut Parts) -> u16 {
@@ -578,6 +618,14 @@ pub fn about(screen: &Screen, look: &Palette, at: Rect, parts: &mut Parts) -> u1
             };
             out.text(0, y, what, on(look.faint, bg));
             y += 1;
+        }
+        y += 1;
+    } else if effects.rows().get(effects.row()) == Some(&Row::Late) {
+        for line in wrap(LATE[effects.late()].2, at.w) {
+            if y < at.h {
+                out.text(0, y, line, on(look.muted, bg));
+                y += 1;
+            }
         }
         y += 1;
     }
@@ -617,24 +665,9 @@ pub fn about(screen: &Screen, look: &Palette, at: Rect, parts: &mut Parts) -> u1
         out.text_to(2, y + 2, at.w, card, on(look.muted, bg));
         y += 3;
     }
-    // What is wrong with one of them, in the window's own words.
-    let problem = (0..list.len()).find_map(|place| {
-        let entry = effects.known(place)?;
-        entry.problems.first().filter(|_| entry.enabled)
-    });
-    let refused = effects
-        .report()
-        .and_then(|report| report.settings_problem.as_ref());
-    let off = "Shaders are switched off: by `bmux shaders off`, or by `enabled = false` in \
-               bterm.toml"
-        .to_owned();
-    let off = effects
-        .report()
-        .filter(|report| !report.on && list.iter().any(|one| one.enabled))
-        .map(|_| &off);
-    if let Some(problem) = off.or(problem).or(refused) {
+    if let Some(problem) = problem(effects) {
         y += 1;
-        for line in wrap(problem, at.w).into_iter().take(4) {
+        for line in wrap(&problem, at.w).into_iter().take(4) {
             if y < at.h {
                 out.text(0, y, line, on(look.bad, bg));
                 y += 1;

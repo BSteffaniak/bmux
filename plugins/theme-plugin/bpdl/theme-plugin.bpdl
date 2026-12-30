@@ -299,6 +299,9 @@ world theme {
     require optional theme_settings.theme-settings-commands;
     // What a window that draws shaders draws, for the panel's effects.
     require optional shaders.shaders-watch-v1;
+    // What it does with effects that run late, and what it is told to do with them.
+    require optional shaders.shaders-late-state-v1;
+    require optional shaders.shaders-late-v1;
 
     provide feature bmux.theme;
     require plugin bmux.decoration ">=0.0.1-alpha.0";

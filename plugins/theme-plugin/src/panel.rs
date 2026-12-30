@@ -30,10 +30,13 @@ use bmux_plugin_sdk::rt::time::sleep;
 use bmux_plugin_ui::{Mount, MountedUi, UiHandle};
 use bmux_plugin_ui_kit::Palette;
 use bmux_shaders_plugin_api::shaders_chosen_v1::Chosen;
+use bmux_shaders_plugin_api::shaders_late_types::{Late, SlowAnswer};
 use bmux_shaders_plugin_api::shaders_types::Report;
 use bmux_shaders_plugin_api::shaders_watch_v1::{self as shaders, Look as Effect};
+use bmux_shaders_plugin_api::{shaders_late_state_v1 as late_state, shaders_late_v1 as late};
 use switchy_async::sync::{Notify, mpsc};
-use switchy_log::warn;
+use switchy_log::{debug, warn};
+use switchy_uuid::Uuid;
 
 use crate::control_contract::appearance_v1::client as themes;
 use crate::control_contract::appearance_v2::{Gallery, client as galleries};
@@ -43,8 +46,9 @@ use crate::{
     CONFIGURED_SELECTION, PendingRestores, PickerControl, PickerInputs, PickerPreviewGuard,
     PickerTransport,
 };
+pub use screen::Look;
 pub use screen::Section;
-use screen::{Ask, Look, Screen};
+use screen::{Ask, Screen};
 
 /// The window follows this long after the last change, so that passing by a look costs nothing.
 const SETTLE: Duration = Duration::from_millis(70);
@@ -78,10 +82,14 @@ enum Event {
     Themed,
     Ask(Ask),
     /// The window said what it draws, or that it draws no shaders.
-    Drawn(Result<Option<Report>, String>),
+    Drawn(Result<Drawn, String>),
     /// It said which shaders it has.
     Effects(Result<Vec<Effect>, String>),
 }
+
+/// What a window draws, and what it says about effects that run late; an older one says nothing
+/// about them.
+type Drawn = (Option<Report>, Option<Late>);
 
 /// An answer that is waited for beside everything else. Never locked: the mutex only lets others
 /// look at who waits for it.
@@ -138,6 +146,7 @@ impl Shown {
             drawn: None,
             missed: 0,
             effects: None,
+            answers: Vec::new(),
             pending,
         };
         (
@@ -280,10 +289,12 @@ struct Work {
     /// The look the window was given last.
     last: Option<Look>,
     /// What the window draws, as soon as that changes, while its effects are on show.
-    drawn: Answer<Option<Report>>,
+    drawn: Answer<Drawn>,
     /// How often in a row there was no answer to that.
     missed: u8,
     effects: Answer<Vec<Effect>>,
+    /// What to tell the window about effects that run late, once the look is kept.
+    answers: Vec<(String, SlowAnswer)>,
     pending: PendingRestores,
 }
 
@@ -396,7 +407,7 @@ impl Work {
             if !after.is_zero() {
                 sleep(after).await;
             }
-            shaders::client::watch(&mut own, seen).await.map_err(text)
+            drawn_since(&mut own, seen).await
         })));
         if seen.is_none() {
             let mut own = control;
@@ -413,7 +424,7 @@ impl Work {
             .unwrap_or(false)
     }
 
-    fn drew(&mut self, drawn: Result<Option<Report>, String>) {
+    fn drew(&mut self, drawn: Result<Drawn, String>) {
         // An answer that is lost or late says nothing about the window: it is asked again, until
         // that has failed a few times.
         let known = self.screen.read(|screen| {
@@ -432,13 +443,14 @@ impl Work {
         }
         self.missed = 0;
         // Without the shaders plugin no window draws any.
-        let drawn = drawn
+        let (drawn, late) = drawn
             .inspect_err(|error| warn!(%error, "the window's shaders are not known"))
-            .ok()
-            .flatten();
+            .unwrap_or_default();
         let seen = drawn.as_ref().map(|report| report.revision);
-        self.screen
-            .update_if(|screen| screen.effects.take_report(drawn) && screen.open);
+        self.screen.update_if(|screen| {
+            let answered = screen.effects.take_late(late);
+            (screen.effects.take_report(drawn) || answered) && screen.open
+        });
         // Nothing is asked while nobody looks, nor of a window that draws none.
         if seen.is_some() && self.shows_effects() {
             self.watch(seen, Duration::ZERO);
@@ -642,6 +654,7 @@ impl Work {
         match ask {
             Ask::Show(look) => self.show(&look).await,
             Ask::Effects => self.watch(None, Duration::ZERO),
+            Ask::Answer(answers) => self.answers = answers,
             Ask::Restore => {
                 if self.restore().await {
                     self.report(Some("preview restored"));
@@ -655,7 +668,10 @@ impl Work {
                     self.settings_of(&look).await;
                     self.close();
                 }
-                Err(error) => self.fail(error),
+                Err(error) => {
+                    self.answers.clear();
+                    self.fail(error);
+                }
             },
             Ask::Favorite(name, favorite) => {
                 let done = match self.control() {
@@ -708,9 +724,12 @@ impl Work {
 
     async fn keep(&mut self, look: &Look) -> Result<(), String> {
         let token = self.token().await?;
-        let kept = looks::keep(&mut self.control()?, token, wire(look), look.window_only)
-            .await
-            .map_err(text);
+        let answers = std::mem::take(&mut self.answers);
+        let window = self.window.as_ref();
+        let answers = window
+            .and_then(|window| window.id.parse().ok())
+            .map(|window| (window, answers));
+        let kept = keep_and_tell(&mut self.control()?, token, look, answers).await;
         // The answer says that the preview ended, whether the look was kept or not. Without one,
         // the guard sees to it.
         if let Some(mut preview) = self.preview.take()
@@ -728,6 +747,7 @@ impl Work {
     fn close(&mut self) {
         self.opened = None;
         self.last = None;
+        self.answers.clear();
         self.drawn = None;
         self.effects = None;
         self.forget_window();
@@ -771,6 +791,49 @@ impl Work {
             .await;
         }
     }
+}
+
+/// What the window draws once that is not `seen`, and what it does with effects that run late.
+pub async fn drawn_since(control: &mut PickerControl, seen: Option<u64>) -> Result<Drawn, String> {
+    let report = shaders::client::watch(control, seen).await.map_err(text)?;
+    if report.is_none() {
+        return Ok((None, None));
+    }
+    // A server from before there was an answer has nothing that says this; the effects are
+    // there all the same.
+    let late = late_state::client::mine(control)
+        .await
+        .inspect_err(|error| debug!(%error, "nothing is known about effects that run late"))
+        .unwrap_or_default();
+    Ok((report, late))
+}
+
+/// Keep a look, and only then tell its window what was said about effects that run late: `off`
+/// lasts as long as the stack that the window has when it hears of it.
+pub async fn keep_and_tell(
+    control: &mut PickerControl,
+    token: u64,
+    look: &Look,
+    answers: Option<(Uuid, Vec<(String, SlowAnswer)>)>,
+) -> Result<Result<(), String>, String> {
+    let kept = looks::keep(control, token, wire(look), look.window_only)
+        .await
+        .map_err(text)?;
+    if let Err(error) = kept {
+        return Ok(Err(error));
+    }
+    let (window, answers) = answers.unwrap_or_default();
+    for (shader, answer) in answers {
+        let told = late::client::answer(control, Some(window), shader, None, answer)
+            .await
+            .map_err(text)
+            .and_then(|told| told);
+        // The look is kept all the same, and the window asks again about what it was not told.
+        if let Err(error) = told {
+            warn!(%error, "the window was not told about an effect that runs late");
+        }
+    }
+    Ok(Ok(()))
 }
 
 fn wire(look: &Look) -> appearance_v3::Look {

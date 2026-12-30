@@ -628,6 +628,68 @@ fn a_slider_of_an_effect_changes_the_window_and_escape_leads_back_step_by_step()
 }
 
 #[test]
+fn what_is_said_about_late_effects_is_told_with_the_look() {
+    use bmux_shaders_plugin_api::shaders_late_types::{Late, SlowAnswer};
+    let late = |test: &mut Test| {
+        test.effects();
+        test.screen.effects.take_late(Some(Late::default()));
+        test.press(&["ctrl+e"]);
+        test.send(Msg::Effects(super::effects::Msg::Late(1)));
+    };
+    let mut test = Test::new();
+    late(&mut test);
+    assert_eq!(test.asked(), [], "not before the look is kept");
+    test.press(&["enter"]);
+    let lighter = vec![("crt@window".to_owned(), SlowAnswer::Lighter)];
+    let kept = test.screen.now.clone();
+    assert_eq!(test.asked(), [Ask::Answer(lighter), Ask::Keep(kept)]);
+    test.screen.done();
+    assert_eq!(test.screen.effects.answers(), []);
+
+    let mut test = Test::new();
+    late(&mut test);
+    test.press(&["esc", "esc"]);
+    assert_eq!(test.asked(), [Ask::Restore], "nothing was told");
+
+    for (size, whole) in [((160, 48), true), ((56, 20), false)] {
+        let mut test = Test::new();
+        test.cx = ViewCx::sized(size.0, size.1);
+        late(&mut test);
+        let drawn = test.drawn(size);
+        assert!(drawn.contains("When it runs late"), "{size:?}: {drawn}");
+        assert!(drawn.contains("Lighter"), "{drawn}");
+        assert_eq!(drawn.contains("Fewer pictures"), whole, "{size:?}: {drawn}");
+    }
+}
+
+#[test]
+fn a_window_that_knows_nothing_of_late_effects_has_no_row_for_them() {
+    for size in [(160, 48), (100, 30), (56, 20)] {
+        let mut test = Test::new();
+        test.cx = ViewCx::sized(size.0, size.1);
+        test.effects();
+        test.press(&["ctrl+e"]);
+        test.send(Msg::Effects(super::effects::Msg::Late(1)));
+        let rows = test.screen.effects.rows();
+        let knob = |row: &_| matches!(row, super::effects::Row::Knob(0, _));
+        let knob = rows.iter().position(knob).expect("a parameter's row");
+        test.send(Msg::Effects(super::effects::Msg::Turn(knob, 0.5)));
+        assert!(test.last_shown().effects.is_some());
+        test.press(&["enter"]);
+        let kept = test.screen.now.clone();
+        assert_eq!(test.asked(), [Ask::Keep(kept)], "nothing is told");
+
+        let mut test = Test::new();
+        test.cx = ViewCx::sized(size.0, size.1);
+        test.effects();
+        test.press(&["ctrl+e"]);
+        let drawn = test.drawn(size);
+        assert!(drawn.contains("Moves"), "{size:?}: {drawn}");
+        assert!(!drawn.contains("runs late"), "{size:?}: {drawn}");
+    }
+}
+
+#[test]
 fn a_search_belongs_to_its_section() {
     let mut test = Test::new();
     test.effects();

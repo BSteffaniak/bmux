@@ -14,6 +14,7 @@ use bmux_plugin_ui_kit::card::Grid;
 use bmux_plugin_ui_kit::control::{edit, one_line};
 use bmux_plugin_ui_kit::picker::{Part, Picker};
 use bmux_shaders_plugin_api::shaders_chosen_v1::Chosen;
+use bmux_shaders_plugin_api::shaders_late_types::SlowAnswer;
 use bmux_text_edit::TextEditBuffer;
 use switchy_async::sync::mpsc;
 
@@ -29,6 +30,9 @@ use crate::control_contract::appearance_v2::{Changes, Entry, Gallery};
 pub enum Ask {
     /// Show this in the window, unless something else is asked for at once.
     Show(Look),
+    /// Tell the window this about effects that run late, by their names there, once the look that
+    /// is asked for next is kept.
+    Answer(Vec<(String, SlowAnswer)>),
     Keep(Look),
     /// Put back what was there before the first look was shown.
     Restore,
@@ -953,11 +957,15 @@ impl Screen {
         if self.busy || self.gallery.is_none() {
             return;
         }
-        if self.now == self.kept {
+        let answers = self.effects.answers();
+        if self.now == self.kept && answers.is_empty() {
             self.close();
             return;
         }
         self.busy = true;
+        if !answers.is_empty() {
+            let _ = self.asks.send(Ask::Answer(answers));
+        }
         let _ = self.asks.send(Ask::Keep(self.now.clone()));
     }
 
@@ -974,6 +982,7 @@ impl Screen {
         self.busy = false;
         self.kept = self.now.clone();
         self.effects.kept();
+        self.effects.told();
     }
 
     /// Whether a command does something now; its button is there only then.

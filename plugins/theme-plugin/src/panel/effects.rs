@@ -7,10 +7,12 @@
 
 pub mod knob;
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use bmux_plugin::AttachInputModifiers;
 use bmux_shaders_plugin_api::shaders_chosen_v1::{Chosen, ChosenShader};
+use bmux_shaders_plugin_api::shaders_late_types::{Late, Question, SlowAnswer};
 use bmux_shaders_plugin_api::shaders_theme_v1::ThemeShader;
 use bmux_shaders_plugin_api::shaders_types::{Animation, AnimationMode, Entry, Parameter, Report};
 use bmux_shaders_plugin_api::shaders_watch_v1::Look;
@@ -31,6 +33,33 @@ pub const MOVES: [(AnimationMode, &str); 3] = [
     (AnimationMode::Animated, "Always"),
 ];
 
+/// What a window does with a shader whose frames come late, and what that means.
+pub const LATE: [(SlowAnswer, &str, &str); 4] = [
+    (
+        SlowAnswer::Ask,
+        "Ask",
+        "You are asked when its pictures come late for some time.",
+    ),
+    (
+        SlowAnswer::Lighter,
+        "Lighter",
+        "Fewer pictures a second and a softer glow, on this screen with this graphics card.",
+    ),
+    (
+        SlowAnswer::Keep,
+        "Keep",
+        "It stays as it is on this screen with this graphics card, however slow.",
+    ),
+    (
+        SlowAnswer::Off,
+        "Off",
+        "It is not drawn on this screen with this graphics card, until you choose it again.",
+    ),
+];
+
+/// The end of the slider for frames a second: from there on, as many as the screen shows.
+const FULL: f64 = 125.0;
+
 /// A row of the stack and of the values of its chosen shader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
@@ -40,6 +69,7 @@ pub enum Row {
     Place,
     Moves,
     Rate,
+    Late,
     /// The heading above the parameter at this place.
     Group(usize),
     Knob(usize, Part),
@@ -62,6 +92,7 @@ pub enum Msg {
     Preset(usize),
     Place(usize),
     Moves(usize),
+    Late(usize),
     /// Put the slider of a row to a place from 0 to 1.
     Turn(usize, f64),
     Step(usize, i32),
@@ -73,6 +104,8 @@ pub enum Msg {
 pub struct Effects {
     /// What the window draws; none before it was asked, and for one that draws no shaders.
     report: Option<Report>,
+    /// What it does with late looks; none for one that knows nothing of them.
+    answered: Option<Late>,
     /// It was asked.
     pub asked: bool,
     looks: Vec<Look>,
@@ -95,6 +128,9 @@ pub struct Effects {
     /// The shader of the stack whose values are shown.
     shader: usize,
     row: usize,
+    /// What was said here about late looks, by shader and preset. The window is told once the look
+    /// is kept, so that leaving the panel has nothing to put back.
+    said: BTreeMap<(String, Option<String>), SlowAnswer>,
 }
 
 impl Effects {
@@ -109,6 +145,7 @@ impl Effects {
         self.kept = chosen;
         self.learn();
         self.own = None;
+        self.said.clear();
         self.trying = false;
         self.tuning = false;
         self.shader = 0;
@@ -123,6 +160,11 @@ impl Effects {
             self.own = self.shown();
         }
         self.trying = false;
+    }
+
+    /// The window was told what was said about late looks.
+    pub fn told(&mut self) {
+        self.said.clear();
     }
 
     /// Take what the window draws as the stack to begin with, unless that is one tried here.
@@ -149,6 +191,25 @@ impl Effects {
             self.at = self.first_used();
         }
         news
+    }
+
+    /// Take what the window says about late looks. Returns whether that is news.
+    pub fn take_late(&mut self, late: Option<Late>) -> bool {
+        let news = self.answered != late;
+        self.answered = late;
+        news
+    }
+
+    /// What the window asks the person who sees it.
+    pub fn question(&self) -> Option<&Question> {
+        self.answered.as_ref()?.question.as_ref()
+    }
+
+    /// What the window does when the look of an entry is late.
+    fn answer_for(&self, entry: &Entry) -> SlowAnswer {
+        let answers = self.answered.iter().flat_map(|late| &late.answers);
+        let mut answers = answers.filter(|one| one.key == entry.key);
+        answers.next().map_or(SlowAnswer::Ask, |one| one.answer)
     }
 
     pub fn take_looks(&mut self, looks: Vec<Look>) {
@@ -308,9 +369,8 @@ impl Effects {
         self.own.is_none() && self.kept.is_none() && !self.trying
     }
 
-    /// What the window says about a shader of the stack.
-    pub fn known(&self, at: usize) -> Option<&Entry> {
-        let list = self.list();
+    /// What commands call a shader of the stack.
+    fn key(list: &[ChosenShader], at: usize) -> Option<String> {
         let shader = &list.get(at)?.shader;
         let place = place(shader);
         let name = format!("{}@{place}", shader.shader);
@@ -319,17 +379,97 @@ impl Effects {
             .iter()
             .filter(|one| one.shader.shader == shader.shader && self::place(&one.shader) == place)
             .count();
-        let key = if before == 0 {
+        Some(if before == 0 {
             name
         } else {
             format!("{name}#{}", before + 1)
-        };
+        })
+    }
+
+    /// What the window says about a shader of the stack.
+    pub fn known(&self, at: usize) -> Option<&Entry> {
+        let list = self.list();
+        let key = Self::key(&list, at)?;
+        let shader = &list[at].shader.shader;
         let entries = &self.report.as_ref()?.entries;
         entries
             .iter()
             .find(|entry| entry.key == key)
             // Just moved to another place: its parameters are the same.
-            .or_else(|| entries.iter().find(|entry| entry.shader == shader.shader))
+            .or_else(|| entries.iter().find(|entry| entry.shader == *shader))
+    }
+
+    /// What the window does, or will once this look is kept, when a shader of the stack is late.
+    fn late_at(&self, at: usize) -> SlowAnswer {
+        let list = self.list();
+        let Some(shader) = list.get(at).map(|one| &one.shader) else {
+            return SlowAnswer::Ask;
+        };
+        let look = (shader.shader.clone(), shader.preset.clone());
+        self.said.get(&look).copied().unwrap_or_else(|| {
+            self.known(at)
+                // Another look has its own.
+                .filter(|entry| entry.preset == shader.preset)
+                .map_or(SlowAnswer::Ask, |entry| self.answer_for(entry))
+        })
+    }
+
+    /// Where that is in [`LATE`], for the chosen shader.
+    pub fn late(&self) -> usize {
+        let now = self.late_at(self.shader);
+        LATE.iter()
+            .position(|(known, ..)| *known == now)
+            .unwrap_or(0)
+    }
+
+    /// Whether a shader of the stack is off only because it was late.
+    pub fn is_off_for_late(&self, at: usize) -> bool {
+        let list = self.list();
+        list.get(at).is_some_and(|one| !one.enabled)
+            && self.known(at).is_some_and(|entry| {
+                entry.preset == list[at].shader.preset && self.answer_for(entry) == SlowAnswer::Off
+            })
+    }
+
+    fn set_late(&mut self, at: usize) {
+        let Some((answer, ..)) = LATE.get(at) else {
+            return;
+        };
+        let list = self.list();
+        let Some(shader) = list.get(self.shader).map(|one| one.shader.clone()) else {
+            return;
+        };
+        if *answer != SlowAnswer::Off && self.is_off_for_late(self.shader) {
+            // Any other answer is about one that is drawn.
+            let place = self.shader;
+            self.change(|stack| stack[place].enabled = true);
+        }
+        let look = (shader.shader, shader.preset);
+        self.said.remove(&look);
+        if self.late_at(self.shader) != *answer {
+            self.said.insert(look, *answer);
+        }
+    }
+
+    /// Whether the window knows what to do about late looks; an older one does not.
+    const fn can_answer(&self) -> bool {
+        self.answered.is_some()
+    }
+
+    /// What to tell the window about late looks, with the names commands have for them.
+    pub fn answers(&self) -> Vec<(String, SlowAnswer)> {
+        if !self.can_answer() {
+            return Vec::new();
+        }
+        let list = self.list();
+        let said = |one: &ChosenShader| {
+            let look = (one.shader.shader.clone(), one.shader.preset.clone());
+            self.said.get(&look).copied()
+        };
+        list.iter()
+            .enumerate()
+            .filter_map(|(at, one)| Some((Self::key(&list, at)?, said(one)?)))
+            .collect()
     }
 
     pub const fn shader(&self) -> usize {
@@ -352,6 +492,9 @@ impl Effects {
         rows.extend([Row::Place, Row::Moves]);
         if self.moves() != 0 {
             rows.push(Row::Rate);
+        }
+        if self.can_answer() {
+            rows.push(Row::Late);
         }
         let mut group = "";
         for (index, parameter) in entry.parameters.iter().enumerate() {
@@ -416,7 +559,7 @@ impl Effects {
             .unwrap_or(0)
     }
 
-    /// Frames a second while the chosen shader moves.
+    /// Frames a second while the chosen shader moves; 0 is as many as the screen shows.
     pub fn rate(&self) -> f64 {
         let list = self.list();
         let own = list
@@ -461,6 +604,21 @@ impl Effects {
         });
     }
 
+    fn set_rate(&mut self, rate: f64) {
+        let rate = if rate < FULL { rate.max(5.0) } else { 0.0 };
+        self.animate(|animation| animation.fps = Some(rate));
+    }
+
+    /// Where [`Self::rate`] is on its slider, from 0 to 1.
+    pub fn rate_place(&self) -> f64 {
+        let rate = self.rate();
+        if rate > 0.0 {
+            rate.min(FULL - 5.0) / FULL
+        } else {
+            1.0
+        }
+    }
+
     fn set_preset(&mut self, preset: Option<String>) {
         let at = self.shader;
         self.change(|stack| {
@@ -498,8 +656,13 @@ impl Effects {
                 self.set_moves(next.unwrap_or(0));
             }
             Some(Row::Rate) => {
-                let rate = 5.0_f64.mul_add(f64::from(by), self.rate());
-                self.animate(|animation| animation.fps = Some(rate.clamp(5.0, 240.0)));
+                let rate = self.rate();
+                let now = if rate > 0.0 { rate.min(FULL) } else { FULL };
+                self.set_rate(5.0_f64.mul_add(f64::from(by), now));
+            }
+            Some(Row::Late) => {
+                let next = around(Some(self.late()), LATE.len(), by);
+                self.set_late(next.unwrap_or(0));
             }
             Some(Row::Knob(..)) => {
                 if let Some((part, parameter, now)) = self.knob(row)
@@ -626,6 +789,7 @@ impl Effects {
                     self.set(parameter.name, None);
                 }
             }
+            Some(Row::Late) => self.set_late(0),
             Some(Row::Moves | Row::Rate) => self.animate(|own| *own = Animation::default()),
             _ => {}
         }
@@ -666,11 +830,14 @@ impl Effects {
                 self.focus(Row::Moves);
                 self.set_moves(at);
             }
+            Msg::Late(at) => {
+                self.focus(Row::Late);
+                self.set_late(at);
+            }
             Msg::Turn(row, place) => {
                 self.row = row;
                 if self.rows().get(row) == Some(&Row::Rate) {
-                    let rate = ((place * 24.0).round() * 5.0).max(5.0);
-                    self.animate(|animation| animation.fps = Some(rate));
+                    self.set_rate((place * FULL / 5.0).round() * 5.0);
                 } else if let Some((part, parameter, now)) = self.knob(row)
                     && let Some(value) = knob::at(&parameter, &now, part, place)
                     && value != now
@@ -844,6 +1011,7 @@ mod tests {
     use bmux_shaders_plugin_api::shaders_types::{ParameterKind, PassCost};
 
     use super::*;
+    use bmux_shaders_plugin_api::shaders_late_types::LookAnswer;
 
     fn look(shader: &str, preset: Option<&str>) -> Look {
         Look {
@@ -951,6 +1119,106 @@ mod tests {
         assert!(effects.tune_key("delete", AttachInputModifiers::default()));
         assert_eq!(effects.value(0).unwrap().1, "0.3");
         assert!(!effects.is_changed());
+    }
+
+    /// A window with one effect says what it does when that runs late.
+    fn hear(effects: &mut Effects, answer: SlowAnswer) {
+        let entry = Entry {
+            enabled: answer != SlowAnswer::Off,
+            ..entry("crt", Some("amber"))
+        };
+        let key = entry.key.clone();
+        effects.take_late(Some(Late {
+            answers: vec![LookAnswer { key, answer }],
+            ..Late::default()
+        }));
+        effects.take_report(Some(Report {
+            on: true,
+            entries: vec![entry],
+            ..Report::default()
+        }));
+    }
+
+    #[test]
+    fn what_is_said_about_a_late_look_waits_and_belongs_to_it() {
+        let mut effects = effects(None, vec![entry("crt", Some("amber"))]);
+        effects.update(Msg::Tune);
+        assert!(!effects.rows().contains(&Row::Late), "an older window");
+        hear(&mut effects, SlowAnswer::Ask);
+        assert!(effects.rows().contains(&Row::Late));
+        effects.update(Msg::Late(1));
+        assert_eq!(LATE[effects.late()].0, SlowAnswer::Lighter);
+        assert_eq!(effects.shown(), None, "the look is the same");
+        let lighter = ("crt@window".to_owned(), SlowAnswer::Lighter);
+        assert_eq!(effects.answers(), std::slice::from_ref(&lighter));
+        // Another look of the shader has its own, and nothing is said about one not in use.
+        effects.update(Msg::Preset(1));
+        assert_eq!(LATE[effects.late()].0, SlowAnswer::Ask);
+        assert_eq!(effects.answers(), []);
+        effects.update(Msg::Preset(0));
+        assert_eq!(effects.answers(), [lighter]);
+        effects.update(Msg::Late(0));
+        assert_eq!(effects.answers(), [], "as the window has it");
+        effects.update(Msg::Late(1));
+        assert!(effects.take_late(None));
+        assert_eq!(effects.answers(), [], "an older window took its place");
+        hear(&mut effects, SlowAnswer::Ask);
+        effects.update(Msg::Late(3));
+        effects.open(None, 9);
+        assert_eq!(effects.answers(), [], "left without keeping it");
+    }
+
+    #[test]
+    fn the_rate_ends_at_what_the_screen_shows() {
+        let mut moving = entry("crt", Some("amber"));
+        moving.animation = Animation {
+            mode: Some(AnimationMode::Animated),
+            fps: Some(0.0),
+            ..Animation::default()
+        };
+        let mut effects = effects(None, vec![moving]);
+        effects.update(Msg::Tune);
+        let row = effects.rows().iter().position(|row| *row == Row::Rate);
+        let row = row.expect("a row for the rate");
+        let mut rate_after = |msg| {
+            effects.update(msg);
+            (effects.rate(), effects.rate_place())
+        };
+        assert_eq!(rate_after(Msg::Step(row, 1)), (0.0, 1.0));
+        assert_eq!(rate_after(Msg::Step(row, -1)), (120.0, 0.96));
+        assert_eq!(rate_after(Msg::Turn(row, 0.0)), (5.0, 0.04));
+        assert_eq!(rate_after(Msg::Turn(row, 0.48)), (60.0, 0.48));
+        assert_eq!(rate_after(Msg::Turn(row, 1.0)), (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_look_that_is_off_for_being_late_comes_back() {
+        let kept = Chosen {
+            on: true,
+            stack: vec![ChosenShader {
+                shader: ThemeShader {
+                    shader: "crt".to_owned(),
+                    preset: Some("amber".to_owned()),
+                    ..ThemeShader::default()
+                },
+                enabled: true,
+            }],
+            chosen_at: 3,
+        };
+        let mut effects = Effects::default();
+        effects.open(Some(kept.clone()), 7);
+        hear(&mut effects, SlowAnswer::Off);
+        effects.update(Msg::Shader(0));
+        assert!(effects.is_off_for_late(0));
+        assert_eq!(effects.shown(), Some(kept), "looking changes nothing");
+        effects.update(Msg::Late(2));
+        assert!(!effects.is_off_for_late(0));
+        let shown = effects.shown().unwrap();
+        assert!(shown.stack[0].enabled && shown.chosen_at == 7);
+        assert_eq!(
+            effects.answers(),
+            [("crt@window".to_owned(), SlowAnswer::Keep)]
+        );
     }
 
     #[test]

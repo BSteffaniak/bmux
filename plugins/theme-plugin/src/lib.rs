@@ -3180,6 +3180,7 @@ mod tests {
                 let contract = <bmux_decoration_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(checked_interface)
                 .or_else(|| <control_contract::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(checked_interface))
                 .or_else(|| <bmux_theme_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(checked_interface))
+                .or_else(|| <bmux_shaders_plugin_api::Contract as bmux_plugin_sdk::PluginContract>::service_contract_for(checked_interface))
                     .expect("mock service must have a declared generated contract");
                 let request =
                     bmux_plugin_sdk::service_contract::decode_for(interface, contract, &payload)?
@@ -4683,6 +4684,85 @@ mod tests {
         .await
         .expect("cleanup ran");
         assert_eq!(&*cancelled.lock().expect("cancelled"), &[7]);
+    }
+
+    /// The stack has to be the window's when it hears that a look of it is off.
+    #[switchy_async::test]
+    #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
+    async fn a_window_is_told_about_late_effects_after_the_look_is_kept() {
+        use bmux_shaders_plugin_api::shaders_late_types::SlowAnswer;
+        use bmux_shaders_plugin_api::shaders_late_v1::client::AnswerRequest;
+        let window = switchy_uuid::Uuid::from_u128(7);
+        for refused in [false, true] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let observed = calls.clone();
+            let router: TestServiceRouter =
+                Arc::new(move |_, _, _, _, interface, operation, payload| {
+                    let call = format!("{interface} {operation}");
+                    observed.lock().expect("calls").push(call);
+                    if interface == "appearance-v3" {
+                        return encode_service_message(&if refused {
+                            Err("no".to_owned())
+                        } else {
+                            Ok(control_contract::theme_control_v1::Snapshot {
+                                revision: 1,
+                                selection: ThemeSelection::Configured,
+                            })
+                        });
+                    }
+                    let request: AnswerRequest = decode_service_message(&payload).expect("request");
+                    assert_eq!(request.window, Some(window));
+                    assert_eq!(request.shader, "crt@window");
+                    assert_eq!((request.target, request.answer), (None, SlowAnswer::Off));
+                    encode_service_message(&Ok::<(), String>(()))
+                });
+            let _router = install_test_service_router(checked_test_router(router));
+            let mut control = PickerControl {
+                transport: PickerTransport::Context(Box::new(picker_context())),
+            };
+            let answers = vec![("crt@window".to_owned(), SlowAnswer::Off)];
+            let look = panel::Look::default();
+            let kept = panel::keep_and_tell(&mut control, 3, &look, Some((window, answers))).await;
+            assert_eq!(kept.expect("an answer").is_err(), refused);
+            let keep = "appearance-v3 keep";
+            let told: &[&str] = if refused {
+                &[keep]
+            } else {
+                &[keep, "shaders-late-v1 answer"]
+            };
+            assert_eq!(*calls.lock().expect("calls"), told);
+        }
+    }
+
+    /// An older server has no service for late effects: its windows draw theirs all the same.
+    #[switchy_async::test]
+    #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
+    async fn effects_are_known_where_nothing_is_said_about_late_ones() {
+        use bmux_shaders_plugin_api::shaders_late_types::Late;
+        use bmux_shaders_plugin_api::shaders_types::Report;
+        for old in [false, true] {
+            let router: TestServiceRouter =
+                Arc::new(
+                    move |_, _, _, _, interface, operation, _| match (interface, operation) {
+                        ("shaders-watch-v1", "watch") => {
+                            encode_service_message(&Some(Report::default()))
+                        }
+                        ("shaders-late-state-v1", "mine") if !old => {
+                            encode_service_message(&Some(Late::default()))
+                        }
+                        _ => Err(bmux_plugin_sdk::PluginError::ServiceProtocol {
+                            details: format!("no provider for service {interface}"),
+                        }),
+                    },
+                );
+            let _router = install_test_service_router(checked_test_router(router));
+            let mut control = PickerControl {
+                transport: PickerTransport::Context(Box::new(picker_context())),
+            };
+            let drawn = panel::drawn_since(&mut control, None).await;
+            let late = (!old).then(Late::default);
+            assert_eq!(drawn, Ok((Some(Report::default()), late)));
+        }
     }
 
     #[switchy_async::test]
