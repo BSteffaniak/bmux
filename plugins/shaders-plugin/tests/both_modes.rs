@@ -6,8 +6,11 @@
 
 use bmux_plugin_sdk::author;
 use bmux_plugin_test::{Mode, TestHost, both_modes};
+use bmux_shaders_plugin_api::shaders_late_types::{Late, Question, SlowAnswer};
 use bmux_shaders_plugin_api::shaders_types::{Available, Report, ShaderCommand};
-use bmux_shaders_plugin_api::{shaders_control_v1, shaders_state_v1, shaders_window_v1};
+use bmux_shaders_plugin_api::{
+    shaders_control_v1, shaders_late_state_v1, shaders_late_v1, shaders_state_v1, shaders_window_v1,
+};
 
 async fn contract(mode: Mode) -> author::Result<()> {
     let host = TestHost::new(mode)
@@ -43,6 +46,31 @@ async fn contract(mode: Mode) -> author::Result<()> {
     assert_eq!(windows.len(), 1, "{mode:?}");
     assert_eq!(windows[0].client, client);
     assert_eq!(windows[0].report, report);
+
+    // A window from before there were questions: it says nothing of them, and is asked none.
+    let late = host.remote::<shaders_late_state_v1::v1::Client>();
+    let mine = host.remote_as_client::<shaders_late_state_v1::v1::Client>(client);
+    assert_eq!(mine.mine().await?, None, "{mode:?}");
+    assert_eq!(late.windows().await?, [], "{mode:?}");
+    let answers = host.remote::<shaders_late_v1::v1::Client>();
+    let shader = || "crt@window".to_owned();
+    let refused = answers.answer(Some(client), shader(), None, SlowAnswer::Keep);
+    assert!(refused.await?.is_err(), "{mode:?}");
+    assert!(host.command("bmux.shaders", "status", &[]).await.is_ok());
+
+    let said = Late {
+        question: Some(Question {
+            number: 1,
+            key: shader(),
+            ..Question::default()
+        }),
+        ..Late::default()
+    };
+    let window = host.remote_as_client::<shaders_late_v1::v1::Client>(client);
+    let given = window.report(0, said.clone()).await?;
+    assert!(given.given.is_empty(), "{mode:?}");
+    assert_eq!(mine.mine().await?, Some(said), "{mode:?}");
+    assert_eq!(late.windows().await?.len(), 1, "{mode:?}");
 
     let control = host.remote::<shaders_control_v1::v1::Client>();
     let other = switchy_uuid::Uuid::from_u128(0xF2);

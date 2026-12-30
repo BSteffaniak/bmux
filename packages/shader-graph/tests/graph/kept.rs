@@ -420,7 +420,8 @@ fn the_last_pass_can_rest() {
 }
 
 /// The monitor, with and without what its manifest says about how far passes reach and when
-/// they settle: redrawing little shows what redrawing everything shows.
+/// they settle: redrawing little shows what redrawing everything shows, also once it is drawn
+/// lighter.
 #[test]
 fn the_monitor_is_the_same_whether_parts_or_all_of_it_are_drawn() {
     // Larger than what the glass reaches around a change.
@@ -458,15 +459,17 @@ fn the_monitor_is_the_same_whether_parts_or_all_of_it_are_drawn() {
             let _ = effect.values.apply(&package.manifest.parameters, &without);
             (Scene::new(&context, LARGE, &picture), [effect])
         });
-        for frame in 0..40_u16 {
+        for frame in 0..55_u16 {
             let rect = match frame {
                 3 | 9 | 14 => Rect::new(u32::from(frame) * 9 + 200, 180, 9, 17),
+                45 | 48 => Rect::new(u32::from(frame) * 9 - 150, 180, 9, 17),
                 20 => Rect::new(0, 0, 20, 9),
                 21 => Rect::new(630, 300, 10, 10),
                 _ => Rect::default(),
             };
             let damage = Region::from(rect);
             let mut drawn = scenes.iter_mut().map(|(scene, effects)| {
+                effects[0].lighter = frame >= 40;
                 let mut own = picture.clone();
                 change(&context, scene, &mut own, rect);
                 let chains = [(window(LARGE), &effects[..])];

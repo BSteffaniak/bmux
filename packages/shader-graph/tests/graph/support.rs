@@ -96,6 +96,7 @@ pub struct Layered {
     pub id: u64,
     pub program: Arc<Program>,
     pub values: ParameterValues,
+    pub lighter: bool,
 }
 
 impl Layered {
@@ -115,6 +116,7 @@ impl Layered {
             id,
             program: program(context, package),
             values,
+            lighter: false,
         }
     }
 }
@@ -163,6 +165,7 @@ impl Scene {
                         program: &effect.program,
                         values: &effect.values,
                         uniforms,
+                        lighter: effect.lighter,
                     })
                     .collect(),
             })

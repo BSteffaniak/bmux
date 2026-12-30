@@ -95,7 +95,7 @@ pub struct Measured {
 }
 
 /// Measures `package` with `values` over text of `size` pixels. It takes about 320 frames, one
-/// after the other, and should have the GPU to itself.
+/// after the other, and should have the GPU to itself. `lighter` is as in [`Effect`].
 ///
 /// # Errors
 ///
@@ -104,11 +104,13 @@ pub fn measure(
     context: &GpuContext,
     package: &Arc<ShaderPackage>,
     values: &ParameterValues,
+    lighter: bool,
     size: [u32; 2],
     mode: AnimationMode,
 ) -> Result<Measured, String> {
     let program = Arc::new(Program::build(context, package, FORMAT, None)?);
     let mut bench = Bench::new(context, size, &program, values);
+    bench.lighter = lighter;
     bench.moves = mode != AnimationMode::Static;
     let started = Instant::now();
     let mut frame = 0;
@@ -163,6 +165,7 @@ struct Bench<'a> {
     program: &'a Arc<Program>,
     values: &'a ParameterValues,
     moves: bool,
+    lighter: bool,
     /// Two screens of text, one above the other, that scrolling moves through.
     text: wgpu::Texture,
     screen: wgpu::Texture,
@@ -248,6 +251,7 @@ impl<'a> Bench<'a> {
             program,
             values,
             moves: true,
+            lighter: false,
             text: all,
             screen: texture(context, size),
             uniforms: FrameUniforms {
@@ -350,6 +354,7 @@ impl<'a> Bench<'a> {
                         program: self.program,
                         values: self.values,
                         uniforms: &self.uniforms,
+                        lighter: self.lighter,
                     }],
                 }],
                 damage,

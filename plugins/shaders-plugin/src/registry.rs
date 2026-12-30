@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use bmux_shaders_plugin_api::shaders_late_types::{Answers, Given, Late, SlowAnswer, WindowLate};
 use bmux_shaders_plugin_api::shaders_types::{Numbered, Orders, Report, ShaderCommand, Window};
 use bmux_shaders_plugin_api::shaders_watch_v1::Look;
 use switchy_uuid::Uuid;
@@ -25,6 +26,13 @@ struct Registered {
     looks: Vec<Look>,
 }
 
+/// What a window that asks about late looks said, and the answers it has not carried out.
+#[derive(Debug, Default)]
+struct Asking {
+    late: Late,
+    waiting: Vec<Given>,
+}
+
 /// A command given to one window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ticket {
@@ -38,6 +46,8 @@ pub struct Registry {
     /// Of the last command.
     sequence: u64,
     windows: BTreeMap<Uuid, Registered>,
+    /// Windows from before there were questions are not here.
+    asking: BTreeMap<Uuid, Asking>,
 }
 
 impl Registry {
@@ -48,6 +58,7 @@ impl Registry {
             epoch,
             sequence: 0,
             windows: BTreeMap::new(),
+            asking: BTreeMap::new(),
         }
     }
 
@@ -87,7 +98,15 @@ impl Registry {
                 shader: "settings".into(),
                 text: text.clone(),
             });
-        let entries = report.entries.iter().filter(|entry| entry.enabled);
+        // What is asked about is not told as well.
+        let asked = |key: &str| {
+            let question = self.late_of(client).and_then(|late| late.question.as_ref());
+            question.is_some_and(|question| question.crashed && question.key == key)
+        };
+        let entries = report
+            .entries
+            .iter()
+            .filter(|entry| entry.enabled && !asked(&entry.key));
         entries
             .flat_map(|entry| entry.problems.iter().map(move |text| (entry, text)))
             .filter(|(entry, text)| !known(&entry.key, text))
@@ -97,6 +116,88 @@ impl Registry {
             })
             .chain(settings)
             .collect()
+    }
+
+    /// Whether what `client` has to be asked is not what it was asked last: another question, or
+    /// none any more.
+    #[must_use]
+    pub fn asks_anew(&self, client: Uuid, late: &Late) -> bool {
+        let before = self.late_of(client).and_then(|late| late.question.as_ref());
+        before != late.question.as_ref()
+    }
+
+    /// What the window of `client` says of its late looks, if it asks about them.
+    #[must_use]
+    pub fn late_of(&self, client: Uuid) -> Option<&Late> {
+        self.asking.get(&client).map(|asking| &asking.late)
+    }
+
+    #[must_use]
+    pub fn late(&self) -> Vec<WindowLate> {
+        self.asking
+            .iter()
+            .map(|(client, asking)| WindowLate {
+                client: *client,
+                late: asking.late.clone(),
+            })
+            .collect()
+    }
+
+    /// Takes what a window says of its late looks, which knew the answers of `epoch`.
+    pub fn report_late(&mut self, client: Uuid, epoch: u64, late: Late) -> Answers {
+        let asking = self.asking.entry(client).or_default();
+        if epoch == self.epoch {
+            asking.waiting.retain(|one| one.sequence > late.done);
+        }
+        asking.late = late;
+        Self::answers(self.epoch, asking)
+    }
+
+    fn answers(epoch: u64, asking: &Asking) -> Answers {
+        Answers {
+            epoch,
+            given: asking.waiting.clone(),
+        }
+    }
+
+    /// Answers for the window of `client`, or every window that asks. Returns what each has to
+    /// be sent.
+    ///
+    /// # Errors
+    ///
+    /// There is no such window.
+    pub fn answer(
+        &mut self,
+        client: Option<Uuid>,
+        shader: &str,
+        target: Option<&str>,
+        answer: SlowAnswer,
+    ) -> Result<Vec<(Uuid, Answers)>, String> {
+        let mut sent = Vec::new();
+        for (one, asking) in &mut self.asking {
+            if client.is_some_and(|client| client != *one) {
+                continue;
+            }
+            self.sequence += 1;
+            // The last answer counts.
+            asking
+                .waiting
+                .retain(|old| old.shader != shader || old.target.as_deref() != target);
+            if asking.waiting.len() >= MOST_WAITING {
+                return Err("the window does not answer".to_owned());
+            }
+            asking.waiting.push(Given {
+                sequence: self.sequence,
+                shader: shader.to_owned(),
+                target: target.map(str::to_owned),
+                answer,
+            });
+            sent.push((*one, Self::answers(self.epoch, asking)));
+        }
+        if sent.is_empty() {
+            return Err("no such window asks about slow shaders".to_owned());
+        }
+        Ok(sent)
     }
 
     fn orders(epoch: u64, window: &Registered) -> Orders {
@@ -117,6 +218,7 @@ impl Registry {
         for client in &gone {
             self.windows.remove(client);
         }
+        self.asking.retain(|client, _| !is_gone(*client));
         gone
     }
 
@@ -270,6 +372,8 @@ fn join(waiting: &mut VecDeque<Numbered>, command: &ShaderCommand) -> ShaderComm
 mod tests {
     use bmux_shaders_plugin_api::shaders_types::{Entry, Failure, ParameterValue};
 
+    use bmux_shaders_plugin_api::shaders_late_types::Question;
+
     use super::*;
 
     const A: Uuid = Uuid::from_u128(1);
@@ -324,6 +428,65 @@ mod tests {
         assert_eq!(registry.new_problems(A, &settings)[0].text, "line 3");
         registry.report(A, 7, settings.clone());
         assert_eq!(registry.new_problems(A, &settings), []);
+    }
+
+    #[test]
+    fn a_question_is_asked_once_and_taken_back() {
+        let mut registry = Registry::new(7);
+        let asks = |number: u64| Late {
+            question: (number > 0).then(|| Question {
+                number,
+                key: "crt@window".into(),
+                crashed: true,
+                ..Question::default()
+            }),
+            ..Late::default()
+        };
+        let broken = Report {
+            entries: vec![Entry {
+                key: "crt@window".into(),
+                enabled: true,
+                problems: vec!["the GPU failed".into()],
+                ..Entry::default()
+            }],
+            ..Report::default()
+        };
+        assert_eq!(registry.new_problems(A, &broken).len(), 1);
+        assert!(!registry.asks_anew(A, &asks(0)));
+        assert!(registry.asks_anew(A, &asks(1)));
+        registry.report_late(A, 7, asks(1));
+        assert_eq!(registry.new_problems(A, &broken), [], "it is asked about");
+        assert!(!registry.asks_anew(A, &asks(1)));
+        assert!(registry.asks_anew(A, &asks(2)));
+        assert!(registry.asks_anew(A, &asks(0)));
+    }
+
+    #[test]
+    fn answers_reach_only_windows_that_ask_and_the_last_counts() {
+        let mut registry = Registry::new(7);
+        registry.report(B, 7, done(0));
+        let answer = |registry: &mut Registry, client, answer| {
+            registry.answer(client, "crt@window", None, answer)
+        };
+        assert!(answer(&mut registry, None, SlowAnswer::Keep).is_err());
+        registry.report_late(A, 0, Late::default());
+        assert!(answer(&mut registry, Some(B), SlowAnswer::Keep).is_err());
+        answer(&mut registry, None, SlowAnswer::Lighter).unwrap();
+        let sent = answer(&mut registry, Some(A), SlowAnswer::Keep).unwrap();
+        let [(A, answers)] = sent.as_slice() else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(answers.given.len(), 1);
+        assert_eq!(answers.given[0].answer, SlowAnswer::Keep);
+        let late = Late {
+            done: answers.given[0].sequence,
+            ..Late::default()
+        };
+        // Numbers of another epoch mean nothing here.
+        assert_eq!(registry.report_late(A, 6, late.clone()).given.len(), 1);
+        assert_eq!(registry.report_late(A, 7, late).given, []);
+        registry.retire(|_| true);
+        assert_eq!(registry.late(), []);
     }
 
     #[test]

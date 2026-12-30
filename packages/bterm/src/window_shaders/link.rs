@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use bmux_appearance::{RUNTIME_APPEARANCE_STATE_KIND, RuntimeAppearance};
 use bmux_cli::attach::{AsyncServiceClient, EventBus};
-use bmux_plugin_sdk::EventPayload;
+use bmux_plugin_sdk::{EventPayload, TypedServiceClientError};
 use bmux_render_shaders::Catalog;
 use bmux_shaders_plugin_api::{
-    shaders_chosen_v1, shaders_looks_v1, shaders_orders_v1, shaders_theme_v1, shaders_types,
-    shaders_wanted_v1, shaders_window_v1,
+    shaders_answers_v1, shaders_chosen_v1, shaders_late_types, shaders_late_v1, shaders_looks_v1,
+    shaders_orders_v1, shaders_theme_v1, shaders_types, shaders_wanted_v1, shaders_window_v1,
 };
 
 /// A report that could not be sent is sent again after these times, then with the next change:
@@ -30,18 +30,33 @@ const SILENT: Duration = Duration::from_secs(5);
 pub struct News {
     /// Commands to carry out, and the count they belong to.
     pub orders: Option<shaders_types::Orders>,
+    /// What to do with looks whose frames come late.
+    pub answers: Option<shaders_late_types::Answers>,
     pub theme: Option<shaders_theme_v1::ThemeShaders>,
     pub choice: Option<shaders_chosen_v1::Choice>,
     pub appearance: Option<RuntimeAppearance>,
 }
 
+/// What the window says of its shaders.
+#[derive(Clone, Default)]
+pub struct Told {
+    /// That of the last orders.
+    pub epoch: u64,
+    pub report: shaders_types::Report,
+    /// That of the last answers.
+    pub answers_epoch: u64,
+    pub late: shaders_late_types::Late,
+}
+
 #[derive(Default)]
 struct State {
     news: News,
-    /// The epoch of the last orders and the newest report, until it is sent.
-    report: Option<(u64, shaders_types::Report)>,
+    /// The newest report, until it is sent.
+    report: Option<Told>,
     /// The last one that was, for a server that knows nothing yet.
-    sent: Option<(u64, shaders_types::Report)>,
+    sent: Option<Told>,
+    /// The server is from before windows asked about late looks. Nobody is asked then.
+    cannot_ask: bool,
     services: Option<AsyncServiceClient>,
     /// Whether the server said what the theme and the user want: until then, the window draws
     /// what the last one was asked for.
@@ -75,6 +90,7 @@ impl Link {
         let state = self.state();
         let news = &state.news;
         news.orders.is_some()
+            || news.answers.is_some()
             || news.theme.is_some()
             || news.choice.is_some()
             || news.appearance.is_some()
@@ -100,16 +116,16 @@ impl Link {
 
     /// Tells the plugin what the window draws. Only the newest report is sent, except that
     /// failures in one that never went out are not lost.
-    pub fn report(&self, epoch: u64, mut report: shaders_types::Report) {
+    pub fn report(&self, mut told: Told) {
         let mut state = self.state();
-        if let Some((unsent, old)) = state.report.take()
-            && unsent == epoch
+        if let Some(old) = state.report.take()
+            && old.epoch == told.epoch
         {
-            let mut failed = old.failed;
-            failed.append(&mut report.failed);
-            report.failed = failed;
+            let mut failed = old.report.failed;
+            failed.append(&mut told.report.failed);
+            told.report.failed = failed;
         }
-        state.report = Some((epoch, report));
+        state.report = Some(told);
         drop(state);
         self.0.more.notify_one();
     }
@@ -130,7 +146,11 @@ impl Link {
     /// The attachment's plugins can be called through `services`. Called on the attachment's
     /// runtime, again after each reconnection.
     pub fn connected(&self, services: AsyncServiceClient, wake: impl Fn() + Send + Sync + 'static) {
-        let first = self.state().services.replace(services).is_none();
+        let mut state = self.state();
+        let first = state.services.replace(services).is_none();
+        // It may be a newer server.
+        state.cannot_ask = false;
+        drop(state);
         if !first {
             self.repeat();
         } else if bmux_plugin_sdk::rt::runtime_available() {
@@ -164,24 +184,20 @@ impl Link {
         !theme || !choice
     }
 
-    fn next_report(&self) -> Option<((u64, shaders_types::Report), AsyncServiceClient)> {
+    fn next_report(&self) -> Option<(Told, AsyncServiceClient)> {
         let mut state = self.state();
         let services = state.services.clone()?;
         Some((state.report.take()?, services))
     }
 
-    /// The plugin has `report` and gave `orders` for it. Returns whether they say anything.
-    fn answered(
-        &self,
-        epoch: u64,
-        report: shaders_types::Report,
-        orders: shaders_types::Orders,
-    ) -> bool {
+    /// The plugin has what was `told` and gave `orders` for it. Returns whether they say
+    /// anything.
+    fn answered(&self, mut told: Told, orders: shaders_types::Orders) -> bool {
         let mut state = self.state();
         // Sent again, its failures would be told twice.
-        let failed = Vec::new();
-        state.sent = Some((epoch, shaders_types::Report { failed, ..report }));
-        let news = orders.epoch != epoch || !orders.commands.is_empty();
+        told.report.failed.clear();
+        let news = orders.epoch != told.epoch || !orders.commands.is_empty();
+        state.sent = Some(told);
         if news {
             state.news.orders = Some(orders);
         }
@@ -189,25 +205,63 @@ impl Link {
         news
     }
 
+    /// Tells the plugin of late looks, where it knows of such. Returns whether it said anything
+    /// new.
+    async fn tell_late(
+        &self,
+        services: &mut AsyncServiceClient,
+        told: &Told,
+    ) -> Result<bool, TypedServiceClientError> {
+        if self.state().cannot_ask {
+            return Ok(false);
+        }
+        let epoch = told.answers_epoch;
+        match shaders_late_v1::client::report(services, epoch, told.late.clone()).await {
+            Ok(answers) => {
+                let news = answers.epoch != epoch || !answers.given.is_empty();
+                if news {
+                    self.state().news.answers = Some(answers);
+                }
+                Ok(news)
+            }
+            Err(error) if error.is_service_absent() => {
+                self.state().cannot_ask = true;
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Tells the plugin everything. Returns whether it said anything new.
+    async fn send(
+        &self,
+        services: &mut AsyncServiceClient,
+        told: &Told,
+    ) -> Result<bool, TypedServiceClientError> {
+        // First, as the report wakes who watches both.
+        let answers = self.tell_late(services, told).await?;
+        let report = told.report.clone();
+        let orders = shaders_window_v1::client::report(services, told.epoch, report).await?;
+        Ok(self.answered(told.clone(), orders) || answers)
+    }
+
     async fn send_reports(&self, wake: &(impl Fn() + Sync)) {
         let mut failures = 0;
         loop {
             let next = self.next_report();
-            let Some(((epoch, report), mut services)) = next else {
+            let Some((told, mut services)) = next else {
                 self.0.more.notified().await;
                 failures = 0;
                 continue;
             };
-            let answer =
-                shaders_window_v1::client::report(&mut services, epoch, report.clone()).await;
-            if let Ok(orders) = answer {
+            if let Ok(news) = self.send(&mut services, &told).await {
                 failures = 0;
-                if self.answered(epoch, report, orders) {
+                if news {
                     wake();
                 }
                 continue;
             }
-            self.state().report.get_or_insert((epoch, report));
+            self.state().report.get_or_insert(told);
             let more = self.0.more.notified();
             if let Some(pause) = AGAIN.get(failures) {
                 failures += 1;
@@ -232,6 +286,13 @@ impl Link {
             &shaders_orders_v1::STATE_KIND,
             shaders_types::Orders::default(),
             |state, orders| state.news.orders = Some(orders),
+            wake.clone(),
+        );
+        self.keep(
+            events,
+            &shaders_answers_v1::STATE_KIND,
+            shaders_late_types::Answers::default(),
+            |state, answers| state.news.answers = Some(answers),
             wake.clone(),
         );
         self.keep(
@@ -338,4 +399,82 @@ where
     events.register_state_channel(kind.clone(), nothing.clone());
     let (_, feed) = events.subscribe_state::<T>(kind).ok()?;
     Some(feed)
+}
+
+#[cfg(test)]
+mod tests {
+    use bmux_ipc::ErrorCode;
+    use bmux_shaders_plugin_api::shaders_late_types::{Answers, Given, Late, SlowAnswer};
+    use bmux_shaders_plugin_api::shaders_types::{Numbered, Orders, ShaderCommand};
+
+    use super::*;
+
+    /// Tells a server twice what the window draws. Returns what it was asked, and the news.
+    async fn told(knows_late: bool) -> (Vec<String>, News) {
+        let (sender, mut requests) = switchy_async::sync::mpsc::channel(4);
+        let mut services = AsyncServiceClient::bind(1, sender).unwrap();
+        let server = switchy_async::task::spawn(async move {
+            let mut asked = Vec::new();
+            while let Some(request) = requests.recv().await {
+                asked.push(request.interface_id.clone());
+                if request.interface_id == shaders_window_v1::INTERFACE_ID.as_str() {
+                    let orders = Orders {
+                        epoch: 7,
+                        commands: vec![Numbered {
+                            sequence: 1,
+                            command: ShaderCommand::NextPreset,
+                        }],
+                    };
+                    let _ = request
+                        .respond(Ok(bmux_plugin_sdk::encode_service_message(&orders).unwrap()));
+                } else if knows_late {
+                    let answers = Answers {
+                        epoch: 7,
+                        given: vec![Given {
+                            sequence: 2,
+                            shader: "crt@window".into(),
+                            target: None,
+                            answer: SlowAnswer::Keep,
+                        }],
+                    };
+                    let _ = request.respond(Ok(
+                        bmux_plugin_sdk::encode_service_message(&answers).unwrap()
+                    ));
+                } else {
+                    let _ = request.refuse(ErrorCode::NotFound, "no provider for service".into());
+                }
+            }
+            asked
+        });
+        let link = Link::default();
+        let told = Told {
+            late: Late {
+                done: 1,
+                ..Late::default()
+            },
+            ..Told::default()
+        };
+        for _ in 0..2 {
+            assert!(link.send(&mut services, &told).await.unwrap());
+        }
+        drop(services);
+        (server.await.unwrap(), link.news())
+    }
+
+    /// A server from before windows asked about late looks changes the shaders as ever.
+    #[switchy_async::test]
+    async fn a_server_that_knows_no_questions_is_told_the_rest() {
+        let (asked, news) = told(false).await;
+        assert_eq!(news.orders.unwrap().commands.len(), 1);
+        assert_eq!(news.answers, None);
+        assert_eq!(asked.len(), 3, "it is asked once: {asked:?}");
+    }
+
+    #[switchy_async::test]
+    async fn a_server_that_knows_questions_gives_the_answers() {
+        let (asked, news) = told(true).await;
+        assert_eq!(asked.len(), 4, "{asked:?}");
+        assert_eq!(news.answers.unwrap().given[0].answer, SlowAnswer::Keep);
+        assert!(news.orders.is_some());
+    }
 }

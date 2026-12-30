@@ -9,7 +9,7 @@ use bmux_render_shaders::{
     StackEntry, TargetSelector,
 };
 
-use crate::{Command, CommandError, Library, ShaderConfiguration, ShaderSettings};
+use crate::{Answer, Command, CommandError, Library, Look, ShaderConfiguration, ShaderSettings};
 
 /// A command waits this long for a shader that was not read before.
 const PATIENCE: Duration = Duration::from_millis(500);
@@ -28,10 +28,8 @@ pub enum Place {
 }
 
 /// Why an entry that is on is not drawn.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Suspension {
-    /// It took longer than the budget. Milliseconds it took, and allowed.
-    Budget { took: f32, allowed: f32 },
     /// The processor would do the GPU's work.
     Software,
     /// The GPU failed while it was drawn.
@@ -41,15 +39,8 @@ pub enum Suspension {
 impl std::fmt::Display for Suspension {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Budget { took, allowed } => write!(
-                formatter,
-                "{took:.1} ms of GPU time a frame, {allowed:.1} allowed. To draw it: \
-                 `budget_ms = {:.0}` in [bterm.shaders], bterm.toml",
-                // Some more than it took, in steps of 5.
-                (took * 1.25 / 5.0).ceil() * 5.0
-            ),
             Self::Software => formatter.write_str(
-                "expensive, and there is no GPU. To draw it: `on_software = true` in \
+                "there is no GPU. To draw it: `on_software = true` in \
                  [bterm.shaders], bterm.toml",
             ),
             Self::Device(error) => write!(formatter, "the GPU failed: {error}"),
@@ -78,6 +69,8 @@ pub struct Entry {
     /// The part of `animation` that differs from the shader's own wishes.
     pub animation_override: AnimationOverride,
     pub suspension: Option<Suspension>,
+    /// What the user said when its frames came late.
+    pub answer: Option<Answer>,
     /// Settings that cannot be used.
     pub problems: Vec<String>,
 }
@@ -91,6 +84,21 @@ impl Entry {
                 && self.suspension.is_none()
                 && package.manifest.targets.contains(&self.target.kind())
         })
+    }
+
+    /// What answers are remembered for.
+    #[must_use]
+    pub fn look(&self) -> Look {
+        Look {
+            shader: self.shader.clone(),
+            preset: self.preset.clone(),
+        }
+    }
+
+    /// Whether it is drawn lighter than it wants to be.
+    #[must_use]
+    pub fn is_lighter(&self) -> bool {
+        self.answer == Some(Answer::Lighter)
     }
 }
 
@@ -166,6 +174,8 @@ pub struct Control {
     /// The choice a command switched shaders off for, in this window or one before it.
     off_for: Option<Off>,
 
+    /// Said about looks whose frames came late on this screen and GPU.
+    answers: BTreeMap<Look, Answer>,
     suspended: BTreeMap<String, (Suspension, [u8; 32])>,
     ids: BTreeMap<String, u64>,
     entries: Vec<Entry>,
@@ -258,6 +268,17 @@ impl Control {
             software,
             reduce_motion,
         };
+    }
+
+    /// What the user said about late looks on the screen and GPU there are now.
+    #[must_use]
+    pub const fn answers(&self) -> &BTreeMap<Look, Answer> {
+        &self.answers
+    }
+
+    /// Takes the answers for another screen or GPU.
+    pub fn set_answers(&mut self, answers: BTreeMap<Look, Answer>) {
+        self.answers = answers;
     }
 
     /// The stack as [`Self::resolve`] found it last, in drawing order.
@@ -425,7 +446,15 @@ impl Control {
         }
         .layered(edit.animation);
         problems.extend(animation_override.problems());
-        let animation = wish.layered(animation_override).resolve();
+        let mut animation = wish.layered(animation_override).resolve();
+        let look = Look {
+            shader: entry.shader.clone(),
+            preset: preset.clone(),
+        };
+        let answer = self.answer(&look);
+        if answer == Some(Answer::Lighter) {
+            animation = crate::answers::fewer_frames(animation);
+        }
         if let Some(package) = &known.package
             && self.machine.reduce_motion
             && animation.reduce_motion
@@ -450,7 +479,9 @@ impl Control {
         });
         Entry {
             id,
-            enabled: edit.enabled.unwrap_or(entry.enabled),
+            enabled: edit
+                .enabled
+                .unwrap_or(entry.enabled && !matches!(answer, Some(Answer::Off { .. }))),
             shader: entry.shader,
             target,
             key,
@@ -463,8 +494,24 @@ impl Control {
             animation,
             animation_override,
             suspension,
+            answer,
             problems,
         }
+    }
+
+    /// When the stack there is was chosen; 0 for one nobody chose.
+    fn chosen_at(&self) -> u64 {
+        self.chosen.as_ref().map_or(0, |chosen| chosen.at)
+    }
+
+    /// What was said about a look. A stack chosen since a look was switched off is to be seen.
+    fn answer(&self, look: &Look) -> Option<Answer> {
+        let answer = self.answers.get(look).copied()?;
+        let holds = match answer {
+            Answer::Off { chosen_at } => chosen_at == self.chosen_at(),
+            Answer::Lighter | Answer::Keep => true,
+        };
+        holds.then_some(answer)
     }
 
     /// Carries out a command, and resolves the stack again.
@@ -564,6 +611,11 @@ impl Control {
                 self.take_preset(next);
                 Ok(())
             }
+            Command::Answer {
+                shader,
+                target,
+                answer,
+            } => self.take_answer(shader, target.as_ref(), *answer),
             Command::Reset => {
                 self.take_preset(None);
                 self.made.on = None;
@@ -571,6 +623,28 @@ impl Control {
                 Ok(())
             }
         }
+    }
+
+    fn take_answer(
+        &mut self,
+        shader: &str,
+        target: Option<&TargetSelector>,
+        answer: Option<Answer>,
+    ) -> Result<(), CommandError> {
+        let looks: Vec<Look> = self.matching(shader, target).map(Entry::look).collect();
+        // The answer holds whatever a command said before.
+        self.edit(shader, target, |edit| edit.enabled = None)?;
+        for look in looks {
+            match answer {
+                Some(Answer::Off { .. }) => {
+                    let chosen_at = self.chosen_at();
+                    self.answers.insert(look, Answer::Off { chosen_at })
+                }
+                Some(answer) => self.answers.insert(look, answer),
+                None => self.answers.remove(&look),
+            };
+        }
+        Ok(())
     }
 
     /// Gives a shader one of its own presets, and shows it: a look is chosen to be seen.
@@ -648,7 +722,13 @@ impl Control {
         // Asking for a shader is asking to see it.
         self.made.on = None;
         self.made.on = (!self.is_on()).then_some(true);
-        if self.matching(shader, target).next().is_some() {
+        let looks: Vec<Look> = self.matching(shader, target).map(Entry::look).collect();
+        if !looks.is_empty() {
+            for look in looks {
+                if matches!(self.answers.get(&look), Some(Answer::Off { .. })) {
+                    self.answers.remove(&look);
+                }
+            }
             return self.edit(shader, target, |edit| edit.enabled = Some(true));
         }
         let known = library.wait_for(shader, PATIENCE);
@@ -1059,20 +1139,7 @@ mod tests {
     fn a_suspended_shader_comes_back_when_its_settings_change() {
         let mut test = Test::new("stack = [{ shader = 'vignette' }, { shader = 'crt' }]");
         assert_eq!(test.control.entries()[0].suspension, None);
-        assert_eq!(
-            Suspension::Budget {
-                took: 30.98,
-                allowed: 12.0
-            }
-            .to_string(),
-            // The notice on the screen has room for three lines of 38.
-            "31.0 ms of GPU time a frame, 12.0 allowed. To draw it: `budget_ms = 40` in \
-             [bterm.shaders], bterm.toml"
-        );
-        let why = Suspension::Budget {
-            took: 20.0,
-            allowed: 12.0,
-        };
+        let why = Suspension::Device("it hung".into());
         let id = test.control.entries()[0].id;
         test.control.suspend(id, why.clone());
         test.settle();
@@ -1081,14 +1148,76 @@ mod tests {
         test.run(&set("vignette", "strength", Some(RawValue::Number(0.1))))
             .unwrap();
         assert_eq!(test.control.entries()[0].suspension, None);
-        // Without a GPU only cheap ones are drawn.
+        // Without a GPU all are drawn, unless the user wants only cheap ones.
         test.control.set_machine(true, false);
+        test.settle();
+        assert_eq!(test.control.entries()[1].suspension, None);
+        let configuration = ShaderConfiguration {
+            on_software: false,
+            ..test.control.configuration().clone()
+        };
+        test.control.set_configuration(configuration);
         test.settle();
         assert!(test.control.entries()[0].drawn().is_some());
         assert_eq!(
             test.control.entries()[1].suspension,
             Some(Suspension::Software)
         );
+    }
+
+    #[test]
+    fn an_answer_holds_for_its_look_until_it_is_chosen_again() {
+        let mut test = Test::new("");
+        let choose = |at| Chosen {
+            on: true,
+            stack: vec![StackEntry {
+                preset: Some("amber".into()),
+                ..StackEntry::new("crt", TargetSelector::Window)
+            }],
+            at,
+        };
+        let answer = |answer| Command::Answer {
+            shader: "crt@window".into(),
+            target: None,
+            answer,
+        };
+        test.control.set_chosen(Some(choose(1)));
+        test.settle();
+        let fps = |test: &Test| test.control.entries()[0].animation.fps;
+        let before = fps(&test);
+        test.run(&answer(Some(Answer::Lighter))).unwrap();
+        assert!(test.control.entries()[0].is_lighter());
+        assert!((fps(&test) - before).abs() > 1.0);
+        test.run(&answer(Some(Answer::Keep))).unwrap();
+        assert!((fps(&test) - before).abs() < f32::EPSILON);
+        // Off, also in the next window, which is told what was answered.
+        test.run(&answer(Some(Answer::Off { chosen_at: 0 })))
+            .unwrap();
+        assert_eq!(test.keys(), [""; 0]);
+        let answers = test.control.answers().clone();
+        assert_eq!(answers.values().next(), Some(&Answer::Off { chosen_at: 1 }));
+        let mut next = Test::new("");
+        next.control.set_answers(answers);
+        next.control.set_chosen(Some(choose(1)));
+        next.settle();
+        assert_eq!(next.keys(), [""; 0]);
+        // Chosen again, or switched on, it is drawn, and asked about anew.
+        next.control.set_chosen(Some(choose(2)));
+        next.settle();
+        assert_eq!(next.keys(), ["crt@window"]);
+        assert_eq!(next.control.entries()[0].answer, None);
+        test.run(&enable("crt", None)).unwrap();
+        assert_eq!(test.keys(), ["crt@window"]);
+        assert!(test.control.answers().is_empty());
+        // Another look of the same shader has its own.
+        test.run(&answer(Some(Answer::Lighter))).unwrap();
+        test.run(&Command::ShaderPreset {
+            shader: "crt".into(),
+            target: None,
+            preset: Some("green".into()),
+        })
+        .unwrap();
+        assert_eq!(test.control.entries()[0].answer, None);
     }
 
     #[test]

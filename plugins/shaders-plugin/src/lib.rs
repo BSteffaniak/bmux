@@ -19,29 +19,34 @@ pub mod declaration {
 
 mod cli;
 mod notices;
+mod questions;
 mod registry;
 mod server;
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use bmux_plugin::wire_events::WireEventPort;
 use bmux_plugin_sdk::NativeCommandContext;
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
+use bmux_tab_bar_plugin_api::question_answers;
 use declaration::provides::{
-    shaders_control_v1, shaders_looks_v1, shaders_state_v1, shaders_watch_v1, shaders_window_v1,
+    shaders_control_v1, shaders_late_state_v1, shaders_late_v1, shaders_looks_v1, shaders_state_v1,
+    shaders_watch_v1, shaders_window_v1,
 };
+use questions::Reply;
 use server::Server;
 
 #[derive(Default)]
 pub struct ShadersPlugin {
     /// The windows of the server this instance runs in.
-    server: OnceLock<Server>,
+    server: OnceLock<Arc<Server>>,
 }
 
 impl ShadersPlugin {
     fn server(&self) -> author::Result<&Server> {
         self.server
             .get()
+            .map(Arc::as_ref)
             .ok_or_else(|| author::Error::unavailable("the shaders plugin is not active"))
     }
 }
@@ -87,6 +92,9 @@ impl Plugin for ShadersPlugin {
             .provide::<dyn shaders_watch_v1::v1::ShadersWatchV1>()
             .provide::<dyn shaders_looks_v1::v1::ShadersLooksV1>()
             .provide::<dyn shaders_control_v1::v1::ShadersControlV1>()
+            .provide::<dyn shaders_late_v1::v1::ShadersLateV1>()
+            .provide::<dyn shaders_late_state_v1::v1::ShadersLateStateV1>()
+            .subscribe::<question_answers::v1::Client>()
             .commands::<dyn declaration::Commands>();
     }
 
@@ -102,9 +110,19 @@ impl Plugin for ShadersPlugin {
             .map_or(1, |since| {
                 u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(1)
             });
-        let _ = self
-            .server
-            .set(Server::new(epoch, sink, notices::Notices::spawn(cx)?));
+        let server = Arc::new(Server::new(epoch, sink, notices::Notices::spawn(cx)?));
+        let windows = Arc::clone(&server);
+        let questions = questions::Questions::spawn(cx, move |window, reply| {
+            let told = match reply {
+                Reply::Command(command) => windows.send(Some(window), &command).map(drop),
+                Reply::Answer(key, answer) => windows.answer(Some(window), &key, None, answer),
+            };
+            if let Err(error) = told {
+                switchy_log::debug!(%error, "an answer about a shader does not reach its window");
+            }
+        });
+        server.ask_with(questions?);
+        let _ = self.server.set(server);
         Ok(())
     }
 }

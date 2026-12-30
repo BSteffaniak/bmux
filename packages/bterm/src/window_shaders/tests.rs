@@ -1,5 +1,6 @@
 use bmux_frontend_runtime::input::{InputEvent, KeyPhase, Modifiers, PhysicalPoint, PointerButton};
 use bmux_shader_control::ShaderConfiguration;
+use bmux_shaders_plugin_api::shaders_late_types::SlowAnswer;
 
 use super::*;
 
@@ -120,6 +121,97 @@ fn a_drag_is_told_as_on_shadertoy() {
 
 fn order(sequence: u64, command: wire::ShaderCommand) -> wire::Numbered {
     wire::Numbered { sequence, command }
+}
+
+fn answer(sequence: u64, answer: SlowAnswer) -> asking::Answers {
+    asking::Answers {
+        epoch: 7,
+        given: vec![asking::Given {
+            sequence,
+            shader: "crt@window".into(),
+            target: None,
+            answer,
+        }],
+    }
+}
+
+/// Nothing changes until the question is answered, and the answer is there in the next window.
+#[test]
+fn a_late_look_is_asked_about_and_the_answer_kept() {
+    let root = bmux_test_tmp::FixtureDir::create("shader-question").unwrap();
+    let file = root.path().join("last.json");
+    let look = "stack = [{ shader = 'crt', preset = 'amber' }]";
+    let window = |screen| {
+        let mut shaders = shaders(look);
+        shaders.remember(file.clone());
+        shaders.set_screen(screen);
+        settled(&mut shaders);
+        shaders
+    };
+    let late = Some(Late {
+        shown: 20.0,
+        wanted: 60.0,
+    });
+    let mut large = window([3840, 2160]);
+    let id = large.control.entries()[0].id;
+    large.ask(id, late);
+    let question = large.question.clone().expect("a question");
+    assert_eq!(question.preset.as_deref(), Some("amber"));
+    assert!(question.can_lighten && !question.crashed);
+    large.stale = true;
+    large.catch_up(Instant::now());
+    assert_eq!(large.question, Some(question), "it stays open");
+    assert!(large.control.entries()[0].drawn().is_some(), "and is drawn");
+
+    large.take_answers(&answer(1, SlowAnswer::Lighter), Instant::now());
+    large.reconsider_question();
+    assert_eq!(large.question, None);
+    assert!(large.control.entries()[0].is_lighter());
+    assert!(window([3840, 2160]).control.entries()[0].is_lighter());
+    assert!(!window([1920, 1080]).control.entries()[0].is_lighter());
+
+    // Still late, it can only be kept or switched off. Kept, it is not asked about again.
+    large.ask(id, late);
+    assert!(large.question.as_ref().is_some_and(|one| !one.can_lighten));
+    large.take_answers(&answer(2, SlowAnswer::Keep), Instant::now());
+    large.reconsider_question();
+    large.ask(id, late);
+    assert_eq!(large.question, None);
+    assert!(!large.control.entries()[0].is_lighter());
+}
+
+#[test]
+fn a_shader_the_driver_failed_over_can_be_tried_again() {
+    let mut shaders = shaders("stack = [{ shader = 'crt' }]");
+    settled(&mut shaders);
+    let now = Instant::now();
+    let id = shaders.control.entries()[0].id;
+    let key = EffectKey {
+        pane: None,
+        effect: id,
+    };
+    shaders.drawn.push(Drawn {
+        key,
+        policy: shaders.control.entries()[0].animation,
+        pane: None,
+    });
+    shaders.since.insert(id, now);
+    shaders.device_lost("it hung", now);
+    shaders.catch_up(now);
+    assert!(shaders.question.as_ref().is_some_and(|one| one.crashed));
+    assert!(shaders.control.entries()[0].drawn().is_none());
+    let again = wire::ShaderCommand::Enable {
+        shader: "crt@window".into(),
+        target: None,
+    };
+    let orders = wire::Orders {
+        epoch: 7,
+        commands: vec![order(1, again)],
+    };
+    shaders.carry_out(orders, now);
+    shaders.reconsider_question();
+    assert_eq!(shaders.question, None);
+    assert!(shaders.control.entries()[0].drawn().is_some());
 }
 
 /// Orders are kept by the plugin until they are reported done, so the same ones come again.

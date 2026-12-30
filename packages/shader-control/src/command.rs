@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use bmux_render_shaders::{AnimationOverride, RawValue, TargetSelector};
 
+use crate::Answer;
+
 /// A change to what a window draws. It lasts until the window closes or [`Command::Reset`].
 ///
 /// Where a command names a shader without a target, it means every entry of that shader.
@@ -60,6 +62,12 @@ pub enum Command {
     Preset { name: String },
     /// Takes the named stack after the current one, and after the last none.
     NextPreset,
+    /// Says what to do with a shader whose frames come late here. `None` is to ask again.
+    Answer {
+        shader: String,
+        target: Option<TargetSelector>,
+        answer: Option<Answer>,
+    },
     /// Forgets every change made while running.
     Reset,
 }

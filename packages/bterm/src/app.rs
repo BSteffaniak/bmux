@@ -23,6 +23,7 @@ mod output_pacer;
 mod pane_binding;
 mod pointer;
 mod recovery;
+mod shader_turn;
 mod startup;
 mod startup_screen;
 mod telemetry;
@@ -39,6 +40,7 @@ use self::pointer::native_pointer_icon;
 use self::recovery::{
     NewSize, PRESENT_RETRIES, Rebuild, RetryBudget, after_resize, next_rebuild, recovery_delay,
 };
+use self::shader_turn::{ShaderTurn, shader_turn};
 pub use self::startup::StartupPhase;
 use self::startup_screen::StartupScreen;
 use self::telemetry::IdleWindow;
@@ -434,8 +436,15 @@ impl<W: AttachWorker> Application<W> {
         context: &WindowContext<'_>,
         now: std::time::Instant,
     ) -> std::time::Duration {
-        self.cadence
-            .interval(now, || context.nominal_refresh_millihertz())
+        let mut screen = None;
+        let interval = self.cadence.interval(now, || {
+            screen = context.monitor_size();
+            context.nominal_refresh_millihertz()
+        });
+        if let Some(screen) = screen {
+            self.shaders.set_screen(screen);
+        }
+        interval
     }
 
     fn create_renderer(
@@ -687,6 +696,8 @@ impl<W: AttachWorker> Application<W> {
     fn dispatch(&mut self, context: &mut WindowContext<'_>, event: PlatformEvent) -> Result<()> {
         self.idle.dispatched();
         let now = std::time::Instant::now();
+        // A wake comes once everything that waited was taken.
+        let caught_up = matches!(event, PlatformEvent::Wake | PlatformEvent::FrameShown);
         if self.pacer.note(&event, context.unanswered_frame(), now) {
             // Seen again: what it showed last, then what it missed.
             context.request_redraw();
@@ -722,7 +733,7 @@ impl<W: AttachWorker> Application<W> {
         }
         self.advance_zoom(context, &event, consumed, now)?;
         if consumed {
-            self.service_window(context);
+            self.service_window(context, false);
             return Ok(());
         }
         let after = match event {
@@ -753,7 +764,7 @@ impl<W: AttachWorker> Application<W> {
         if pointer_target_changed {
             self.follow_link(context);
         }
-        self.service_window(context);
+        self.service_window(context, caught_up && !self.shaders.drawn_since(now));
         if self.worker.input_backlogged() {
             context.request_wake_at(std::time::Instant::now() + INPUT_BACKLOG_RETRY);
         }
@@ -1337,7 +1348,8 @@ impl<W: AttachWorker> Application<W> {
     }
 
     /// Take what the attachment has for the window itself: a new title, and alerts to ring.
-    fn service_window(&mut self, context: &mut WindowContext<'_>) {
+    /// `free` is whether shaders that move may draw now (see [`Self::service_shaders`]).
+    fn service_window(&mut self, context: &mut WindowContext<'_>, free: bool) {
         if let Some(title) = self.worker.take_title() {
             self.title = title;
             if !self.recovering_title {
@@ -1371,17 +1383,29 @@ impl<W: AttachWorker> Application<W> {
             self.flash(context, false, now);
         }
         self.service_blink(context, now);
-        self.service_shaders(context, now);
+        self.service_shaders(context, now, free);
     }
 
-    /// Give shaders that move their next frame, or ask to be woken for it.
-    fn service_shaders(&mut self, context: &mut WindowContext<'_>, now: std::time::Instant) {
+    /// Give shaders that move their next frame, or ask to be woken for it. Unless `free`, they
+    /// wait for the wake that follows the events waiting: a look whose frames take longer than
+    /// they last is always due, and would otherwise draw one after every key.
+    fn service_shaders(
+        &mut self,
+        context: &mut WindowContext<'_>,
+        now: std::time::Instant,
+        free: bool,
+    ) {
         let frame = self.frame_interval(context, now);
         let visible = self.drawable(context) && !self.pacer.hidden(now);
         // One frame at a time: the answer to the last one wakes the window.
-        let free = context.unanswered_frame().is_none();
-        match self.shaders.service(now, frame, visible) {
-            Some(due) if due <= now && free => {
+        let answered = context.unanswered_frame().is_none();
+        match shader_turn(
+            self.shaders.service(now, frame, visible),
+            now,
+            answered,
+            free,
+        ) {
+            ShaderTurn::Draw => {
                 self.repaint_retained(context);
                 // The one after it, unless showing it failed.
                 if let Some(next) = self.shaders.service(now, frame, visible)
@@ -1390,15 +1414,15 @@ impl<W: AttachWorker> Application<W> {
                     context.request_wake_at(next);
                 }
             }
-            Some(due) if due > now => context.request_wake_at(due),
-            _ => {}
+            ShaderTurn::Wake(at) => context.request_wake_at(at),
+            ShaderTurn::Nothing => {}
         }
         let graph = self
             .renderer
             .as_ref()
             .and_then(NativeRenderer::shader_graph);
         if let Some(graph) = graph {
-            self.shaders.enforce(graph);
+            self.shaders.measured(graph);
         }
         self.shaders.tell(graph, now);
     }

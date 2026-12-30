@@ -91,7 +91,7 @@ impl Last {
 }
 
 /// Whole or not at all, also when two windows do it.
-fn write(file: &std::path::Path, what: &impl Serialize) -> std::io::Result<()> {
+pub(super) fn write(file: &std::path::Path, what: &impl Serialize) -> std::io::Result<()> {
     if let Some(directory) = file.parent() {
         std::fs::create_dir_all(directory)?;
     }

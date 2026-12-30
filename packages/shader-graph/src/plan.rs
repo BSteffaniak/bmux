@@ -9,7 +9,7 @@
 //! - Nobody reads the rest of it.
 
 use bmux_render_shaders::{
-    BoundWarp, FrameUniforms, InputSource, Layer, Output, ParameterValues, Pass,
+    BoundWarp, FrameUniforms, InputSource, Layer, Output, ParameterValues, Pass, Size,
 };
 
 use crate::program::Program;
@@ -47,6 +47,7 @@ pub struct Memory {
     pub program: u64,
     pub uniforms: Vec<u8>,
     pub values: Vec<u8>,
+    lighter: bool,
     /// Frames since the values changed.
     pub steady: u32,
     /// For each feedback buffer in use, two textures and which one was written last.
@@ -78,6 +79,7 @@ impl Memory {
             program,
             uniforms: Vec::new(),
             values: Vec::new(),
+            lighter: false,
             steady: 0,
             feedback: Vec::new(),
             passes: Vec::new(),
@@ -90,6 +92,14 @@ impl Memory {
         let feedback = self.feedback.iter().flatten().flat_map(|(both, _)| both);
         let passes = self.passes.iter().filter_map(|pass| pass.kept.as_ref());
         feedback.chain(passes).chain(&self.picture)
+    }
+}
+
+/// The size something is drawn at: half of its own if that is less than the target's anyway.
+fn lightened(size: Size, lighter: bool) -> Size {
+    match size {
+        Size::Scale(scale) if lighter && scale < 1.0 => Size::Scale(scale * 0.5),
+        size => size,
     }
 }
 
@@ -130,6 +140,7 @@ pub struct Work {
     /// Whether anything in it moves by itself.
     pub moves: bool,
     warp: BoundWarp,
+    lighter: bool,
     size: [u32; 2],
 }
 
@@ -138,8 +149,8 @@ impl Work {
         program: &Program,
         values: &ParameterValues,
         uniforms: &FrameUniforms,
-        size: [u32; 2],
-        largest: u32,
+        lighter: bool,
+        (size, largest): ([u32; 2], u32),
     ) -> Self {
         let manifest = program.manifest();
         let active: Vec<bool> = manifest
@@ -157,6 +168,7 @@ impl Work {
             target_size: size.map(|side| side as f32),
             ..uniforms.clone()
         };
+        let resolve = |own: Size| lightened(own, lighter).resolve(size, grid, largest);
         Self {
             last,
             sizes: manifest
@@ -164,11 +176,11 @@ impl Work {
                 .iter()
                 .map(|pass| match pass.output {
                     Output::Target => size,
-                    Output::Texture => pass.size.resolve(size, grid, largest),
+                    Output::Texture => resolve(pass.size),
                     Output::Feedback(index) => manifest
                         .feedback
                         .get(index)
-                        .map_or(size, |one| one.size.resolve(size, grid, largest)),
+                        .map_or(size, |one| resolve(one.size)),
                 })
                 .collect(),
             keep: (0..count)
@@ -188,8 +200,22 @@ impl Work {
             warp: manifest.warp.bind(&manifest.parameters, values, &sized),
             values: values.to_bytes(&manifest.parameters),
             active,
+            lighter,
             size,
         }
+    }
+
+    /// How far pass `at` reads around what it draws, in pixels of the target.
+    fn reach(&self, program: &Program, at: usize) -> Option<u32> {
+        let manifest = program.manifest();
+        let pass = &manifest.passes[at];
+        let own = match pass.output {
+            Output::Target => return pass.reach,
+            Output::Texture => pass.size,
+            Output::Feedback(index) => manifest.feedback.get(index)?.size,
+        };
+        let wider = 1 + u32::from(lightened(own, self.lighter) != own);
+        Some(pass.reach?.saturating_mul(wider))
     }
 
     fn all(&self) -> Region {
@@ -199,7 +225,7 @@ impl Work {
     /// What of pass `at` can differ when `region` of something it reads does.
     fn spread(&self, program: &Program, at: usize, region: &Region) -> Region {
         let pass = &program.manifest().passes[at];
-        match pass.reach {
+        match self.reach(program, at) {
             _ if region.is_empty() => Region::default(),
             Some(reach) if pass.warped => shown(&self.warp, region, reach, self.size),
             Some(reach) => region.widened(reach, self.size),
@@ -210,7 +236,7 @@ impl Work {
     /// What pass `at` reads to draw `region`.
     fn reads(&self, program: &Program, at: usize, region: &Region) -> Region {
         let pass = &program.manifest().passes[at];
-        let Some(reach) = pass.reach else {
+        let Some(reach) = self.reach(program, at) else {
             return self.all();
         };
         // Whole texels are drawn, and one more on each side.
@@ -232,7 +258,11 @@ impl Work {
     /// Finds out what differs from the frame before. Returns that for the effect's result.
     pub fn look(&mut self, program: &Program, memory: &mut Memory, given: &Given<'_>) -> Region {
         let manifest = program.manifest();
-        let anew = given.anew || memory.values != self.values || memory.uniforms.is_empty();
+        let anew = given.anew
+            || memory.values != self.values
+            || memory.lighter != self.lighter
+            || memory.uniforms.is_empty();
+        memory.lighter = self.lighter;
         let differs = |at: usize| {
             given.theme_changed && program.passes[at].theme
                 || program.passes[at]

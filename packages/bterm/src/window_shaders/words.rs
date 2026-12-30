@@ -6,7 +6,8 @@ use bmux_render_shaders::{
     AnimationMode, AnimationOverride, ParameterKind, RawValue, StackEntry, TargetKind,
     TargetSelector,
 };
-use bmux_shader_control::{Chosen, Command, Control, Entry, Place};
+use bmux_shader_control::{Answer, Chosen, Command, Control, Entry, Place};
+use bmux_shaders_plugin_api::shaders_late_types::{Given, LookAnswer, SlowAnswer};
 use bmux_shaders_plugin_api::{
     shaders_chosen_v1 as choice, shaders_theme_v1 as theme, shaders_types as wire,
 };
@@ -116,6 +117,36 @@ pub fn order(command: &wire::ShaderCommand) -> Result<Order, String> {
         Wire::SavePreset { name } => return Ok(Order::Save(name.clone())),
         Wire::Reset => Command::Reset,
     }))
+}
+
+/// What is to be done with a look whose frames come late.
+pub fn answer(given: &Given) -> Result<Command, String> {
+    Ok(Command::Answer {
+        shader: given.shader.clone(),
+        target: target(given.target.as_deref())?,
+        answer: match given.answer {
+            SlowAnswer::Ask => None,
+            SlowAnswer::Lighter => Some(Answer::Lighter),
+            SlowAnswer::Keep => Some(Answer::Keep),
+            // The control knows which choice that is for.
+            SlowAnswer::Off => Some(Answer::Off { chosen_at: 0 }),
+        },
+    })
+}
+
+/// What was answered for the entries of the stack.
+pub fn answers(control: &Control) -> Vec<LookAnswer> {
+    let said = |entry: &Entry| {
+        Some(LookAnswer {
+            key: entry.key.clone(),
+            answer: match entry.answer.as_ref()? {
+                Answer::Lighter => SlowAnswer::Lighter,
+                Answer::Keep => SlowAnswer::Keep,
+                Answer::Off { .. } => SlowAnswer::Off,
+            },
+        })
+    };
+    control.entries().iter().filter_map(said).collect()
 }
 
 /// One shader of a stack; none when it is for something that is no target.

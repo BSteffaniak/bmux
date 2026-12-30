@@ -137,6 +137,7 @@ fn main() -> Result<(), String> {
                             program: &program,
                             values: &values,
                             uniforms: &uniforms,
+                            lighter: false,
                         }],
                     }],
                     damage: &Region::default(),

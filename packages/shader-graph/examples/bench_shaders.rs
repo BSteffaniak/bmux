@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! cargo run --release -p bmux_shader_graph --example bench_shaders -- [SHADER] [PRESET...] \
-//!     [--size 3840x2160]... [--passes]
+//!     [--size 3840x2160]... [--passes] [--lighter]
 //! ```
 
 use std::collections::BTreeMap;
@@ -17,11 +17,12 @@ use bmux_shader_graph::bench;
 fn main() -> Result<(), String> {
     let mut sizes: Vec<[u32; 2]> = Vec::new();
     let mut names = Vec::new();
-    let mut passes = false;
+    let (mut passes, mut lighter) = (false, false);
     let mut words = std::env::args().skip(1);
     while let Some(word) = words.next() {
         match word.as_str() {
             "--passes" => passes = true,
+            "--lighter" => lighter = true,
             "--size" => {
                 let size = words.next().unwrap_or_default();
                 let parsed = size
@@ -72,7 +73,7 @@ fn main() -> Result<(), String> {
                 animation = animation.layered(preset.animation);
             }
             let mode = animation.resolve().mode;
-            let measured = bench::measure(&context, &package, &values, size, mode)?;
+            let measured = bench::measure(&context, &package, &values, lighter, size, mode)?;
             print!(
                 "{}",
                 bench::table(look.as_deref().unwrap_or(&shader), &measured)

@@ -99,9 +99,9 @@ All of it goes in `bterm.toml` and is read again when the file changes.
 [bterm.shaders]
 enabled = true         # false draws none, whoever asks
 from_theme = true      # also draw what the theme asks for, below the stack
-budget_ms = 12.0       # GPU time a frame that one shader may take; 0 is no limit
-budget_frames = 90     # one that is over it for so many frames in a row is switched off
-on_software = false    # shaders of several passes also where there is no GPU
+on_software = true     # false: no shaders of several passes where there is no GPU
+budget_ms = 0.0        # ask about a shader that takes more GPU time a frame than this...
+budget_frames = 90     # ...for so many frames in a row; 0 asks only when frames come late
 
 # Drawn in this order, panes before the window.
 # A stack kept in the Appearance panel is drawn instead of this one and the theme's.
@@ -402,10 +402,18 @@ again and leaves that shader off.
 
 ## When something is wrong
 
-- **Nothing changes.** `bmux shaders status` says whether the shader is off, and why: an error, over
-  its budget, or a machine without a GPU.
-- **Switched off for being slow.** Turn down its costly parts, take a lighter preset, or raise
-  `budget_ms`. `bmux shaders enable NAME` tries again.
+- **Nothing changes.** `bmux shaders status` says whether the shader is off, and why: an error, or a
+  graphics driver that failed.
+- **It is slow.** bterm never switches a slow shader off by itself. When most frames have come late
+  for about ten seconds, it asks, and changes nothing until you choose:
+  - *Make it lighter* draws half as many frames and softer glow. Text stays as sharp as it is.
+  - *Keep it as it is* does not ask about it again.
+  - *Turn it off* leaves it off until you choose it again, or `bmux shaders enable NAME`.
+
+  The answer holds for that look on that screen size and graphics chip. A window without the tab bar
+  has nobody to ask, and draws on.
+- **The graphics driver failed.** The shader it failed over is left off, and a notice offers to try
+  it again; so does `bmux shaders enable NAME`.
 - **Text is hard to read.** `crt` with `subtle` changes the least. Turn `curvature` and
   `raster_strength` down first.
 - **The fan runs.** Set `animation = { mode = "on-change" }`.

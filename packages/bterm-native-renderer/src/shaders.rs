@@ -14,6 +14,8 @@ pub struct ShaderEffect {
     pub program: Arc<Program>,
     pub values: Arc<ParameterValues>,
     pub uniforms: FrameUniforms,
+    /// Draws glow and the like at half their resolution.
+    pub lighter: bool,
 }
 
 /// The shaders over one target, in the order they are drawn.
@@ -177,6 +179,7 @@ impl<Q> Shaders<Q> {
                         program: &effect.program,
                         values: &effect.values,
                         uniforms: &effect.uniforms,
+                        lighter: effect.lighter,
                     })
                     .collect(),
             })

@@ -17,7 +17,8 @@ fn effect(pixel: FxPixel) -> vec4<f32> {
         light = 1.0 + fx_flicker(3.0) * params.flicker * 0.5;
     }
     // A new piece of the noise for every frame.
-    let bits = fx_random(u32(max(frame.frame, 0)));
+    // The grain changes 30 times a second, however many frames there are.
+    let bits = fx_random(u32(max(frame.time, 0.0) * 30.0 + 0.01));
     let piece = vec2<f32>(f32(bits & 255u), f32((bits >> 8u) & 255u)) / 256.0;
     return vec4<f32>(slide(pixel.uv.y), light, piece);
 }

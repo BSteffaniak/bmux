@@ -244,18 +244,123 @@ interface shaders-control-v1 {
         -> result<unit, string>;
 }
 
+// Looks whose frames come late have interfaces of their own: windows and servers from before them
+// go on with those above, and nobody is asked.
+
+interface shaders-late-types {
+    /// What to do with a look whose frames come late on this screen size and graphics chip.
+    enum slow-answer {
+        /// Nothing was answered: ask when it is late for long.
+        @default ask,
+        /// Fewer frames, and softer glow.
+        lighter,
+        keep,
+        /// Until somebody chooses the look again.
+        off,
+    }
+
+    /// What a window wants to know of the person who sees it.
+    record question {
+        /// Counts the window's questions.
+        @default number: u64,
+        /// The entry it is about, and its look.
+        @default key: string,
+        @default shader: string,
+        @default preset: string?,
+        /// The graphics driver failed over it, and it is not drawn; the command `enable` tries
+        /// again. Else its frames have come late for some time.
+        @default crashed: bool,
+        /// It is not drawn lighter already.
+        @default can-lighten: bool,
+        /// Frames a second that come, and that should.
+        @default shown-fps: f64,
+        @default wanted-fps: f64,
+    }
+
+    record look-answer {
+        /// The entry's.
+        key: string,
+        answer: slow-answer,
+    }
+
+    /// What a window says of its late looks.
+    record late {
+        /// The last answer it carried out.
+        @default done: u64,
+        /// Open until it is answered, or no longer matters.
+        @default question: question?,
+        /// What was answered for the looks its entries have. One that is not here is asked about.
+        @default answers: list<look-answer>,
+    }
+
+    /// `shader` is a name, or an entry's key. Without a target, every entry of the shader.
+    record given {
+        sequence: u64,
+        shader: string,
+        target: string?,
+        /// `ask` forgets what was answered.
+        answer: slow-answer,
+    }
+
+    /// The answers a window has not carried out yet.
+    record answers {
+        /// That of the window's orders.
+        @default epoch: u64,
+        @default given: list<given>,
+    }
+
+    record window-late {
+        client: uuid,
+        late: late,
+    }
+}
+
+/// Kept for each window that asks.
+interface shaders-answers-v1 {
+    @state events shaders-late-types.answers;
+}
+
+@capability(SHADERS_WRITE)
+@access(input)
+interface shaders-late-v1 {
+    /// For windows: what the calling one says of its late looks, before the report that goes
+    /// with it.
+    command report(epoch: u64, late: shaders-late-types.late) -> shaders-late-types.answers;
+    /// Answers for the window of the client `window`, or every window that asks. Does not wait.
+    command answer(
+        window: uuid?,
+        shader: string,
+        target: string?,
+        answer: shaders-late-types.slow-answer,
+    ) -> result<unit, string>;
+}
+
+@capability(SHADERS_READ)
+@access(observe)
+interface shaders-late-state-v1 {
+    /// What the caller's window says. Nothing for one that does not ask. It is as new as the last
+    /// report that `shaders-watch-v1` gave.
+    query mine() -> shaders-late-types.late?;
+    query windows() -> list<shaders-late-types.window-late>;
+}
+
 world shaders {
     provide shaders-window-v1;
     provide shaders-state-v1;
     provide shaders-watch-v1;
     provide shaders-looks-v1;
     provide shaders-control-v1;
+    provide shaders-late-v1;
+    provide shaders-late-state-v1;
     // Opens the Appearance panel for `bmux shaders panel`.
     require optional capability bmux.clients.write;
-    // Says so when a shader breaks.
+    // Says so when a shader breaks, and asks what to do with a slow one.
     require optional capability bmux.tab_bar.notify;
+    // Hears the answers.
+    require optional capability bmux.events.subscribe;
     publish "bmux.shaders/shaders-orders-v1" state;
     publish "bmux.shaders/shaders-wanted-v1" state;
+    publish "bmux.shaders/shaders-answers-v1" state;
 }
 
 component {

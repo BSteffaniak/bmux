@@ -307,6 +307,13 @@ impl WindowContext<'_> {
         self.window.current_monitor()?.refresh_rate_millihertz()
     }
 
+    /// Pixels of the monitor the window is on, if the system says.
+    #[must_use]
+    pub fn monitor_size(&self) -> Option<[u32; 2]> {
+        let size = self.window.current_monitor()?.size();
+        Some([size.width, size.height])
+    }
+
     /// The window's size and scale. It is read once for each event: on X11 every reading waits
     /// for the server to answer.
     #[must_use]

@@ -40,12 +40,15 @@ pub struct Costs {
     pub budget: Option<Budget>,
     /// Milliseconds of all passes of the frame taken in last.
     pub last: f32,
+    /// Whether that is known.
+    pub measured: bool,
 }
 
 impl Costs {
     /// Takes in one frame's times.
     fn add(&mut self, timed: &[(EffectKey, usize)], ms: &[f32]) {
         self.last = ms.iter().sum();
+        self.measured = true;
         let mut sums: Vec<(EffectKey, f32)> = Vec::new();
         for ((key, pass), ms) in timed.iter().zip(ms) {
             let cost = self.effects.entry(*key).or_default();

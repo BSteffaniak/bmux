@@ -5,12 +5,13 @@ use std::fmt::Write as _;
 use bmux_clients_plugin_api::clients_run_v1;
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::{NativeCommandContext, PluginHostServices};
+use bmux_shaders_plugin_api::shaders_late_types::{SlowAnswer, WindowLate};
 use bmux_shaders_plugin_api::shaders_types::{
     Animation, AnimationMode, Entry, ParameterValue, ShaderCommand, Window,
 };
 use switchy_uuid::Uuid;
 
-use crate::declaration::provides::{shaders_control_v1, shaders_state_v1};
+use crate::declaration::provides::{shaders_control_v1, shaders_late_state_v1, shaders_state_v1};
 
 type Outcome = author::Result<i32>;
 
@@ -239,7 +240,10 @@ pub async fn status(cx: &Call, context: &NativeCommandContext) -> Outcome {
             serde_json::to_string_pretty(&windows).map_err(|error| failed(error.to_string()))?;
         println!("{json}");
     } else {
-        print!("{}", status_text(&windows));
+        // A server from before there were questions has none.
+        let late = shaders_late_state_v1::v1::Client::remote(cx.require_host("shaders")?.clone());
+        let late = late.windows().await.unwrap_or_default();
+        print!("{}", status_text(&windows, &late));
     }
     Ok(0)
 }
@@ -275,7 +279,7 @@ fn milliseconds(entry: &Entry) -> Option<f64> {
     })
 }
 
-fn status_text(windows: &[Window]) -> String {
+fn status_text(windows: &[Window], late: &[WindowLate]) -> String {
     let mut text = String::new();
     if windows.is_empty() {
         text.push_str("No window that draws shaders is attached.\n");
@@ -309,6 +313,18 @@ fn status_text(windows: &[Window]) -> String {
             if let Some(ms) = milliseconds(entry) {
                 let _ = write!(text, ", {ms:.2} ms");
             }
+            let answers = late
+                .iter()
+                .filter(|one| one.client == window.client)
+                .flat_map(|one| &one.late.answers);
+            for given in answers.filter(|given| given.key == entry.key) {
+                text.push_str(match given.answer {
+                    SlowAnswer::Ask => "",
+                    SlowAnswer::Lighter => ", made lighter",
+                    SlowAnswer::Keep => ", kept though slow",
+                    SlowAnswer::Off => ", for being slow",
+                });
+            }
             let _ = writeln!(text, " ({})", entry.origin);
             if entry.passes.len() > 1 {
                 for pass in &entry.passes {
@@ -326,6 +342,7 @@ fn status_text(windows: &[Window]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use bmux_shaders_plugin_api::shaders_late_types::{Late, LookAnswer};
     use bmux_shaders_plugin_api::shaders_types::{PassCost, Report};
 
     use super::*;
@@ -391,7 +408,7 @@ mod tests {
 
     #[test]
     fn status_says_what_is_drawn_and_why_not() {
-        assert!(status_text(&[]).contains("No window"));
+        assert!(status_text(&[], &[]).contains("No window"));
         let entry = Entry {
             key: "crt@window".into(),
             enabled: true,
@@ -427,10 +444,20 @@ mod tests {
                 ..Report::default()
             },
         };
+        let late = [WindowLate {
+            client: Uuid::nil(),
+            late: Late {
+                answers: vec![LookAnswer {
+                    key: "crt@window".into(),
+                    answer: SlowAnswer::Lighter,
+                }],
+                ..Late::default()
+            },
+        }];
         assert_eq!(
-            status_text(&[window]),
+            status_text(&[window], &late),
             "00000000-0000-0000-0000-000000000000  llvmpipe\n  \
-             crt@window  moving, amber, 1.25 ms (configuration)\n    \
+             crt@window  moving, amber, 1.25 ms, made lighter (configuration)\n    \
              \x20 0.25 ms  bloom\n    \
              \x20 1.00 ms  tube\n  \
              mine@window  not drawn (command)\n    \

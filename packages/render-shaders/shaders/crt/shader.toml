@@ -8,7 +8,7 @@ version     = "1"
 
 [animation]
 fade_ms   = 1800                   # Three times the longest persistence.
-fps       = 30
+fps       = 0                      # The display's own rate, or an even part of it.
 mode      = "on-change"
 settle_ms = 1500
 
@@ -451,22 +451,22 @@ values = { curvature = 0.0, raster_strength = 0.15, glow = 0.2, vignette = 0.1, 
 
 [presets.amber]
 about     = "An amber monochrome monitor"
-animation = { mode = "animated", fps = 30.0 }
+animation = { mode = "animated" }
 values    = { monochrome = 1.0, phosphor_color = "#ffb000", glow = 0.7, persistence = 120.0, burn_in = 0.15, curvature = 0.08, raster_strength = 0.4, background_glow = 0.05, noise = 0.12, flicker = 0.08, vignette = 0.4 }
 
 [presets.green]
 about     = "P1 green phosphor with its long afterglow"
-animation = { mode = "animated", fps = 30.0 }
+animation = { mode = "animated" }
 values    = { monochrome = 1.0, phosphor_color = "#33ff57", glow = 0.8, persistence = 250.0, burn_in = 0.2, curvature = 0.1, raster_strength = 0.45, background_glow = 0.05, noise = 0.12, flicker = 0.08, vignette = 0.45 }
 
 [presets.white]
 about     = "P4 white phosphor, as in black and white televisions"
-animation = { mode = "animated", fps = 30.0 }
+animation = { mode = "animated" }
 values    = { monochrome = 1.0, phosphor_color = "#e8f0ff", glow = 0.6, persistence = 60.0, curvature = 0.09, raster_strength = 0.4, background_glow = 0.05, noise = 0.15, flicker = 0.06, vignette = 0.4 }
 
 [presets.apple2]
 about     = "A home computer on a green monitor: big dots in a plastic case"
-animation = { mode = "animated", fps = 30.0 }
+animation = { mode = "animated" }
 values    = { monochrome = 1.0, phosphor_color = "#40ff80", raster = "pixels", raster_strength = 0.55, line_height = 3.0, low_resolution = true, glow = 0.6, persistence = 120.0, curvature = 0.14, zoom = 0.94, bezel = "plastic", bezel_color = "#b8ad92", noise = 0.15, sync_wobble = 1.0, flicker = 0.1, background_glow = 0.04 }
 
 [presets.vt220]
@@ -481,10 +481,10 @@ values    = { monochrome = 1.0, phosphor_color = "#20ff50", raster_strength = 0.
 
 [presets.futuristic]
 about     = "Flat, cold and full of light, with a scanning band"
-animation = { mode = "animated", fps = 30.0 }
+animation = { mode = "animated" }
 values    = { monochrome = 0.6, phosphor_color = "#59d8ff", raster_strength = 0.25, line_height = 4.0, glow = 1.2, persistence = 150.0, curvature = 0.0, aberration = 2.0, rgb_shift = 0.5, sweep = 0.5, vignette = 0.35, background_glow = 0.08, ambient = 0.0 }
 
 [presets.off-axis]
 about     = "A colour television, pushed to one side, with a slot mask and poor reception"
-animation = { mode = "animated", fps = 30.0 }
+animation = { mode = "animated" }
 values    = { mask = "slot", mask_strength = 0.35, raster_strength = 0.3, curvature = 0.18, zoom = 0.9, offset_x = 0.03, offset_y = -0.02, bezel = "plastic", bezel_color = "#4a3b2c", aberration = 2.5, noise = 0.25, jitter = 0.4, sync_wobble = 2.0, glow = 0.5, saturation = 1.2, ambient = 0.3 }

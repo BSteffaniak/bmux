@@ -53,6 +53,9 @@ pub struct Effect<'a> {
     /// Positions are relative to the target. The sizes of the pass, target and window are
     /// filled in.
     pub uniforms: &'a FrameUniforms,
+    /// Draws what has less than the target's resolution, such as glow, at half of its own. What
+    /// has all of it, such as text, stays as sharp as it is.
+    pub lighter: bool,
 }
 
 /// The effects over one target, in the order they are drawn.
@@ -351,6 +354,12 @@ impl Graph {
         self.costs.of(key)
     }
 
+    /// GPU milliseconds of all passes of the last frame whose times are known.
+    #[must_use]
+    pub fn last_cost(&self) -> Option<f32> {
+        self.costs.measured.then_some(self.costs.last)
+    }
+
     /// Waits for the times of the frames submitted so far. Returns the GPU milliseconds of all
     /// passes of the last one, 0 if it had none; `None` where the GPU cannot time passes. For
     /// measuring: a window has no time to wait.
@@ -585,8 +594,8 @@ impl Graph {
                     effect.program,
                     effect.values,
                     effect.uniforms,
-                    size,
-                    largest,
+                    effect.lighter,
+                    (size, largest),
                 )
             })
             .collect();

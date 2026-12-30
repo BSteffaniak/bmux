@@ -480,7 +480,8 @@ mod tests {
                 let begun = now;
                 let mut frames = 0;
                 while let Some(due) = motion.due(now, &policy, power, &moment) {
-                    now = now.max(due);
+                    // No sooner than the display's next frame.
+                    now = due.max(now + Duration::from_millis(16));
                     let drawn = step(&mut motion, now, power, &moment);
                     glow = glows(glow, &drawn);
                     let same = (drawn.time.to_bits(), drawn.frame);

@@ -33,8 +33,8 @@ pub struct ShaderConfiguration {
     pub shader: BTreeMap<String, ShaderSettings>,
     /// How every shader moves, below what is said for single ones.
     pub animation: AnimationOverride,
-    /// GPU milliseconds a frame that one shader may take. One that takes longer for
-    /// `budget_frames` frames in a row is switched off until it changes. 0 is no limit.
+    /// GPU milliseconds a frame. The user is asked about a shader that takes longer for
+    /// `budget_frames` frames in a row. 0 asks only when frames come late.
     pub budget_ms: f32,
     pub budget_frames: u32,
     /// Draw shaders of more than one pass also where the processor does the work of the GPU.
@@ -50,9 +50,9 @@ impl Default for ShaderConfiguration {
             presets: BTreeMap::new(),
             shader: BTreeMap::new(),
             animation: AnimationOverride::default(),
-            budget_ms: 12.0,
+            budget_ms: 0.0,
             budget_frames: 90,
-            on_software: false,
+            on_software: true,
         }
     }
 }

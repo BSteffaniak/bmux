@@ -152,6 +152,7 @@ plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-state/v1
 plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-commands/v1 d1067bff4e3581f4b5dd2550c8ccd57809addc7ce8c96d7fff5be4b280d91df2
 plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-files/v1 698084c70442b6c8a9bc48e737b87035201062a03fd1042e549f867fdb45994b
 plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-plans/v1 862841d240e87484a8f95969c37befdc50c69500f1f8c9222040b8a7804038f9
+plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-resources/v1 0002e0937a18bc9b9bbe59b166f035007ddb8853e878c2280110d925ec183aac
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-environment-v1 47fceabf07f7042e3fd7bb393a57fe293fa30b6929c1d41afbb4af7a46ded959
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-pointer-grid-v3 84a7a22b139553bc940ec9057c100a41c8db52ffb89c391a6a43ae67c0f01d70
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-live-presentation-v1 8a848aa432552b7966713ce9528ee9a11caf9e4436f1e671d4a2c34f4c50f303
@@ -245,6 +246,10 @@ plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-watch-v1 2db9db457df
 plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-wanted-v1 39dbeba1121ec32769c6a9413891e3a99f98b3de747313a21f2bc09ef3471e9a
 plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-looks-v1 afca07cdad36d37c6dde0a86e1461136209a01005e78029bb4396adc73c3980c
 plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-control-v1 dc61db11ff70404da7825879a78091d20fa08ad946dd5c5f99b22cc8073b305a
+plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-late-types c686287783f4c6bf3f6d3abac41d6a81339b5fddd4386e4df106ea023daac640
+plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-answers-v1 20706a79e5a40af18511961a5721825f78b11d3d8c5e7b39dc465cf47e900d41
+plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-late-v1 b0d7b51b8c73149cb0b6498d7cc71ad1e88d461d8e7f75339142bcc1c57891ba
+plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-late-state-v1 a76a39e71f354ee966a0e2e0bc12c9da52593e15a588cdd55650ebfcf9454948
 plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-participant-types-v1 b2339d93d78eda1263c1a9ed2715883f33ed0cd83a538526423c079abe82b504
 plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-participant-state-v1 81b98af8cab0e8fc81d40744f6af19ded07c85a2fdae8e6459ab613e03c293d6
 plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-participant-commands-v1 f5d38909e4517135efed0502e7b8a523990f5c1609e75ec65edf14e92ed2df3b
@@ -258,6 +263,10 @@ plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl status-items b101d7daf7e26ee
 plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl status-items-state 2d32382187bcbb08e294ebf6b6b7d873e8cb56be19ba49d538048d6f3e222407
 plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl notifications-list 172248f64712069653ab11d07716cbc521160dfeb2078e20129acd90723da712
 plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl notifications 129c8d4edb47958f00bdd2e310fe8eb6caaef306fce62bf6b3a5bf559ff1c03d
+plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl questions-list 91e78f310798f1ff21d98c885fe5e8c2398c0e482eb8705479a95e1aa20b9180
+plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl questions c2ed8c58638b68303d07bfe3b6012f55a22cbc74b1b19c2ea2249314a5dd655f
+plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl question-answers 25ee840d5a2fc246fa78948fa013d8a75e29b6bcf635cd64b16d869c36ede04f
+plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl question-actions d529d179d2586eff556fb22a8db9f47a08bd4048a1792329927df90771f9f5a3
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-placement-v1 2bc13c6b5b4240197cf19fb239e354b5738d9d35894ce8ce028900618f5781a2
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-stored-changes-v1 08e38de1b4471dabc7e3a823f219012e3005cc024062ed6db0a3ed9e5436a101
 plugins/tabs-plugin-api/bpdl/tabs-plugin.bpdl tabs-state e9b26caf259c622daf33aa43c2d3f2f26c5289275a06f6699056f856f5d8a43f

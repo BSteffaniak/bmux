@@ -16,16 +16,18 @@ use bmux_render_shaders::{
     ThemeUniforms,
 };
 use bmux_shader_control::{
-    Command, Control, Entry, Glass, Happened, Library, Moment, Motion, Pane, ShaderConfiguration,
-    Suspension, Timeline, selects,
+    Answer, Command, Control, Drawn as Frame, Entry, Glass, Happened, Late, Lateness, Library,
+    Look, Moment, Motion, Pace, Pane, ShaderConfiguration, Suspension, Timeline, selects,
 };
 use bmux_shader_graph::{Budget, Build, Compiler, EffectKey, Graph, Program, Rect, Target};
+use bmux_shaders_plugin_api::shaders_late_types::{self as asking, Question};
 use bmux_shaders_plugin_api::shaders_types as wire;
 use bterm_native_renderer::{
     CursorLook, CursorShown, NativeRenderer, ShaderChain, ShaderEffect, ShaderScene,
     TerminalPalette,
 };
 
+mod answers;
 mod last;
 mod link;
 mod looks;
@@ -34,9 +36,11 @@ mod saved;
 mod settings;
 mod words;
 
+use answers::{Answers, Place};
 use last::Last;
 pub use last::path as last_path;
 pub use link::Link;
+use link::Told;
 use machine::Machine;
 pub use settings::Settings;
 use words::{Doing, Order};
@@ -164,7 +168,10 @@ struct Telling {
     epoch: u64,
     done: u64,
     failed: Vec<wire::Failure>,
-    last: Option<wire::Report>,
+    last: Option<(wire::Report, asking::Late)>,
+    /// The same of answers about late looks.
+    answers_epoch: u64,
+    answers_done: u64,
     costs_told: Option<Instant>,
     revision: u64,
     shaders: Vec<wire::Available>,
@@ -220,6 +227,10 @@ pub struct WindowShaders {
 
     drawn: Vec<Drawn>,
     drawn_at: Option<Instant>,
+    /// When that frame was to be drawn: counted from here, small delays do not add up.
+    beat: Option<Instant>,
+    /// When the next is.
+    due: Option<Instant>,
     glass: Glass,
     /// When each entry was drawn first.
     since: HashMap<u64, Instant>,
@@ -229,6 +240,26 @@ pub struct WindowShaders {
     last: Last,
     /// Until when the window's first picture waits; none before there is one.
     opening: Option<Instant>,
+
+    lateness: Lateness,
+    /// For shaders that move at the display's rate.
+    pace: Pace,
+    /// How long after the last frame the shaders want the next, and how long the display shows one.
+    wanted: Option<Duration>,
+    frame: Duration,
+    /// What the GPU did for all shaders in a frame drawn lately.
+    cost: Option<Duration>,
+    /// Average milliseconds of each entry, over all panes.
+    costs: BTreeMap<u64, f32>,
+    /// Size of the last frame, and the looks in it.
+    shape: ([u32; 2], Vec<u64>),
+    question: Option<Question>,
+    /// Counts questions.
+    asked: u64,
+    /// Entries that were asked about since they were changed last.
+    asked_about: BTreeMap<u64, bmux_shader_control::Look>,
+    answers: Answers,
+    place: Place,
 }
 
 fn from_bytes(rgb: [u8; 3]) -> [f32; 3] {
@@ -266,6 +297,22 @@ fn bounds(rects: impl IntoIterator<Item = [f32; 4]>) -> [f32; 4] {
             [x, y, (ax + aw).max(bx + bw) - x, (ay + ah).max(by + bh) - y]
         })
         .unwrap_or_default()
+}
+
+/// A shader that moves at the display's rate, which shows a picture for `frame`, gets one every
+/// `even`.
+fn at_displays_rate(
+    animation: bmux_render_shaders::Animation,
+    even: Duration,
+    frame: Duration,
+) -> bmux_render_shaders::Animation {
+    if animation.fps > 0.0 || even <= frame {
+        return animation;
+    }
+    bmux_render_shaders::Animation {
+        fps: 1.0 / even.as_secs_f32(),
+        ..animation
+    }
 }
 
 fn reads(package: &ShaderPackage, field: &str) -> bool {
@@ -321,18 +368,33 @@ impl WindowShaders {
             selection_colors: None,
             drawn: Vec::new(),
             drawn_at: None,
+            beat: None,
+            due: None,
             glass: Glass::default(),
             since: HashMap::new(),
             lost: None,
             telling: Telling::default(),
             last: Last::default(),
             opening: None,
+            lateness: Lateness::default(),
+            pace: Pace::default(),
+            wanted: None,
+            frame: Duration::ZERO,
+            cost: None,
+            costs: BTreeMap::new(),
+            shape: ([0; 2], Vec::new()),
+            question: None,
+            asked: 0,
+            asked_about: BTreeMap::new(),
+            answers: Answers::default(),
+            place: Place::default(),
         }
     }
 
     /// Begin with what the last window that kept it in `file` was asked for, so that it is built
     /// before the attachment can say anything. What the attachment then says counts.
     pub fn remember(&mut self, file: PathBuf) {
+        self.answers = Answers::beside(&file);
         self.last = Last::load(file);
         let (theme, choice) = self.last.asked();
         self.control.set_theme(words::theme_stack(theme));
@@ -410,8 +472,30 @@ impl WindowShaders {
         }
         self.software = renderer.draws_on_processor();
         self.telling.adapter = renderer.adapter_summary();
+        self.set_place(Place {
+            adapter: self.telling.adapter.clone(),
+            ..self.place
+        });
+        self.lateness.restart();
         self.refused.clear();
         self.stale = true;
+    }
+
+    /// The size of the monitor the window is on.
+    pub fn set_screen(&mut self, screen: [u32; 2]) {
+        self.set_place(Place {
+            screen,
+            ..self.place.clone()
+        });
+    }
+
+    /// Elsewhere, other looks are slow.
+    fn set_place(&mut self, place: Place) {
+        if self.place != place {
+            self.control.set_answers(self.answers.at(&place));
+            self.place = place;
+            self.stale = true;
+        }
     }
 
     /// The renderer is gone. Its programs go with it.
@@ -431,6 +515,7 @@ impl WindowShaders {
         let mut suspects: Vec<u64> = self.drawn.iter().map(|drawn| drawn.key.effect).collect();
         suspects.sort_unstable();
         suspects.dedup();
+        let mut failed = None;
         for id in suspects {
             let new = self
                 .since
@@ -439,7 +524,11 @@ impl WindowShaders {
             if new || again {
                 self.control
                     .suspend(id, Suspension::Device(reason.to_owned()));
+                failed.get_or_insert(id);
             }
+        }
+        if let Some(id) = failed {
+            self.ask(id, None);
         }
         self.renderer_gone();
     }
@@ -602,6 +691,10 @@ impl WindowShaders {
         if let Some(orders) = news.orders {
             self.carry_out(orders, now);
         }
+        if let Some(answers) = news.answers {
+            self.take_answers(&answers, now);
+        }
+        self.reconsider_question();
         self.telling.shaders = self
             .catalog
             .list()
@@ -655,6 +748,7 @@ impl WindowShaders {
         }
         let mut did = false;
         let was_off = self.control.is_switched_off();
+        let before = self.control.answers().clone();
         for numbered in orders.commands {
             if numbered.sequence <= self.telling.done {
                 continue;
@@ -670,6 +764,7 @@ impl WindowShaders {
                 });
             }
         }
+        self.keep_answers(&before);
         let is_off = self.control.is_switched_off();
         if was_off != is_off
             && let Err(error) = self.last.set_off(is_off)
@@ -678,6 +773,45 @@ impl WindowShaders {
         }
         if did {
             self.note_everywhere(Happened::Other, now);
+        }
+    }
+
+    /// Does what was answered about late looks and is not done yet.
+    fn take_answers(&mut self, answers: &asking::Answers, now: Instant) {
+        if self.telling.answers_epoch != answers.epoch {
+            self.telling.answers_epoch = answers.epoch;
+            self.telling.answers_done = 0;
+            self.telling.last = None;
+        }
+        let before = self.control.answers().clone();
+        let mut did = false;
+        for given in &answers.given {
+            if given.sequence <= self.telling.answers_done {
+                continue;
+            }
+            self.telling.answers_done = given.sequence;
+            did = true;
+            let done = words::answer(given).and_then(|command| self.command(&command));
+            if let Err(error) = done {
+                eprintln!(
+                    "bterm: an answer about {} does nothing: {error}",
+                    given.shader
+                );
+            }
+        }
+        self.keep_answers(&before);
+        if did {
+            self.note_everywhere(Happened::Other, now);
+        }
+    }
+
+    /// Remembers what was answered since `before`, for the next window.
+    fn keep_answers(&mut self, before: &BTreeMap<Look, Answer>) {
+        let answers = self.control.answers();
+        if answers != before
+            && let Err(error) = self.answers.keep(&self.place, before, answers)
+        {
+            eprintln!("bterm: an answer about a shader is not remembered: {error}");
         }
     }
 
@@ -774,6 +908,7 @@ impl WindowShaders {
     /// What shaders draw over `shot`; `None` for nothing at all.
     pub fn scene(&mut self, shot: &Shot<'_>, now: Instant) -> Option<ShaderScene> {
         self.catch_up(now);
+        self.time(shot.size, now);
         self.repaint = false;
         let ready = Arc::clone(&self.ready);
         self.drawn.clear();
@@ -799,6 +934,7 @@ impl WindowShaders {
             .flat_map(|region| &region.selection)
             .map(|cells| pixels(*cells, shot.cell))
             .collect();
+        let even = self.pace.interval(self.frame, now);
         let mut chains = Vec::new();
         let mut bent = Vec::new();
         for region in shot.delivery.regions.iter() {
@@ -812,7 +948,7 @@ impl WindowShaders {
             });
             let chosen: Vec<_> = chosen.collect();
             if !chosen.is_empty() && !region.visible.is_empty() {
-                let (chain, pane) = self.chain(&chosen, shot, Some(region), now);
+                let (chain, pane) = self.chain(&chosen, shot, Some(region), (now, even));
                 chains.push(chain);
                 bent.push(pane);
             }
@@ -822,7 +958,7 @@ impl WindowShaders {
             .filter(|one| one.entry.target == TargetSelector::Window)
             .collect();
         let window = (!over.is_empty()).then(|| {
-            let (chain, pane) = self.chain(&over, shot, None, now);
+            let (chain, pane) = self.chain(&over, shot, None, (now, even));
             chains.push(chain);
             pane
         });
@@ -832,6 +968,12 @@ impl WindowShaders {
         for one in ready.iter() {
             self.since.entry(one.entry.id).or_insert(now);
         }
+        self.beat = self
+            .due
+            .take()
+            .filter(|due| now.saturating_duration_since(*due) < self.frame / 2)
+            .map(|due| due.min(now))
+            .or(Some(now));
         self.drawn_at = Some(now);
         Some(ShaderScene {
             chains,
@@ -853,7 +995,7 @@ impl WindowShaders {
         chosen: &[&Ready],
         shot: &Shot<'_>,
         region: Option<&FrameRegion>,
-        now: Instant,
+        (now, even): (Instant, Duration),
     ) -> (ShaderChain, Pane) {
         #[allow(clippy::cast_precision_loss)] // Sizes of windows.
         let window = shot.size.map(|side| side as f32);
@@ -927,9 +1069,10 @@ impl WindowShaders {
                 if reads(package, "date") {
                     uniforms.date = local_date();
                 }
+                let animation = at_displays_rate(entry.animation, even, self.frame);
                 self.motions.entry(key).or_default().step(
                     (&self.timeline, now),
-                    &entry.animation,
+                    &animation,
                     power,
                     &moment,
                     &mut uniforms,
@@ -938,7 +1081,7 @@ impl WindowShaders {
                 warps.push(manifest.warp.bind(&manifest.parameters, values, &uniforms));
                 self.drawn.push(Drawn {
                     key,
-                    policy: entry.animation,
+                    policy: animation,
                     pane: region.map(|region| region.id),
                 });
                 ShaderEffect {
@@ -946,6 +1089,7 @@ impl WindowShaders {
                     program: Arc::clone(program),
                     values: Arc::clone(values),
                     uniforms,
+                    lighter: entry.is_lighter(),
                 }
             })
             .collect();
@@ -982,11 +1126,20 @@ impl WindowShaders {
         )
     }
 
+    /// Whether a frame was drawn at `then` or later.
+    pub fn drawn_since(&self, then: Instant) -> bool {
+        self.drawn_at.is_some_and(|drawn| drawn >= then)
+    }
+
     /// Takes what came from elsewhere, and says when the window is to be drawn again for its shaders. `now` or earlier is at once.
     /// `frame` is how long the display shows one, which no shader outruns.
     pub fn service(&mut self, now: Instant, frame: Duration, visible: bool) -> Option<Instant> {
         self.catch_up(now);
+        self.frame = frame;
+        self.wanted = None;
+        self.due = None;
         if !visible {
+            self.lateness.restart();
             // What fades is gone when somebody looks again.
             self.motions.values_mut().for_each(Motion::hide);
         }
@@ -994,8 +1147,9 @@ impl WindowShaders {
             return Some(now);
         }
         let power = self.power(visible);
-        let earliest = self.drawn_at.map_or(now, |drawn| drawn + frame);
-        self.drawn
+        let earliest = self.beat.map_or(now, |beat| beat + frame);
+        let due = self
+            .drawn
             .iter()
             .filter_map(|drawn| {
                 let moment = drawn
@@ -1007,10 +1161,104 @@ impl WindowShaders {
                     .due(now, &drawn.policy, power, moment)
             })
             .min()
-            .map(|due| due.max(earliest))
+            .map(|due| due.max(earliest))?;
+        self.due = Some(due);
+        self.wanted = self
+            .drawn_at
+            .map(|drawn| due.saturating_duration_since(drawn));
+        Some(due)
     }
 
-    /// How long one shader may take.
+    /// Notes that a frame of `size` is drawn now, and asks about the shader that keeps them from
+    /// coming in time.
+    fn time(&mut self, size: [u32; 2], now: Instant) {
+        let drawn = self.ready.iter().map(|one| one.entry.id).collect();
+        let shape = (size, drawn);
+        if self.shape != shape {
+            self.shape = shape;
+            self.cost = None;
+            self.lateness.restart();
+            self.pace.restart();
+        }
+        if self.ready.is_empty() {
+            return;
+        }
+        let late = self.lateness.drew(Frame {
+            at: now,
+            wanted: self.wanted.take(),
+            frame: self.frame,
+            cost: self.cost,
+        });
+        if let Some(late) = late
+            && let Some(id) = self.heaviest()
+        {
+            self.ask(id, Some(late));
+        }
+    }
+
+    /// The entry that takes most of the GPU, or the last where that is not known.
+    fn heaviest(&self) -> Option<u64> {
+        let cost = |id: u64| self.costs.get(&id).copied().unwrap_or_default();
+        self.ready
+            .iter()
+            .map(|one| one.entry.id)
+            .max_by(|one, other| cost(*one).total_cmp(&cost(*other)))
+    }
+
+    /// Asks what to do with an entry: its frames come late or, without `late`, the GPU failed
+    /// over it. Once for each look it has.
+    fn ask(&mut self, id: u64, late: Option<Late>) {
+        let Some(entry) = self.control.entries().iter().find(|entry| entry.id == id) else {
+            return;
+        };
+        if late.is_some()
+            && (self.question.is_some()
+                || matches!(entry.answer, Some(Answer::Keep))
+                || self.asked_about.get(&id) == Some(&entry.look()))
+        {
+            return;
+        }
+        self.asked += 1;
+        self.question = Some(Question {
+            number: self.asked,
+            key: entry.key.clone(),
+            shader: entry.shader.clone(),
+            preset: entry.preset.clone(),
+            crashed: late.is_none(),
+            can_lighten: !entry.is_lighter(),
+            shown_fps: late.map_or(0.0, |late| late.shown.into()),
+            wanted_fps: late.map_or(0.0, |late| late.wanted.into()),
+        });
+        if late.is_some() {
+            self.asked_about.insert(id, entry.look());
+        }
+    }
+
+    /// Takes a question back that was answered, or whose shader is not drawn any more.
+    fn reconsider_question(&mut self) {
+        let entries = self.control.entries();
+        self.asked_about.retain(|id, look| {
+            // Made lighter, it can be asked about once more.
+            entries
+                .iter()
+                .any(|entry| entry.id == *id && entry.look() == *look && entry.answer.is_none())
+        });
+        let on = self.control.is_on();
+        self.question.take_if(|question| {
+            !entries.iter().any(|entry| {
+                let crashed = matches!(entry.suspension, Some(Suspension::Device(_)));
+                on && entry.key == question.key
+                    && entry.preset == question.preset
+                    && entry.enabled
+                    && crashed == question.crashed
+                    && (crashed
+                        || entry.answer.is_none()
+                        || entry.is_lighter() && !question.can_lighten)
+            })
+        });
+    }
+
+    /// How long one shader may take before the user is asked about it, if they said so.
     pub fn budget(&self) -> Option<Budget> {
         let configuration = self.control.configuration();
         (configuration.budget_ms > 0.0).then_some(Budget {
@@ -1019,27 +1267,29 @@ impl WindowShaders {
         })
     }
 
-    /// Switches off what took too long, by what `graph` measured.
-    pub fn enforce(&mut self, graph: &Graph) {
-        let Some(budget) = self.budget() else {
-            return;
-        };
-        let slow: Vec<(u64, f32)> = graph
-            .exceeded()
-            .map(|key| {
-                let took = graph.cost(key).unwrap_or_default().iter().sum();
-                (key.effect, took)
-            })
-            .collect();
-        for (id, took) in slow {
-            self.control.suspend(
+    /// Takes in what `graph` measured.
+    pub fn measured(&mut self, graph: &Graph) {
+        self.cost = graph
+            .last_cost()
+            .map(|ms| Duration::from_secs_f32(ms.max(0.0) / 1_000.0));
+        self.pace.cost(self.cost);
+        self.costs.clear();
+        for drawn in &self.drawn {
+            let ms: f32 = graph.cost(drawn.key).unwrap_or_default().iter().sum();
+            *self.costs.entry(drawn.key.effect).or_default() += ms;
+        }
+        let over = graph.exceeded().map(|key| key.effect).next();
+        if let Some(id) = over {
+            let rate = |ms: f32| 1_000.0 / ms.max(0.1);
+            let took = self.costs.get(&id).copied().unwrap_or_default();
+            let wanted = rate(self.control.configuration().budget_ms);
+            self.ask(
                 id,
-                Suspension::Budget {
-                    took,
-                    allowed: budget.ms,
-                },
+                Some(Late {
+                    shown: rate(took),
+                    wanted,
+                }),
             );
-            self.stale = true;
         }
     }
 
@@ -1078,7 +1328,12 @@ impl WindowShaders {
         let costs_due = telling
             .costs_told
             .is_none_or(|told| now.saturating_duration_since(told) >= COSTS_EVERY);
-        if let Some(last) = &telling.last
+        let late = asking::Late {
+            done: telling.answers_done,
+            question: self.question.clone(),
+            answers: words::answers(&self.control),
+        };
+        if let Some((last, _)) = &telling.last
             && !costs_due
         {
             // The costs told before stand in, so that only other changes count.
@@ -1090,17 +1345,23 @@ impl WindowShaders {
                 }
             }
         }
-        if telling.last.as_ref() == Some(&report) && telling.failed.is_empty() {
+        let is_last = |(last, before): &(_, _)| *last == report && *before == late;
+        if telling.last.as_ref().is_some_and(is_last) && telling.failed.is_empty() {
             return;
         }
         if costs_due {
             self.telling.costs_told = Some(now);
         }
-        self.telling.last = Some(report.clone());
+        self.telling.last = Some((report.clone(), late.clone()));
         self.telling.revision += 1;
         report.revision = self.telling.revision;
         report.failed = std::mem::take(&mut self.telling.failed);
-        self.link.report(self.telling.epoch, report);
+        self.link.report(Told {
+            epoch: self.telling.epoch,
+            report,
+            answers_epoch: self.telling.answers_epoch,
+            late,
+        });
     }
 }
 

@@ -1,10 +1,12 @@
 //! The service: windows report here, and everybody else changes them through here.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use bmux_plugin_sdk::WireEventSink;
 use bmux_plugin_sdk::author::{self, Call};
+use bmux_shaders_plugin_api::shaders_answers_v1;
+use bmux_shaders_plugin_api::shaders_late_types::{Answers, Late, SlowAnswer, WindowLate};
 use bmux_shaders_plugin_api::shaders_orders_v1;
 use bmux_shaders_plugin_api::shaders_types::{Orders, Report, ShaderCommand, Window};
 use bmux_shaders_plugin_api::shaders_wanted_v1::{self, Wanted};
@@ -14,9 +16,11 @@ use switchy_uuid::Uuid;
 
 use crate::ShadersPlugin;
 use crate::declaration::provides::{
-    shaders_control_v1, shaders_looks_v1, shaders_state_v1, shaders_watch_v1, shaders_window_v1,
+    shaders_control_v1, shaders_late_state_v1, shaders_late_v1, shaders_looks_v1, shaders_state_v1,
+    shaders_watch_v1, shaders_window_v1,
 };
 use crate::notices::Notices;
+use crate::questions::Questions;
 use crate::registry::{Registry, Ticket};
 
 /// A window carries a command out with its next frame, or it is stuck.
@@ -32,6 +36,7 @@ pub struct Server {
     /// Counts reports, to wait for one.
     reports: watch::Sender<u64>,
     notices: Notices,
+    questions: OnceLock<Questions>,
 }
 
 impl Server {
@@ -41,7 +46,12 @@ impl Server {
             sink,
             reports: watch::channel(0).0,
             notices,
+            questions: OnceLock::new(),
         }
+    }
+
+    pub fn ask_with(&self, questions: Questions) {
+        let _ = self.questions.set(questions);
     }
 
     fn registry(&self) -> MutexGuard<'_, Registry> {
@@ -57,7 +67,11 @@ impl Server {
             .retire(|client| sink.is_connected(client) == Some(false));
         for client in gone {
             // What was kept for it goes with its connection too.
-            for kind in [shaders_orders_v1::STATE_KIND, shaders_wanted_v1::STATE_KIND] {
+            for kind in [
+                shaders_orders_v1::STATE_KIND,
+                shaders_wanted_v1::STATE_KIND,
+                shaders_answers_v1::STATE_KIND,
+            ] {
                 let _ = sink.clear_retained_to(client, kind.as_str());
             }
         }
@@ -71,6 +85,44 @@ impl Server {
         self.notices.show(problems);
         self.heard();
         orders
+    }
+
+    /// What a window says of its late looks. Its report follows, and wakes who watches it.
+    fn report_late(&self, client: Uuid, epoch: u64, late: Late) -> Answers {
+        let mut registry = self.registry();
+        let question = registry
+            .asks_anew(client, &late)
+            .then(|| late.question.clone());
+        let answers = registry.report_late(client, epoch, late);
+        drop(registry);
+        if let (Some(question), Some(questions)) = (question, self.questions.get()) {
+            questions.show(client, question);
+        }
+        answers
+    }
+
+    pub fn answer(
+        &self,
+        client: Option<Uuid>,
+        shader: &str,
+        target: Option<&str>,
+        answer: SlowAnswer,
+    ) -> Result<(), String> {
+        self.retire();
+        let sink = self
+            .sink
+            .as_ref()
+            .ok_or("this bmux cannot reach its windows")?;
+        // Sent under the lock: the last answers kept for a window must be the newest.
+        let mut registry = self.registry();
+        for (client, answers) in registry.answer(client, shader, target, answer)? {
+            let payload = serde_json::to_vec(&answers).map_err(|error| error.to_string())?;
+            let kind = shaders_answers_v1::STATE_KIND.as_str().to_owned();
+            sink.publish_retained_to(client, kind, payload)
+                .map_err(|error| error.to_string())?;
+        }
+        drop(registry);
+        Ok(())
     }
 
     /// A window said something.
@@ -249,6 +301,46 @@ impl shaders_watch_v1::v1::ShadersWatchV1 for ShadersPlugin {
             .looks(caller(cx)?)
             .await
             .map_err(author::Error::failed)
+    }
+}
+
+impl shaders_late_v1::v1::ShadersLateV1 for ShadersPlugin {
+    // Provider methods are `async fn` by signature; this one has nothing to await.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn report(&self, cx: &Call, epoch: u64, late: Late) -> author::Result<Answers> {
+        Ok(self.server()?.report_late(caller(cx)?, epoch, late))
+    }
+
+    // Provider methods are `async fn` by signature; this one has nothing to await.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn answer(
+        &self,
+        _cx: &Call,
+        client: Option<Uuid>,
+        shader: String,
+        target: Option<String>,
+        answer: SlowAnswer,
+    ) -> author::Result<Result<(), String>> {
+        Ok(self
+            .server()?
+            .answer(client, &shader, target.as_deref(), answer))
+    }
+}
+
+impl shaders_late_state_v1::v1::ShadersLateStateV1 for ShadersPlugin {
+    // Provider methods are `async fn` by signature; this one has nothing to await.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn mine(&self, cx: &Call) -> author::Result<Option<Late>> {
+        let client = caller(cx)?;
+        Ok(self.server()?.registry().late_of(client).cloned())
+    }
+
+    // Provider methods are `async fn` by signature; this one has nothing to await.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
+    async fn windows(&self, _cx: &Call) -> author::Result<Vec<WindowLate>> {
+        let server = self.server()?;
+        server.retire();
+        Ok(server.registry().late())
     }
 }
 

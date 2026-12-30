@@ -60,6 +60,7 @@ fn over_all(renderer: &NativeRenderer, program: &Arc<Program>) -> ShaderScene {
                 program: Arc::clone(program),
                 values: Arc::new(values),
                 uniforms: FrameUniforms::default(),
+                lighter: false,
             }],
         }],
         theme: ThemeUniforms::default(),
