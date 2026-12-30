@@ -29,6 +29,8 @@ whole run, and time for one turn. Every host needs a thread with
   them, and `PerformanceObserver`.
 - `process`: `argv`, `env`, `exit()`, `exitCode`, `nextTick()`, `cwd()`,
   `platform`, `arch`, `pid`, and the streams `stdin`, `stdout` and `stderr`.
+  `process.env` makes text of what is put there, as in Node. (Unlike there, a text with a NUL is
+  not cut off at it, and variables whose name is empty or has a `=` stay.)
 - `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder` (UTF-8 and UTF-16),
   `atob`, `btoa`, `structuredClone`, `DOMException`, `EventTarget`, `Event`,
   `AbortController`, `AbortSignal`, `crypto`, `global`.

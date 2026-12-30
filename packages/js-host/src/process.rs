@@ -201,6 +201,19 @@ fn define_later_argv(rt: &mut Runtime, state: &Rc<State>, process: &Rooted, argv
     });
 }
 
+/// `process.env`, which makes text of what is put there.
+fn variables(rt: &mut Runtime, state: &Rc<State>, all: &[(String, String)]) -> Value {
+    let own = Rc::clone(state);
+    let text_of = rt.create_function("", 0, move |rt, _, args| {
+        let text_of = own.builtin(rt, "internal/variable-text")?;
+        rt.call(&text_of, &Value::Undefined, args)
+    });
+    let values = all.iter().map(|(_, value)| rt.string_value(value));
+    let values: Vec<_> = values.collect();
+    let names = all.iter().map(|(name, _)| name.as_str());
+    rt.new_guarded_object(&text_of, names.zip(values))
+}
+
 /// `process.env` where the names of variables have no case.
 fn define_env_of_any_case(rt: &mut Runtime, state: &Rc<State>, process: &Rooted, env: &Rooted) {
     let own = Rc::clone(state);
@@ -272,16 +285,17 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>, options: &HostOptions) -> Ro
         let argv = Value::Object(rt.new_array(argv));
         set(rt, process, "argv", argv);
     }
-    let env = rt.new_object();
-    for (name, value) in &options.env {
-        let value = rt.string_value(value);
-        set(rt, env, name, value);
-    }
     if cfg!(windows) {
+        let env = rt.new_object();
+        for (name, value) in &options.env {
+            let value = rt.string_value(value);
+            set(rt, env, name, value);
+        }
         let env = rt.root_table().root(Value::Object(env));
         define_env_of_any_case(rt, state, &rooted, &env);
     } else {
-        set(rt, process, "env", Value::Object(env));
+        let env = variables(rt, state, &options.env);
+        set(rt, process, "env", env);
     }
     if !options.exec_argv.is_empty() {
         let argv = options.exec_argv.iter().map(|a| rt.string_value(a));

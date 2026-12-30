@@ -151,6 +151,10 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("internal/shared-variables.js"),
     ),
     (
+        "internal/variable-text",
+        include_str!("internal/variable-text.js"),
+    ),
+    (
         "internal/watch-mode",
         include_str!("internal/watch-mode.js"),
     ),

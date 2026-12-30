@@ -1,0 +1,132 @@
+const cp = require("child_process"), { Worker, SHARE_ENV } = require("worker_threads"), util = require("util");
+const e = process.env, log = (...a) => console.log(...a), t = (f) => { try { return f(); } catch (e) { return [e.name, e.code, e.message]; } };
+const like = (o = e) => Object.entries(o).filter(([k]) => /^ZZ/.test(k)).map((one) => one.join("=")).join(" ");
+log("set", (e.ZZ_n = 5), e.ZZ_n, (e.ZZ_u = undefined, e.ZZ_u), (e.ZZ_0 = null, e.ZZ_0), (e.ZZ_b = true, e.ZZ_b), (e.ZZ_o = { toString: () => "own" }, e.ZZ_o), (e.ZZ_a = [1, [2]], e.ZZ_a), (e.ZZ_g = 5n, e.ZZ_g), [e.ZZ_n, e.ZZ_u, e.ZZ_0, e.ZZ_b, e.ZZ_g].map((x) => typeof x));
+log("throws", t(() => { e.ZZ_s = Symbol("x"); }), t(() => { e[Symbol("x")] = 1; }), t(() => { e.ZZ_t = { toString() { throw new RangeError("mine"); } }; }), t(() => { e.ZZ_p = Object.create(null); })[0], "ZZ_s" in e, "ZZ_t" in e);
+log("other ways", (Object.assign(e, { ZZ_c: 1 }), e.ZZ_c), (e["ZZ" + "_d"] = 2, e.ZZ_d), (Reflect.set(e, "ZZ_e", 3), e.ZZ_e), (e.ZZ_n++, e.ZZ_n), (e.ZZ_n += 1, e.ZZ_n), (e.ZZ_v ??= 7, e.ZZ_v), (e.ZZ_v ??= 8, e.ZZ_v), (e[1] = 5, e[1]), (e[1] = 6, e["1"]), delete e[1]);
+{ for (let i = 0; i < 20; i++) { e.ZZ_loop = i; if (e.ZZ_loop !== String(i)) log("wrong", i); const o = { ZZ_loop: 0 }; o.ZZ_loop = i; if (o.ZZ_loop !== i) log("wrong plain", i); } delete e.ZZ_loop; }
+const D = { value: 1, writable: true, enumerable: true, configurable: true };
+log("define", t(() => (Object.defineProperty(e, "ZZ_f", D), e.ZZ_f)), t(() => Object.defineProperty(e, "ZZ_f", { value: "3" })), t(() => Object.defineProperty(e, "ZZ_h", { ...D, enumerable: false })), t(() => Object.defineProperty(e, "ZZ_h", { get() {} })), t(() => Object.defineProperty(e, "ZZ_h", { writable: true, enumerable: true, configurable: true })), t(() => Object.defineProperty(e, "ZZ_h", {})), t(() => Object.defineProperties(e, { ZZ_i: D }) === e), e.ZZ_i, t(() => Reflect.defineProperty(e, "ZZ_i", { value: 2 })), "ZZ_h" in e, t(() => { Object.defineProperty(e, "ZZ_f", { ...D, value: Symbol("x") }); }), t(() => { Object.defineProperty(e, Symbol("x"), D); }));
+log("descriptor", Object.getOwnPropertyDescriptor(e, "ZZ_f"), Object.getOwnPropertyDescriptor(e, "ZZ_none"), Object.hasOwn(e, "ZZ_f"), e.hasOwnProperty("ZZ_f"), e.propertyIsEnumerable("ZZ_f"));
+log("delete", delete e.ZZ_f, delete e.ZZ_f, e.ZZ_f, "ZZ_f" in e, e.ZZ_f === undefined);
+log("looks", util.types.isProxy(e), Object.prototype.toString.call(e), typeof Object.getPrototypeOf(e), util.isDeepStrictEqual({ ...e }, Object.fromEntries(Object.entries(e))), like(), like({ ...e }), like(JSON.parse(JSON.stringify(e))), like(Object.assign({}, e)));
+{ const all = []; for (const k in e) if (/^ZZ/.test(k)) all.push(k); log("for in", all.join(), Object.keys(e).length === new Set(Object.keys(e)).size, Object.getOwnPropertySymbols(e)); }
+log("a receiver", t(() => { const p = new Proxy(e, {}); p.ZZ_w = 1; const w = e.ZZ_w; p.ZZ_w = 2; return w; }), e.ZZ_w, t(() => Reflect.set(e, "ZZ_k", 5, {})), "ZZ_k" in e, t(() => (e.__proto__ = 5, [typeof e.__proto__, Object.hasOwn(e, "__proto__"), delete e.__proto__])));
+log("child of it", (() => { const o = Object.create(e); o.ZZ_n = 1; return [o.ZZ_n, e.ZZ_n, Object.hasOwn(o, "ZZ_n")]; })(), (() => { const o = { __proto__: e, ZZ_n: 1 }; return [o.ZZ_n, o.ZZ_c]; })());
+log("frozen", t(() => Object.isExtensible(e)), t(() => Object.isFrozen(e)), t(() => Object.freeze(e))[0], t(() => { e.ZZ_after = 1; return e.ZZ_after; }), t(() => Object.seal(e))[0], Reflect.preventExtensions(e));
+const child = `console.log(Object.entries(process.env).filter(([k]) => /^ZZ/.test(k)).sort().map((one) => one.join("=")).join(" "))`;
+const kid = (env) => cp.spawnSync(process.execPath, ["-e", child], { env, encoding: "utf8" }).stdout.trim();
+for (const k of Object.keys(e)) if (/^ZZ/.test(k)) delete e[k];
+e.ZZ_n = 1; e.ZZ_u = undefined;
+log("spawn", kid(undefined), "|", kid(e), "|", kid({ ...e, ZZ_x: undefined, ZZ_y: null, ZZ_z: 3, ZZ_o: { toString: () => "own" } }), "|", t(() => kid({ ZZ_s: Symbol("x") })));
+const inner = "const e = process.env, t = (f) => { try { return f(); } catch (e) { return [e.name, e.code, e.message]; } }; const like = () => Object.entries(e).filter(([k]) => /^ZZ/.test(k)).sort().map((one) => one.join('=')).join(' '); console.log(like()); e.ZZ_n = 6; e.ZZ_in = undefined; console.log(typeof e.ZZ_n, e.ZZ_in, t(() => { e.ZZ_s = Symbol('x'); }), t(() => { e[Symbol('x')] = 1; }), t(() => Object.defineProperty(e, 'ZZ_h', { value: 1 })), t(() => Object.defineProperty(e, 'ZZ_h', { get() {} })), t(() => { Object.defineProperty(e, 'ZZ_i', { value: 1, writable: true, enumerable: true, configurable: true }); return e.ZZ_i; })); console.log(like(), Object.prototype.toString.call(e), Object.keys(e).includes('ZZ_i'), 'ZZ_i' in e, delete e.ZZ_i, 'ZZ_i' in e)";
+const work = (name, options) => new Promise((resolve) => { let w; try { w = new Worker(inner, { eval: true, ...options }); } catch (e) { log(name, e.name, e.code, e.message); return resolve(); } log(name); w.on("error", (e) => log("error", e.message)).on("exit", () => { log("outside", like(process.env).split(" ").sort().join(" "), typeof process.env.ZZ_n); resolve(); }); });
+(async () => {
+  await work("worker", {});
+  await work("worker of its own", { env: { ZZ_n: 5, ZZ_u: undefined, ZZ_0: null, ZZ_o: { toString: () => "own" } } });
+  await work("worker with a symbol", { env: { ZZ_s: Symbol("x") } });
+  await work("worker of process.env", { env: process.env });
+  await work("shared", { env: SHARE_ENV });
+  process.env.ZZ_after = 5; log("after", typeof process.env.ZZ_after, t(() => Object.defineProperty(process.env, "ZZ_h", { value: 1 })), t(() => { process.env.ZZ_s = Symbol("x"); }));
+  process.env = { a: 1 }; log("replaced", process.env);
+})();
+---
+set 5 5 undefined null true own 1,2 5 [ 'string', 'string', 'string', 'string', 'string' ]
+throws [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ] [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ] [ 'RangeError', undefined, 'mine' ] TypeError false false
+other ways 1 2 3 6 61 7 7 5 6 true
+define 1 [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' only accepts a configurable, writable, and enumerable data descriptor"
+] [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' only accepts a configurable, writable, and enumerable data descriptor"
+] [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' does not accept an accessor(getter/setter) descriptor"
+] [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' only accepts a configurable, writable, and enumerable data descriptor"
+] [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' only accepts a configurable, writable, and enumerable data descriptor"
+] true 1 [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' only accepts a configurable, writable, and enumerable data descriptor"
+] false [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ] [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ]
+descriptor { value: '1', writable: true, enumerable: true, configurable: true } undefined true true true
+delete true true undefined false true
+looks false [object Object] object true ZZ_n=61 ZZ_u=undefined ZZ_0=null ZZ_b=true ZZ_o=own ZZ_a=1,2 ZZ_g=5 ZZ_c=1 ZZ_d=2 ZZ_e=3 ZZ_v=7 ZZ_i=1 ZZ_n=61 ZZ_u=undefined ZZ_0=null ZZ_b=true ZZ_o=own ZZ_a=1,2 ZZ_g=5 ZZ_c=1 ZZ_d=2 ZZ_e=3 ZZ_v=7 ZZ_i=1 ZZ_n=61 ZZ_u=undefined ZZ_0=null ZZ_b=true ZZ_o=own ZZ_a=1,2 ZZ_g=5 ZZ_c=1 ZZ_d=2 ZZ_e=3 ZZ_v=7 ZZ_i=1 ZZ_n=61 ZZ_u=undefined ZZ_0=null ZZ_b=true ZZ_o=own ZZ_a=1,2 ZZ_g=5 ZZ_c=1 ZZ_d=2 ZZ_e=3 ZZ_v=7 ZZ_i=1
+for in ZZ_n,ZZ_u,ZZ_0,ZZ_b,ZZ_o,ZZ_a,ZZ_g,ZZ_c,ZZ_d,ZZ_e,ZZ_v,ZZ_i true []
+a receiver [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' only accepts a configurable, writable, and enumerable data descriptor"
+] 1 true false [ 'string', true, true ]
+child of it [ 1, '61', true ] [ 1, '1' ]
+frozen true false TypeError 1 TypeError false
+spawn ZZ_n=1 ZZ_u=undefined | ZZ_n=1 ZZ_u=undefined | ZZ_n=1 ZZ_o=own ZZ_u=undefined ZZ_y=null ZZ_z=3 | [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ]
+worker
+ZZ_n=1 ZZ_u=undefined
+string undefined [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ] [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ] [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' only accepts a configurable, writable, and enumerable data descriptor"
+] [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' does not accept an accessor(getter/setter) descriptor"
+] 1
+ZZ_i=1 ZZ_in=undefined ZZ_n=6 ZZ_u=undefined [object Object] true true true false
+outside ZZ_n=1 ZZ_u=undefined string
+worker of its own
+ZZ_0=null ZZ_n=5 ZZ_o=own ZZ_u=undefined
+string undefined [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ] [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ] [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' only accepts a configurable, writable, and enumerable data descriptor"
+] [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' does not accept an accessor(getter/setter) descriptor"
+] 1
+ZZ_0=null ZZ_i=1 ZZ_in=undefined ZZ_n=6 ZZ_o=own ZZ_u=undefined [object Object] true true true false
+outside ZZ_n=1 ZZ_u=undefined string
+worker with a symbol TypeError undefined Cannot convert a Symbol value to a string
+worker of process.env
+ZZ_n=1 ZZ_u=undefined
+string undefined [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ] [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ] [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' only accepts a configurable, writable, and enumerable data descriptor"
+] [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' does not accept an accessor(getter/setter) descriptor"
+] 1
+ZZ_i=1 ZZ_in=undefined ZZ_n=6 ZZ_u=undefined [object Object] true true true false
+outside ZZ_n=1 ZZ_u=undefined string
+shared
+ZZ_n=1 ZZ_u=undefined
+string undefined [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ] [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ] [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' only accepts a configurable, writable, and enumerable data descriptor"
+] [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' does not accept an accessor(getter/setter) descriptor"
+] 1
+ZZ_i=1 ZZ_in=undefined ZZ_n=6 ZZ_u=undefined [object Object] true true true false
+outside ZZ_in=undefined ZZ_n=6 ZZ_u=undefined string
+after string [
+  'TypeError',
+  'ERR_INVALID_OBJECT_DEFINE_PROPERTY',
+  "'process.env' only accepts a configurable, writable, and enumerable data descriptor"
+] [ 'TypeError', undefined, 'Cannot convert a Symbol value to a string' ]
+replaced { a: 1 }
