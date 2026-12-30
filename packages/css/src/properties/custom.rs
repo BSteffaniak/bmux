@@ -1,7 +1,7 @@
 //! Custom properties, `var()` substitution and cycle detection (CSS Variables Level 1).
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::syntax::{ComponentValue, Function, SimpleBlock, Token, to_css};
 
@@ -54,7 +54,67 @@ pub struct UnparsedValue {
     pub shorthand: Option<ShorthandId>,
 }
 
-type Values = BTreeMap<Arc<str>, Arc<CustomValue>>;
+/// Custom properties with the hash of their name, in the order of the hashes.
+type ByHash = Vec<(u64, Arc<str>, Arc<CustomValue>)>;
+
+/// Custom properties that many elements share.
+#[derive(Debug, Default)]
+struct Shared {
+    values: BTreeMap<Arc<str>, Arc<CustomValue>>,
+    /// The values by the hash of their name, in the order of the hashes, made when the first is
+    /// looked up. Names are long and begin alike, so finding one by comparing them takes long,
+    /// and styles look up as many as there are declarations with `var()`.
+    by_hash: OnceLock<ByHash>,
+}
+
+impl Clone for Shared {
+    fn clone(&self) -> Self {
+        Self {
+            values: self.values.clone(),
+            by_hash: OnceLock::new(),
+        }
+    }
+}
+
+impl Shared {
+    fn get(&self, name: &str) -> Option<&Arc<CustomValue>> {
+        if self.values.len() < 8 {
+            return self.values.get(name);
+        }
+        let by_hash = self.by_hash.get_or_init(|| {
+            let mut all: ByHash = self
+                .values
+                .iter()
+                .map(|(name, value)| (hash(name), Arc::clone(name), Arc::clone(value)))
+                .collect();
+            all.sort_unstable_by_key(|(hash, ..)| *hash);
+            all
+        });
+        let hash = hash(name);
+        let start = by_hash.partition_point(|(other, ..)| *other < hash);
+        by_hash[start..]
+            .iter()
+            .take_while(|(other, ..)| *other == hash)
+            .find(|(_, other, _)| &**other == name)
+            .map(|(.., value)| value)
+    }
+}
+
+/// A hash of `name`, eight bytes at a time.
+fn hash(name: &str) -> u64 {
+    const FACTOR: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mix = |hash: u64, word: u64| {
+        let product = (hash ^ word).wrapping_mul(FACTOR);
+        product ^ (product >> 32)
+    };
+    let (words, rest) = name.as_bytes().as_chunks::<8>();
+    let hash = words.iter().fold(name.len() as u64, |hash, word| {
+        mix(hash, u64::from_le_bytes(*word))
+    });
+    let mut last = [0; 8];
+    last[..rest.len()].copy_from_slice(rest);
+    mix(hash, u64::from_le_bytes(last))
+}
 
 /// Computed custom properties (absent names are the guaranteed-invalid value).
 ///
@@ -63,7 +123,7 @@ type Values = BTreeMap<Arc<str>, Arc<CustomValue>>;
 /// costs what the differences do.
 #[derive(Debug, Clone, Default)]
 pub struct CustomProperties {
-    shared: Arc<Values>,
+    shared: Arc<Shared>,
     /// What is not as in `shared`; `None`: absent.
     changed: BTreeMap<Arc<str>, Option<Arc<CustomValue>>>,
 }
@@ -93,7 +153,7 @@ impl CustomProperties {
 
     /// Makes `name` absent.
     pub fn remove(&mut self, name: &str) {
-        if let Some((name, _)) = self.shared.get_key_value(name) {
+        if let Some((name, _)) = self.shared.values.get_key_value(name) {
             self.changed.insert(Arc::clone(name), None);
         } else {
             self.changed.remove(name);
@@ -102,7 +162,7 @@ impl CustomProperties {
 
     /// The names and values that are there, in the order of the names.
     pub fn iter(&self) -> impl Iterator<Item = (&Arc<str>, &Arc<CustomValue>)> {
-        let mut shared = self.shared.iter().peekable();
+        let mut shared = self.shared.values.iter().peekable();
         let mut changed = self.changed.iter().peekable();
         std::iter::from_fn(move || {
             loop {
@@ -127,10 +187,12 @@ impl CustomProperties {
 
     /// Shares all of it with those that are made from it, if much changed.
     fn settle(&mut self) {
-        if self.changed.len() <= FEW_CHANGES + self.shared.len() / 8 {
+        if self.changed.len() <= FEW_CHANGES + self.shared.values.len() / 8 {
             return;
         }
         let shared = Arc::make_mut(&mut self.shared);
+        shared.by_hash = OnceLock::new();
+        let shared = &mut shared.values;
         for (name, value) in std::mem::take(&mut self.changed) {
             match value {
                 Some(value) => shared.insert(name, value),
@@ -526,14 +588,14 @@ mod tests {
         assert!(Arc::ptr_eq(&child.shared, &root.shared));
         let mut flat = child.clone();
         let changed = std::mem::take(&mut flat.changed);
-        let all = Arc::make_mut(&mut flat.shared);
+        let all = &mut Arc::make_mut(&mut flat.shared).values;
         for (name, value) in changed {
             match value {
                 Some(value) => all.insert(name, value),
                 None => all.remove(&name),
             };
         }
-        assert!(child.iter().eq(flat.shared.iter()));
+        assert!(child.iter().eq(flat.shared.values.iter()));
         assert_eq!(child.iter().count(), 201);
         assert_eq!(child, flat);
         assert_eq!(flat, child);
@@ -555,12 +617,32 @@ mod tests {
     fn many_changes_are_shared_anew() {
         let mut map = CustomProperties::new();
         for index in 0..=FEW_CHANGES {
-            assert!(map.shared.is_empty());
+            assert!(map.shared.values.is_empty());
             map.insert(format!("--{index}").into(), value("1"));
             map.settle();
         }
         assert!(map.changed.is_empty());
-        assert_eq!(map.shared.len(), FEW_CHANGES + 1);
+        assert_eq!(map.shared.values.len(), FEW_CHANGES + 1);
+    }
+
+    /// Names are found by their hash, also after what is shared changed.
+    #[test]
+    fn shared_names_are_found() {
+        let name = |index: usize| format!("--color-{}-{index}", "x".repeat(index % 11));
+        let mut map = CustomProperties::new();
+        for round in 1..4 {
+            for index in 0..round * 100 {
+                map.insert(name(index).into(), value(&format!("{round}px")));
+            }
+            map.remove(&name(7));
+            map.settle();
+            assert!(map.changed.is_empty());
+            for index in 0..400 {
+                let expected = (index < round * 100 && index != 7).then(|| format!("{round}px"));
+                assert_eq!(text(&map, &name(index)), expected, "{round} {index}");
+            }
+        }
+        assert_eq!(text(&map, ""), None);
     }
 
     #[test]

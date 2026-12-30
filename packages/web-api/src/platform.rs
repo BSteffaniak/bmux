@@ -109,6 +109,8 @@ pub struct State {
     pub compile_hooked: bool,
     /// How many scripts that scripts inserted wait for their source.
     pub waiting_scripts: std::cell::Cell<usize>,
+    /// How many images scripts asked for did not come yet.
+    pub waiting_images: std::cell::Cell<usize>,
     /// Whether it asks now (the page turns it on once a policy applies).
     pub compile_active: Rc<std::cell::Cell<bool>>,
     /// The browsing context: its realm, origin, parent and child frames.
@@ -120,6 +122,12 @@ pub struct State {
 }
 
 impl State {
+    /// Whether scripts that scripts inserted, or images they asked for, wait for the network.
+    #[must_use]
+    pub const fn waits_for_loads(&self) -> bool {
+        self.waiting_scripts.get() > 0 || self.waiting_images.get() > 0
+    }
+
     /// The document's current URL.
     #[must_use]
     pub fn url(&self) -> String {
@@ -933,6 +941,7 @@ impl<E: JsEngine> WebPlatform<E> {
             modules,
             document_url: RefCell::new(None),
             waiting_scripts: std::cell::Cell::new(0),
+            waiting_images: std::cell::Cell::new(0),
             compile_hooked,
             compile_active,
             frame,
@@ -1354,13 +1363,14 @@ impl<E: JsEngine> WebPlatform<E> {
         Ok(Some(ScriptProgress::Done))
     }
 
-    /// Whether scripts that scripts inserted, or `import()`s, wait for the network.
+    /// Whether scripts that scripts inserted, images they asked for, or `import()`s, wait for the
+    /// network.
     fn waits_for_scripts(&self) -> bool {
         self.engine.has_waiting_imports()
             || self
                 .documents()
                 .iter()
-                .any(|document| document.waiting_scripts.get() > 0)
+                .any(|document| document.waits_for_loads())
     }
 
     /// How many loads beside the page and its frames have ended.
@@ -1399,7 +1409,8 @@ impl<E: JsEngine> WebPlatform<E> {
         })
     }
 
-    /// Runs inserted scripts whose sources came, each in a turn of its own, and `import()`s.
+    /// Runs inserted scripts whose sources came, each in a turn of its own, tells about images
+    /// that came, and goes on with `import()`s.
     fn run_waiting(&mut self) -> Result<(), Stopped> {
         let arrivals = self.arrivals();
         if arrivals == self.seen_arrivals || !self.waits_for_scripts() {
@@ -1408,7 +1419,7 @@ impl<E: JsEngine> WebPlatform<E> {
         self.seen_arrivals = arrivals;
         for document in self.documents() {
             // (Each runs one of them at least, and those it inserts are new ones.)
-            while document.waiting_scripts.get() > 0 && crate::frames::is_open(&document) {
+            while document.waits_for_loads() && crate::frames::is_open(&document) {
                 let ran = self.turn(|rt, _| {
                     crate::runtime::in_realm(rt, document.frame.realm, || {
                         engine_call(rt, "runArrived", Vec::new()).map(|ran| rt.to_bool(&ran))

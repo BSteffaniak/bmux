@@ -711,7 +711,15 @@ pub trait WebHost {
 
     /// Measure `text` in a CSS `font`.
     fn measure_text(&self, font: &str, text: &str) -> TextMetrics;
-    /// Load and decode an image (`url` resolved against the base).
+    /// Starts to load an image beside the page, unless it did already. Whether
+    /// [`Self::load_image`] gives it without waiting for the network. The default loads nothing
+    /// ahead, so scripts wait for their images.
+    fn load_image_ahead(&self, url: &str) -> bool {
+        let _ = url;
+        true
+    }
+    /// Load and decode an image (`url` resolved against the base). One that cannot be drawn on
+    /// a canvas (an SVG document) has the handle 0.
     ///
     /// # Errors
     ///

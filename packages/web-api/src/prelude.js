@@ -2178,26 +2178,51 @@
     _decoded() {
       if (this._image === undefined) {
         const s = this.getAttribute("src");
+        if (s && !H.imageReady(s)) {
+          if (this._awaits !== s) scheduleImageLoad(this);
+          return null;
+        }
         try { this._image = s ? H.loadImage(s) : null; } catch (e) { this._image = null; }
       }
       return this._image;
     }
-    get complete() { return true; }
+    get complete() {
+      if (this._image !== undefined) return true;
+      const s = this.getAttribute("src");
+      if (!s || H.imageReady(s)) return true;
+      if (this._awaits !== s) scheduleImageLoad(this);
+      return false;
+    }
     get naturalWidth() { const i = this._decoded(); return i ? i[1] : 0; }
     get naturalHeight() { const i = this._decoded(); return i ? i[2] : 0; }
     get width() { const a = this.getAttribute("width"); return a !== null ? parseInt(a, 10) || 0 : this.naturalWidth; }
     set width(v) { this.setAttribute("width", v); }
     get height() { const a = this.getAttribute("height"); return a !== null ? parseInt(a, 10) || 0 : this.naturalHeight; }
     set height(v) { this.setAttribute("height", v); }
-    decode() { return this._decoded() ? Promise.resolve() : Promise.reject(new DOMException("cannot decode", "EncodingError")); }
+    decode() {
+      return new Promise((resolve, reject) => whenImage(this, (ok) => {
+        if (ok) resolve(); else reject(new DOMException("cannot decode", "EncodingError"));
+      }));
+    }
   }
   reflect(HTMLImageElement, ["name", "alt", "crossOrigin", "loading", "decoding", "srcset", "sizes"]);
   htmlClass("img", HTMLImageElement);
+  // What waits for images that did not come yet.
+  const waitingImages = [];
+  // Calls `done` with whether the image can be shown, once that is known, unless it was given
+  // another source by then.
+  function whenImage(img, done) {
+    const src = img.getAttribute("src");
+    const tell = () => { if (img.getAttribute("src") === src) done(!!img._decoded()); };
+    if (!src || H.imageReady(src)) later(tell, 0);
+    else H.imagesWaiting(waitingImages.push({ src, tell }));
+  }
   function scheduleImageLoad(img) {
-    later(() => {
-      const ok = !!img._decoded();
+    img._awaits = img.getAttribute("src");
+    whenImage(img, (ok) => {
+      img._awaits = undefined;
       fire(img, new Event(ok ? "load" : "error"));
-    }, 0);
+    });
   }
   G.Image = function (w, h) {
     const img = G.document.createElement("img");
@@ -2252,7 +2277,8 @@
   }
   // Inserted scripts whose source did not come yet.
   const waitingScripts = [];
-  // Runs the first of them that can run now. Whether one could.
+  // Runs the first of them that can run now, or tells about an image that came. Whether there
+  // was one.
   function runArrived() {
     let isHeld = false;
     for (let i = 0; i < waitingScripts.length; i++) {
@@ -2266,7 +2292,12 @@
       }
       isHeld = isHeld || isOrdered;
     }
-    return false;
+    const came = waitingImages.findIndex((image) => H.imageReady(image.src));
+    if (came < 0) return false;
+    const [image] = waitingImages.splice(came, 1);
+    H.imagesWaiting(waitingImages.length);
+    image.tell();
+    return true;
   }
   function runScriptElement(script) {
     const isHeld = inOrder.has(script[ID]) && waitingScripts.some((other) => inOrder.has(other[ID]));

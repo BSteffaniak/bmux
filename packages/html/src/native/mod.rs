@@ -45,6 +45,7 @@ use bmux_text::font::MonospaceFont;
 
 pub use self::dom::NativeDom;
 use self::dom::ext;
+pub use self::images::svg_image_size;
 use self::images::{Images, Loaded};
 use self::parse::PausingParser;
 use self::style::{Generated, Styles, generated_key};

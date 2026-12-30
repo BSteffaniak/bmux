@@ -1494,6 +1494,13 @@ impl WebHost for PageHost {
         }
     }
 
+    fn load_image_ahead(&self, url: &str) -> bool {
+        self.images.borrow().by_url.contains_key(url)
+            || self
+                .assets
+                .load_ahead(url, bmux_web_fetch::Destination::Image, None)
+    }
+
     fn load_image(&self, url: &str) -> Result<LoadedImage, String> {
         if let Some(&handle) = self.images.borrow().by_url.get(url)
             && let Some(image) = self.images.borrow().get(handle)
@@ -1511,7 +1518,17 @@ impl WebHost for PageHost {
                     .fetch_for(url, bmux_web_fetch::Destination::Image)
             })
             .map_err(|error| error.message)?;
-        let image = decode_image(&bytes).ok_or("the image cannot be decoded")?;
+        let Some(image) = decode_image(&bytes) else {
+            #[cfg(feature = "native")]
+            if let Some(size) = crate::native::svg_image_size(&bytes) {
+                return Ok(LoadedImage {
+                    handle: 0,
+                    width: size.width,
+                    height: size.height,
+                });
+            }
+            return Err("the image cannot be decoded".to_string());
+        };
         if !self.may_grow(image.rgba.len()) {
             return Err(MEMORY_FULL.to_string());
         }

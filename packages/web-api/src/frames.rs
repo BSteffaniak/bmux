@@ -580,6 +580,7 @@ fn new_state(
         // parent's base URL (`inherits_base`).
         document_url: RefCell::new(Some(document.url)),
         waiting_scripts: std::cell::Cell::new(0),
+        waiting_images: std::cell::Cell::new(0),
         compile_hooked: parent.compile_hooked,
         compile_active: Rc::clone(&parent.compile_active),
         frame: FrameInfo {

@@ -830,6 +830,39 @@ fn stylesheets_go_before_scripts_that_can_wait() {
     assert_eq!(asked_for(4), ["a.css", "a.js", "b.js", "m.js"]);
 }
 
+/// Images that scripts ask for come beside the page: it goes on, and hears when they are there.
+#[test]
+fn images_of_scripts_do_not_hold_the_page() {
+    const SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'/>";
+    let site = Site::new(&[("a.svg", SVG), ("b.svg", SVG)], &["a.svg", "b.svg"]);
+    let source = String::from(
+        "<script>window.seen=[];log=(x)=>seen.push(x)</script><img id=here src=b.svg><p>text</p><script>\
+         const image = new Image();\
+         const say = (what) => log(what + ' ' + image.complete + ' ' + image.naturalWidth);\
+         image.onload = () => say('load'); image.onerror = () => say('error');\
+         image.src = 'a.svg'; image.decode().then(() => say('decoded')); say('asked');\
+         const gone = new Image(); gone.onload = () => log('gone'); gone.src = 'a.svg';\
+         gone.src = 'none.svg'; gone.onerror = () => log('none');\
+         const here = document.getElementById('here'); log('here ' + here.complete);\
+         here.onload = () => log('here ' + here.naturalHeight)</script>",
+    );
+    let log = |document: &Document| document.evaluate("seen.join()").unwrap();
+    let document = load(&site, &source, true, &[]);
+    assert!(text(&document).contains("text"));
+    settle(&document, |document| log(document).contains("none"));
+    assert_eq!(log(&document), "asked false 0,here false,none");
+    site.release("a.svg");
+    settle(&document, |document| log(document).contains("decoded"));
+    site.release("b.svg");
+    settle(&document, |document| log(document).contains("here 20"));
+    assert_eq!(
+        log(&document),
+        "asked false 0,here false,none,load true 30,decoded true 30,here 20"
+    );
+    settle(&document, is_quiet);
+    assert_eq!(site.blocking(), Vec::<String>::new());
+}
+
 /// What the document's own `<meta>` elements say holds for what loads ahead of them, too: nothing
 /// is sent that they forbid.
 #[test]

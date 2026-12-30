@@ -23,8 +23,8 @@ pub type Task = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// before it does (on this thread).
 pub type Spawn = Arc<dyn Fn(Task) + Send + Sync>;
 
-/// Loads of one document at the same time.
-const MAX_RUNNING: usize = 24;
+/// Loads of one document at the same time (as many as browsers have over one connection).
+const MAX_RUNNING: usize = 96;
 /// While this many stylesheets and scripts load, images wait: from a server that does not mind
 /// what is urgent, they would take bandwidth from what the page needs first. (Scripts do not
 /// wait for stylesheets, which would cost each a round trip.)

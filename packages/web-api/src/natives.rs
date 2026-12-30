@@ -1657,6 +1657,16 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         s.host.revoke_blob(&a.string(0)?);
         JsResult::Ok(())
     });
+    // imageReady(url): whether `loadImage` need not wait for the network; it loads meanwhile
+    native!("imageReady", |s, rt, a| JsResult::Ok(
+        s.host.load_image_ahead(&s.resolve(&a.string(0)?))
+    ));
+    // imagesWaiting(count): how many images of scripts did not come yet
+    native!("imagesWaiting", |s, rt, a| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // A small count.
+        s.waiting_images.set(a.number(0)?.max(0.0) as usize);
+        JsResult::Ok(())
+    });
     native!("loadImage", |s, rt, a| {
         let url = s.resolve(&a.string(0)?);
         let image = s

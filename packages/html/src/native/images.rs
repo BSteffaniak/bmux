@@ -159,6 +159,15 @@ fn load_svg(bytes: &[u8]) -> Loaded {
     Loaded::Failed
 }
 
+/// The size of the SVG image `bytes`, if it is one: its natural size, or that of replaced
+/// elements without one.
+pub fn svg_image_size(bytes: &[u8]) -> Option<PixelSize> {
+    match load_svg(bytes) {
+        Loaded::Svg(_, size) => Some(size.unwrap_or_else(|| PixelSize::new(300, 150))),
+        _ => None,
+    }
+}
+
 /// The natural size of an SVG document from its root's `width` / `height` (or `viewBox`).
 pub fn svg_size(source: &str) -> Option<PixelSize> {
     let dom = bmux_dom::Dom::parse_html(source.as_bytes(), super::parse::options(false));
