@@ -404,7 +404,24 @@ What else differs from Node:
   `SSL_CERT_DIR` name others, and `NODE_EXTRA_CA_CERTS` more. Without any, only
   `https:` fails. A server that is not trusted gives the codes of Node, such as
   `DEPTH_ZERO_SELF_SIGNED_CERT`.
-- `dispatcher`, `WebSocket` and `EventSource` are not there.
+- `dispatcher` and `EventSource` are not there.
+
+**`WebSocket`**
+
+It connects as `fetch` does: the same permission, proxies, certificates and time to connect.
+
+- Messages are not compressed, and the server is not asked for it.
+- Of the option `headers`, those that start with `Sec-WebSocket-`, `Content-Length` and
+  `Transfer-Encoding` are not sent.
+- Events of the type `error` say in `error` and `message` what is wrong. In Node both are empty.
+- A message may have 128 MiB, or as much as the memory of the script if that is less. A longer one
+  ends the connection with the code 1009 for the server.
+- The next message is read when the listeners of the last have run. What `send` was given waits
+  in the script's memory; `bufferedAmount` says how much.
+- A server has 30 seconds to answer a close; after that the event `close` has the code 1006. Node
+  waits forever.
+- `code` of a `CloseEvent` is a number from 0 to 65535.
+- `http.WebSocket` and `http.CloseEvent` are not there, only the globals.
 
 **`readline`**
 
@@ -679,7 +696,7 @@ model.
 | --------------- | ---------------------------------------------------------------------------- |
 | `read`          | `require`, `import`, `process.loadEnvFile`, `process.chdir`, what `fs` reads |
 | `write`         | what `fs` changes                                                            |
-| `network`       | `fetch`, connections of `net` and `http`, sending with `dgram`, asking for names (`localhost` is free for `dns.lookup`) |
+| `network`       | `fetch`, `WebSocket`, connections of `net` and `http`, sending with `dgram`, asking for names (`localhost` is free for `dns.lookup`) |
 | `listen`        | servers of `net` and `http`, `bind` of `dgram`: each port, or all            |
 | `child_process` | programs of `child_process`, `process.kill` of others, `os.setPriority`      |
 | `worker`        | `Worker` of `worker_threads`                                                |

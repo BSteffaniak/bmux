@@ -1,0 +1,32 @@
+/closes: open  | close 4001 'so' true 3 || close 4001
+/closes-empty: open  | close 1005 '' true 3 || close 
+/closes-1000: open  | close 1000 '' true 3 || close 1000
+/ends: open  | ErrorEvent  0 3 | close 1006 '' false 3 || 
+/resets: open  | 'a' | ErrorEvent  0 3 | close 1006 '' false 3 || 
+/cut: open  | ErrorEvent  0 3 | close 1006 '' false 3 || 
+/ping: open  | 'after' | close 1005 '' true 3 || 10 p1 | close 
+/parts: open  | 'abc' | ArrayBuffer { [Uint8Contents]: <>, [byteLength]: 0 } | close 1005 '' true 3 || 10 in | close 
+/bad-utf8: open  | ErrorEvent  0 3 | close 1006 '' false 3 || close 1007
+/bad-opcode: open  | ErrorEvent  0 3 | close 1006 '' false 3 || close 1002
+/reserved: open  | ErrorEvent  0 3 | close 1006 '' false 3 || close 1002
+/masked: open  | ErrorEvent  0 3 | close 1006 '' false 3 || close 1002
+/continues: open  | ErrorEvent  0 3 | close 1006 '' false 3 || close 1002
+/new-in-parts: open  | ErrorEvent  0 3 | close 1006 '' false 3 || close 1002
+/long-ping: open  | ErrorEvent  0 3 | close 1006 '' false 3 || close 1002
+/ping-in-parts: open  | ErrorEvent  0 3 | close 1006 '' false 3 || close 1002
+/close-1: open  | ErrorEvent  0 3 | close 1006 '' false 3 || close 1002
+/close-bad-code: open  | ErrorEvent  0 3 | close 1006 '' false 3 || close 1002
+/close-bad-utf8: open  | ErrorEvent  0 3 | close 1006 '' false 3 || close 1007
+/many: open  | 'm0' | 'm1' | 'm2' | close 1000 'done' true 3 || close 1000
+/after-close: open  | close 1000 '' true 3 || close 1000
+/refuses: ErrorEvent  0 3 | close 1006 '' false 3 || 
+/wrong-key: ErrorEvent  0 3 | close 1006 '' false 3 || 
+/wrong-upgrade: ErrorEvent  0 3 | close 1006 '' false 3 || 
+/no-protocol: ErrorEvent  0 3 | close 1006 '' false 3 || 
+/other-code: open  | close 4002 'other' true 3 || 
+/echo: open  | close 1005 '' true 3 || 
+/echo: open  | close 1000 '' true 3 || 
+/echo: open a | close 4000 'x' true 3 || 
+/echo: open  | close 1000 'why' true 3 || 
+/echo: ErrorEvent  0 3 | close 1006 '' false 3 || 
+ws://127.0.0.1:1/: ErrorEvent  0 3 | close 1006 '' false 3 || 

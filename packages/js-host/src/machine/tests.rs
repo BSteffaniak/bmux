@@ -537,6 +537,7 @@ fn only_the_machine_uses_the_crates_that_reach_the_system() {
             "trust.rs",
             "usage.rs",
             "watch.rs",
+            "web_sockets.rs",
             "wire.rs",
             "worker.rs"
         ]

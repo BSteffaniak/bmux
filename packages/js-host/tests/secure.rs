@@ -186,6 +186,20 @@ fn extra_certificates_are_trusted() {
                 const get = (options) => new Promise((done) => https.get(url, {{ agent: false, ...options }}, (response) => {{ response.resume(); done(response.statusCode); }}).on('error', (error) => done(error.code)));
                 log(await get(), await get({{ ca: certs.other.cert }}), await get({{ servername: 'x.test' }}));
                 log(await fetch(url).then((response) => response.text(), (error) => error.cause.code));
+                const accept = (q, s) => {{
+                    const key = require('crypto').createHash('sha1').update(q.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+                    s.on('error', () => {{}}).end(`HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ${{key}}\\r\\n\\r\\n`);
+                }};
+                const connect = (port) => new Promise((done) => {{
+                    const socket = new WebSocket(`wss://127.0.0.1:${{port}}/`);
+                    socket.onopen = () => done('open');
+                    socket.onerror = ({{ error }}) => done(error.code);
+                }});
+                log(await connect(server.on('upgrade', accept).address().port));
+                const stranger = https.createServer(certs.own).on('upgrade', accept).listen(0, '127.0.0.1');
+                await events.once(stranger, 'listening');
+                log(await connect(stranger.address().port));
+                stranger.close();
                 server.close();
                 server.closeAllConnections();
             }});"
@@ -196,7 +210,7 @@ fn extra_certificates_are_trusted() {
     if let Some(file) = std::env::var_os(NAME) {
         let tools = std::fs::read_to_string(Path::new(&file).with_extension("js")).unwrap();
         let run = run(&tools);
-        let expected = "200 UNABLE_TO_VERIFY_LEAF_SIGNATURE ERR_TLS_CERT_ALTNAME_INVALID\nhi\n";
+        let expected = "200 UNABLE_TO_VERIFY_LEAF_SIGNATURE ERR_TLS_CERT_ALTNAME_INVALID\nhi\nopen\nDEPTH_ZERO_SELF_SIGNED_CERT\n";
         assert_eq!((run.out.as_str(), run.err.as_str()), (expected, ""));
         return;
     }

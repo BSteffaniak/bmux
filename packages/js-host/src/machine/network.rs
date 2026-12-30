@@ -100,7 +100,7 @@ const fn name_of(kind: io::ErrorKind) -> Option<&'static str> {
     })
 }
 
-fn of_system(kind: &'static str, error: &io::Error) -> Trouble {
+pub(super) fn of_system(kind: &'static str, error: &io::Error) -> Trouble {
     let text = name_of(error.kind()).map_or_else(|| error.to_string(), str::to_string);
     Trouble {
         number: error.raw_os_error().map(|_| disk::error_number(error)),
@@ -109,7 +109,7 @@ fn of_system(kind: &'static str, error: &io::Error) -> Trouble {
 }
 
 /// What `error` is; `step` is what `causeOf` calls the time that was not enough.
-fn trouble(error: &Error, step: &'static str) -> Trouble {
+pub(super) fn trouble(error: &Error, step: &'static str) -> Trouble {
     match error {
         Error::Timeout => Trouble::new("timeout", step),
         Error::Connect(error) if error.raw_os_error().is_some() && !is_of_name(error) => {
@@ -187,6 +187,18 @@ impl Network {
             worker,
             held: Arc::default(),
         })
+    }
+
+    pub(super) const fn client(&self) -> &Client {
+        &self.client
+    }
+
+    pub(super) const fn times(&self) -> Times {
+        self.times
+    }
+
+    pub(super) fn worker(&self) -> &Worker {
+        &self.worker
     }
 
     /// How many bytes work for responses, outside of the script's memory.

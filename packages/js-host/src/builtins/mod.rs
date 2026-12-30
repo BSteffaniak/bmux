@@ -20,6 +20,7 @@ mod sockets;
 pub mod terminals;
 pub mod threads;
 mod tls;
+mod web_sockets;
 mod zlib;
 
 use std::borrow::Cow;
@@ -183,6 +184,10 @@ const SOURCES: &[(&str, &str)] = &[
     ("internal/worker", include_str!("internal/worker.js")),
     ("internal/web-fetch", include_str!("internal/web-fetch.js")),
     (
+        "internal/web-sockets",
+        include_str!("internal/web-sockets.js"),
+    ),
+    (
         "internal/web-streams",
         include_str!("internal/web-streams.js"),
     ),
@@ -292,6 +297,8 @@ pub struct Builtins {
     crypto: Option<Rooted>,
     /// The functions under `fetch`.
     network: Option<Rooted>,
+    /// The functions under `WebSocket`.
+    web_sockets: Option<Rooted>,
     /// The functions under `child_process`.
     children: Option<Rooted>,
     /// The functions under `vm`.
@@ -522,6 +529,9 @@ impl State {
             self.define_kept(rt, object, "zlib", zlib::functions, |all| &mut all.zlib);
             self.define_kept(rt, object, "network", network::functions, |all| {
                 &mut all.network
+            });
+            self.define_kept(rt, object, "webSockets", web_sockets::functions, |all| {
+                &mut all.web_sockets
             });
             self.define_kept(rt, object, "children", children::functions, |all| {
                 &mut all.children

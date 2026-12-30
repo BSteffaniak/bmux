@@ -1,0 +1,115 @@
+1 WebSocket WebSocket function undefined undefined
+WebSocket false true true
+CloseEvent false true true
+CLOSED,true,false,false,false,false
+CLOSING,true,false,false,false,false
+CONNECTING,true,false,false,false,false
+OPEN,true,false,false,false,false
+length,false,false,true,false,false
+name,false,false,true,false,false
+prototype,false,false,false,false,false
+CLOSED,true,false,false,false,false
+CLOSING,true,false,false,false,false
+CONNECTING,true,false,false,false,false
+OPEN,true,false,false,false,false
+binaryType,true,,true,true,true
+bufferedAmount,true,,true,true,false
+close,true,true,true,false,false
+constructor,false,true,true,false,false
+extensions,true,,true,true,false
+onclose,true,,true,true,true
+onerror,true,,true,true,true
+onmessage,true,,true,true,true
+onopen,true,,true,true,true
+protocol,true,,true,true,false
+readyState,true,,true,true,false
+send,true,true,true,false,false
+url,true,,true,true,false
+none !! TypeError TypeError undefined WebSocket constructor: 1 argument required, but 0 found.
+x !! DOMException SyntaxError 12 TypeError: Invalid URL
+ftp://x !! DOMException SyntaxError 12 expected a ws: or wss: url
+ws://x/#a !! DOMException SyntaxError 12 hash
+ws://x/# !! DOMException SyntaxError 12 hash
+protocols '' !! DOMException SyntaxError 12 Invalid Sec-WebSocket-Protocol value
+protocols 'a b' !! DOMException SyntaxError 12 Invalid Sec-WebSocket-Protocol value
+protocols [ 'a', 'a' ] !! DOMException SyntaxError 12 Invalid Sec-WebSocket-Protocol value
+protocols [ 'a', 'A' ] !! DOMException SyntaxError 12 Invalid Sec-WebSocket-Protocol value
+protocols [ 1 ] => 2
+protocols 'a,b' !! DOMException SyntaxError 12 Invalid Sec-WebSocket-Protocol value
+protocols null => 2
+protocols 5 => 2
+x
+new => [ 'ws://127.0.0.1:PORT/a?b%20c', '', '', 0, 'blob', 0, null, null ]
+send early !! DOMException InvalidStateError 11 Sent before connected.
+send nothing !! TypeError TypeError undefined WebSocket.send: 1 argument required, but 0 found.
+send a symbol !! TypeError TypeError undefined Cannot convert a Symbol value to a string
+close 999 !! DOMException InvalidAccessError 15 invalid code
+close 1001 !! DOMException InvalidAccessError 15 invalid code
+close 3000.5 !! DOMException SyntaxError 12 Reason must be less than 123 bytes; received 124
+close 3000 !! DOMException SyntaxError 12 Reason must be less than 123 bytes; received 124
+close 'x' !! DOMException InvalidAccessError 15 invalid code
+close 1000 !! TypeError TypeError undefined Cannot convert a Symbol value to a string
+close 5000 !! DOMException InvalidAccessError 15 invalid code
+close NaN !! DOMException InvalidAccessError 15 invalid code
+close null !! DOMException InvalidAccessError 15 invalid code
+x => 'blob'
+arraybuffer => 'arraybuffer'
+Blob => 'blob'
+handlers => [ null, {} ]
+shown => WebSocket {}
+Event {
+  type: 'open',
+  defaultPrevented: false,
+  cancelable: false,
+  timeStamp
+} false
+8 héé� 4 'ws://127.0.0.1:PORT'  null [] false 0
+4 ArrayBuffer { [Uint8Contents]: <09 01 02 09>, [byteLength]: 4 } 'ws://127.0.0.1:PORT'  null [] false 0
+2 ArrayBuffer { [Uint8Contents]: <01 02>, [byteLength]: 2 } 'ws://127.0.0.1:PORT'  null [] false 0
+4 ArrayBuffer { [Uint8Contents]: <09 01 02 09>, [byteLength]: 4 } 'ws://127.0.0.1:PORT'  null [] false 0
+2 ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 } 'ws://127.0.0.1:PORT'  null [] false 0
+4 ArrayBuffer { [Uint8Contents]: <62 6c 6f 62>, [byteLength]: 4 } 'ws://127.0.0.1:PORT'  null [] false 0
+1 5 1 'ws://127.0.0.1:PORT'  null [] false 0
+4 null 4 'ws://127.0.0.1:PORT'  null [] false 0
+9 undefined 9 'ws://127.0.0.1:PORT'  null [] false 0
+15 [object Object] 15 'ws://127.0.0.1:PORT'  null [] false 0
+0  0 'ws://127.0.0.1:PORT'  null [] false 0
+0 ArrayBuffer { [Uint8Contents]: <>, [byteLength]: 0 } 'ws://127.0.0.1:PORT'  null [] false 0
+70000 xxxxxxxxxxxxxxxxxxxx 70000 'ws://127.0.0.1:PORT'  null [] false 0
+200 xxxxxxxxxxxxxxxxxxxx 200 'ws://127.0.0.1:PORT'  null [] false 0
+Blob { size: 4, type: '' } Uint8Array(4) [ 9, 1, 2, 9 ]
+closing => [ 2, undefined, 0 ]
+CloseEvent {
+  type: 'close',
+  defaultPrevented: false,
+  cancelable: false,
+  timeStamp
+} 3001 bye true true 3
+send late => undefined
+close late => undefined
+0
+0 [object CloseEvent]
+5 r true true
+no type !! TypeError TypeError undefined CloseEvent constructor: 1 argument required, but 0 found.
+/options sec-websocket-version: 13
+sec-websocket-protocol: x, y
+accept: */*
+accept-language: *
+sec-fetch-mode: websocket
+pragma: no-cache
+cache-control: no-cache
+origin: undefined
+x-a: 1
+connection: upgrade
+upgrade: websocket
+/a sec-websocket-version: 13
+sec-websocket-protocol: undefined
+accept: */*
+accept-language: *
+sec-fetch-mode: websocket
+pragma: no-cache
+cache-control: no-cache
+origin: undefined
+x-a: undefined
+connection: upgrade
+upgrade: websocket

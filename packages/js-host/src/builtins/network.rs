@@ -15,7 +15,7 @@ use crate::machine::network::{Ask, Exchange, Head, Network, Trouble};
 use crate::modules::denied;
 
 /// What `causeOf` takes: `[kind, text, number]`.
-fn told(rt: &mut Runtime, trouble: &Trouble) -> Value {
+pub(super) fn told(rt: &mut Runtime, trouble: &Trouble) -> Value {
     let mut all = vec![
         rt.string_value(trouble.kind),
         rt.string_value(&trouble.text),
@@ -27,7 +27,7 @@ fn told(rt: &mut Runtime, trouble: &Trouble) -> Value {
 }
 
 /// The network, if there is room for what works for it.
-fn network(rt: &mut Runtime, state: &State) -> JsResult<Result<Rc<Network>, Failure>> {
+pub(super) fn network(rt: &mut Runtime, state: &State) -> JsResult<Result<Rc<Network>, Failure>> {
     let network = state.machine.network(false);
     if let Ok(network) = &network {
         rt.want_room(network.held())?;
@@ -122,7 +122,8 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
     })
 }
 
-fn pairs(lines: &str) -> Vec<(String, String)> {
+/// The names and values that `lines` has in turn.
+pub(super) fn pairs(lines: &str) -> Vec<(String, String)> {
     let mut lines = lines.split('\n');
     let mut all = Vec::new();
     while let (Some(name), Some(value)) = (lines.next(), lines.next()) {

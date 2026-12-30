@@ -31,6 +31,7 @@ pub mod tls;
 pub mod trust;
 mod usage;
 pub mod watch;
+pub mod web_sockets;
 mod wire;
 mod worker;
 
