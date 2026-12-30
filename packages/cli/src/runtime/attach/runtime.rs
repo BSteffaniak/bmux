@@ -3002,7 +3002,7 @@ use bmux_performance_plugin_api::performance_state;
 use bmux_plugin_sdk::{TypedDispatchClientError, TypedServiceClientError};
 use bmux_sessions_plugin_api::{sessions_commands, sessions_state};
 use bmux_tabs_plugin_api::{tabs_commands, tabs_state};
-use bmux_workspaces_plugin_api::whole_sessions_state_v1;
+use bmux_workspaces_plugin_api::{whole_sessions_list_v1, whole_sessions_state_v1};
 
 fn typed_client_error(error: &TypedServiceClientError) -> ClientError {
     ClientError::ServerError {
@@ -14177,9 +14177,40 @@ const FINAL_PANE_CHOICE_NEW_TAB: &str = "new-tab";
 const FINAL_PANE_CHOICE_QUIT: &str = "quit";
 const FINAL_PANE_CHOICE_CANCEL: &str = "cancel";
 
+/// How near a tab of each workspace is to the attached one: in its workspace, in its session, or
+/// elsewhere.
+fn nearness(
+    view_state: &AttachViewState,
+    tabs: &[bmux_tabs_plugin_api::tabs_list::TabListEntry],
+) -> impl Fn(&bmux_tabs_plugin_api::tabs_list::TabListEntry) -> u8 + use<> {
+    let own = tabs
+        .iter()
+        .find(|entry| Some(entry.id) == view_state.attached_context_id)
+        .map(|entry| entry.workspace_id);
+    let beside = view_state
+        .presentation_events
+        .subscribe_state::<whole_sessions_list_v1::SessionListSnapshot>(
+            &whole_sessions_list_v1::STATE_KIND,
+        )
+        .ok()
+        .and_then(|(known, _)| {
+            let holds_own = |ids: &[Uuid]| own.is_some_and(|own| ids.contains(&own));
+            let mut sessions = known.sessions.iter();
+            let session = sessions.find(|session| holds_own(&session.workspace_ids))?;
+            Some(session.workspace_ids.clone())
+        })
+        .unwrap_or_default();
+    move |entry| match entry.workspace_id {
+        id if Some(id) == own => 0,
+        id if beside.contains(&id) => 1,
+        _ => 2,
+    }
+}
+
 fn next_context_fallback(view_state: &AttachViewState) -> Option<AttachCloseFallback> {
     let current_context = view_state.attached_context_id;
     let windows = view_state.cached_tab_list.as_ref()?;
+    let far = nearness(view_state, &windows.tabs);
     let candidates = windows
         .tabs
         .iter()
@@ -14195,9 +14226,11 @@ fn next_context_fallback(view_state: &AttachViewState) -> Option<AttachCloseFall
                 .is_some_and(|session_id| session_id != view_state.attached_id)
         })
         .collect::<Vec<_>>();
-    if candidates.is_empty() {
-        return None;
-    }
+    let nearest = candidates.iter().map(|entry| far(entry)).min()?;
+    let candidates: Vec<_> = candidates
+        .into_iter()
+        .filter(|entry| far(entry) == nearest)
+        .collect();
     let current_index = current_context.and_then(|id| windows.tabs.iter().position(|w| w.id == id));
     let selected = current_index
         .and_then(|index| {
@@ -32231,6 +32264,64 @@ mod tests {
         }];
 
         assert!(next_context_fallback(&view_state).is_none());
+    }
+
+    /// Closing the last pane of a tab stays in the workspace, then in the session, whichever tab
+    /// comes next in the list.
+    #[test]
+    fn close_fallback_stays_as_near_as_it_can() {
+        use bmux_tabs_plugin_api::tabs_list::{TabListEntry, TabListSnapshot};
+        use bmux_workspaces_plugin_api::whole_sessions_list_v1::{
+            STATE_KIND, SessionEntry, SessionListSnapshot,
+        };
+        let id = Uuid::from_u128;
+        let mut view_state = AttachViewState::new(AttachOpenInfo {
+            context_id: Some(id(1)),
+            session_id: id(101),
+            can_write: true,
+        });
+        let session = |session, workspaces: &[u128]| SessionEntry {
+            id: id(session),
+            name: None,
+            label: String::new(),
+            workspace_ids: workspaces.iter().copied().map(id).collect(),
+        };
+        let sessions = SessionListSnapshot {
+            sessions: vec![session(30, &[20, 21]), session(31, &[22])],
+            revision: 1,
+        };
+        let events = Arc::clone(&view_state.presentation_events);
+        events.register_state_channel::<SessionListSnapshot>(STATE_KIND, sessions);
+        let mut show = |tabs: &[(u128, u128)]| {
+            let entry = |&(tab, workspace): &(u128, u128)| TabListEntry {
+                id: id(tab),
+                name: tab.to_string(),
+                active: tab == 1,
+                workspace: workspace.to_string(),
+                workspace_id: id(workspace),
+            };
+            view_state.cached_tab_list = Some(Arc::new(TabListSnapshot {
+                tabs: tabs.iter().map(entry).collect(),
+                revision: 1,
+            }));
+            let row = |&(tab, _): &(u128, u128)| ContextRow {
+                id: id(tab),
+                name: None,
+            };
+            view_state.cached_contexts = tabs.iter().map(row).collect();
+            let bound = |&(tab, _): &(u128, u128)| ContextSessionBinding {
+                context_id: id(tab),
+                session_id: id(100 + tab),
+            };
+            view_state.cached_context_session_bindings = tabs.iter().map(bound).collect();
+            match next_context_fallback(&view_state).unwrap().target {
+                AttachCloseFallbackTarget::Context { context_id } => context_id,
+                AttachCloseFallbackTarget::Session { .. } => panic!("not a tab"),
+            }
+        };
+        assert_eq!(show(&[(4, 20), (3, 21), (1, 20), (2, 22)]), id(4));
+        assert_eq!(show(&[(3, 21), (1, 20), (2, 22)]), id(3));
+        assert_eq!(show(&[(1, 20), (2, 22)]), id(2));
     }
 
     #[test]

@@ -75,7 +75,7 @@ pub async fn list(cx: &Call, ctx: &NativeCommandContext) -> author::Result<i32> 
             ))
         })?;
     switchy_process::println!(
-        "ID                                   SELF TAB              CONTEXT      FOLLOWING_CLIENT                     GLOBAL"
+        "ID                                   SELF TAB              FOLLOWING_CLIENT                     GLOBAL"
     );
     for client_summary in clients {
         let selected_session = client_summary.selected_session_id.map_or_else(
@@ -84,18 +84,14 @@ pub async fn list(cx: &Call, ctx: &NativeCommandContext) -> author::Result<i32> 
                 sessions
                     .iter()
                     .find(|session| session.id == id)
-                    .map_or_else(
-                        || format!("tab-{}", short_uuid(id)),
-                        typed_session_label,
-                    )
+                    .map_or_else(|| format!("tab-{}", short_uuid(id)), typed_session_label)
             },
         );
-        let selected_context = "-".to_string();
         let following_client = client_summary
             .following_client_id
             .map_or_else(|| "-".to_string(), |id| id.to_string());
         switchy_process::println!(
-            "{:<36} {:<4} {:<16} {:<12} {:<36} {}",
+            "{:<36} {:<4} {:<16} {:<36} {}",
             client_summary.id,
             if client_summary.id == self_id {
                 "yes"
@@ -103,7 +99,6 @@ pub async fn list(cx: &Call, ctx: &NativeCommandContext) -> author::Result<i32> 
                 "no"
             },
             selected_session,
-            selected_context,
             following_client,
             if client_summary.following_global {
                 "yes"

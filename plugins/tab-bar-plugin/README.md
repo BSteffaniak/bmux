@@ -14,7 +14,7 @@ preset = "tab_rail" # "minimal" or "classic"
 tab_label_max_width = "unlimited" # default; or 1..=65535 terminal cells
 tab_template = "{name}"
 show_session_name = false
-show_context_name = false
+show_tab_name = false
 show_mode = true
 show_role = true
 show_follow = true

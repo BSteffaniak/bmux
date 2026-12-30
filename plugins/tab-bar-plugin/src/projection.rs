@@ -874,10 +874,10 @@ fn left_tail(
     {
         values.push(format!("session:{label} ({})", local.session_count));
     }
-    if settings.show_context_name
+    if settings.show_tab_name
         && let Some(label) = local.context_label.as_deref()
     {
-        values.push(format!("ctx:{label}"));
+        values.push(format!("tab:{label}"));
     }
     values_to_segments(values, SegmentKind::Module, &style.module_separator)
 }
@@ -1983,7 +1983,7 @@ mod tests {
     fn local_modes_follow_hint_policy_and_optional_modules() {
         let settings = Settings {
             show_session_name: true,
-            show_context_name: true,
+            show_tab_name: true,
             ..Settings::default()
         };
         let local = AttachLocalPresentationSnapshot {
@@ -2009,7 +2009,7 @@ mod tests {
         .plain_text();
         for expected in [
             "session:session (2)",
-            "ctx:context",
+            "tab:context",
             "SCROLL",
             "FROZEN",
             "read-only",

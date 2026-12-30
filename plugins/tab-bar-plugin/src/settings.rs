@@ -115,7 +115,7 @@ pub fn parse_settings(value: Option<&bmux_toml::Value>) -> Result<Settings, Plug
 
     for (key, target) in [
         ("show_session_name", &mut settings.show_session_name),
-        ("show_context_name", &mut settings.show_context_name),
+        ("show_tab_name", &mut settings.show_tab_name),
         ("show_mode", &mut settings.show_mode),
         ("show_role", &mut settings.show_role),
         ("show_follow", &mut settings.show_follow),

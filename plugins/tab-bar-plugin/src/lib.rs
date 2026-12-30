@@ -62,7 +62,9 @@ use bmux_tab_bar_plugin_api::{notifications_list, questions_list, status_items_l
 use bmux_tabs_plugin_api::{
     personal_view, tabs_commands, tabs_list, tabs_personal_actions, tabs_personal_labels,
 };
-use bmux_workspaces_plugin_api::{whole_sessions_state_v1, workspaces_commands, workspaces_state};
+use bmux_workspaces_plugin_api::{
+    whole_sessions_list_v1, whole_sessions_state_v1, workspaces_commands, workspaces_state,
+};
 use std::time::Duration;
 use switchy_uuid::Uuid;
 
@@ -201,7 +203,7 @@ struct Settings {
     maximum_label_width: Option<u16>,
     label_template: String,
     show_session_name: bool,
-    show_context_name: bool,
+    show_tab_name: bool,
     show_mode: bool,
     show_role: bool,
     show_follow: bool,
@@ -242,7 +244,7 @@ impl Default for Settings {
             maximum_label_width: None,
             label_template: "{name}".to_string(),
             show_session_name: false,
-            show_context_name: false,
+            show_tab_name: false,
             show_mode: true,
             show_role: true,
             show_follow: true,
@@ -287,6 +289,8 @@ struct CompanionState {
     menu_tab_id: Option<Uuid>,
     menu: menu::MenuInput,
     local_presentation: AttachLocalPresentationSnapshot,
+    /// The server's sessions, for the name of the one its tabs are in.
+    sessions: Vec<whole_sessions_list_v1::SessionEntry>,
     live_indicator: Option<live_indicator::LiveIndicator>,
     catalog: tabs_list::TabListSnapshot,
     /// This attachment's projection of its personal view, when it has one;
@@ -338,6 +342,7 @@ impl CompanionState {
             menu_tab_id: None,
             menu: menu::MenuInput::default(),
             local_presentation: AttachLocalPresentationSnapshot::initial(),
+            sessions: Vec::new(),
             live_indicator: None,
             catalog: tabs_list::TabListSnapshot {
                 tabs: Vec::new(),
@@ -465,6 +470,20 @@ impl CompanionState {
                 self.drag_target = None;
             }
         }
+    }
+
+    /// What the terminal tells, with the session its tabs are in.
+    fn shown_presentation(&self) -> AttachLocalPresentationSnapshot {
+        let mut shown = self.local_presentation.clone();
+        let holds = |session: &&whole_sessions_list_v1::SessionEntry| {
+            let own = self.workspace_id;
+            own.is_some_and(|id| session.workspace_ids.contains(&id))
+        };
+        if let Some(session) = self.sessions.iter().find(holds) {
+            shown.session_label = Some(session.label.clone());
+            shown.session_count = self.sessions.len().try_into().unwrap_or(u32::MAX);
+        }
+        shown
     }
 
     fn replace_local_presentation(&mut self, snapshot: AttachLocalPresentationSnapshot) {
@@ -1051,6 +1070,14 @@ impl TabBarPresentation {
                 revision: 0,
             },
         )?;
+        let mut sessions_rx = follow_state(
+            source,
+            whole_sessions_list_v1::STATE_KIND.as_str(),
+            whole_sessions_list_v1::SessionListSnapshot {
+                sessions: Vec::new(),
+                revision: 0,
+            },
+        )?;
         let mut facts_rx = fact_registry.subscribe_changes();
         let mut companion = CompanionState::for_runtime(settings, local_state_dir);
         let mut external_feeds = ExternalFeeds::subscribe(source, &mut companion)?;
@@ -1058,6 +1085,9 @@ impl TabBarPresentation {
         companion
             .workspace_choices
             .clone_from(&workspaces_rx.borrow_and_update().workspaces);
+        companion
+            .sessions
+            .clone_from(&sessions_rx.borrow_and_update().sessions);
         companion.selected_context_id = selection_rx.borrow_and_update().context_id;
         companion.replace_tabs(tabs_rx.borrow_and_update().as_ref().clone());
         companion.replace_local_presentation(local_rx.borrow_and_update().as_ref().clone());
@@ -1076,6 +1106,10 @@ impl TabBarPresentation {
                     result = workspaces_rx.changed() => {
                         if result.is_err() { break; }
                         PresentationUpdate::Workspaces(workspaces_rx.borrow_and_update().workspaces.clone())
+                    }
+                    result = sessions_rx.changed() => {
+                        if result.is_err() { break; }
+                        PresentationUpdate::Sessions(sessions_rx.borrow_and_update().sessions.clone())
                     }
                     result = tabs_rx.changed() => {
                         if result.is_err() { break; }
@@ -1376,6 +1410,7 @@ enum PresentationUpdate {
     Notifications(notifications_list::NotificationSnapshot),
     Questions(questions_list::QuestionSnapshot),
     Indicator(Option<live_indicator::LiveIndicator>),
+    Sessions(Vec<whole_sessions_list_v1::SessionEntry>),
     Workspaces(Vec<workspaces_state::WorkspaceSummary>),
     Tabs(tabs_list::TabListSnapshot),
     Personal(Box<personal_view::PersonalViewProjection>),
@@ -1395,6 +1430,7 @@ fn apply_presentation_update(ui: &UiHandle, update: PresentationUpdate) {
         }
         PresentationUpdate::Questions(snapshot) => companion.question.replace(&snapshot),
         PresentationUpdate::Indicator(indicator) => companion.live_indicator = indicator,
+        PresentationUpdate::Sessions(sessions) => companion.sessions = sessions,
         PresentationUpdate::Workspaces(workspaces) => companion.workspace_choices = workspaces,
         PresentationUpdate::Tabs(snapshot) => companion.replace_tabs(snapshot),
         PresentationUpdate::Personal(projection) => companion.replace_personal(*projection),

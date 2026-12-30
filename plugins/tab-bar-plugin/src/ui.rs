@@ -64,7 +64,7 @@ impl CompanionState {
         let mut interaction = super::projection_interaction(self, &items);
         // The menu is its own surface; keep the tabs and their identities.
         interaction.menu_tab_id = None;
-        let mut local = self.local_presentation.clone();
+        let mut local = self.shown_presentation();
         if cx.width > 0 {
             local.viewport_cols = cx.width;
         }
@@ -92,7 +92,7 @@ impl CompanionState {
         let items = self.shown_status_items();
         let mut interaction = super::projection_interaction(self, &items);
         interaction.menu_tab_id = None;
-        let mut local = self.local_presentation.clone();
+        let mut local = self.shown_presentation();
         if cx.width > 0 {
             local.viewport_cols = cx.width;
         }
@@ -562,7 +562,7 @@ fn editor_paint(
         {
             let draft = projection::editing_entry(tab, Some(state.edit_buffer.text()));
             for (start, length) in
-                projection::name_ranges(&state.settings, &draft, index, &state.local_presentation)
+                projection::name_ranges(&state.settings, &draft, index, &state.shown_presentation())
             {
                 let start = u16::try_from(start).unwrap_or(u16::MAX);
                 let length = u16::try_from(length)
