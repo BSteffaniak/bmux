@@ -1,0 +1,30 @@
+stripTypeScriptTypes 1
+""
+"const a         = 1;"
+"                          "
+"                            import {         C } from 'b'; import D from 'd';\n                           "
+"function f(a        ,\n  b         )       {\n}\n             \n       \nf        (1)"
+"const f = (\n a\n   \n     ) => 1"
+"a            ; a ; a         "
+"let a   \r\nlet b"
+"const é         = '日本'; const b    = 1"
+"         class A {         c = 1;          d         = 2 }"
+"let x = 1\n;(y       )"
+SyntaxError ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX 
+SyntaxError ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX 
+SyntaxError ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX 
+SyntaxError ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX 
+SyntaxError ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX 
+SyntaxError ERR_INVALID_TYPESCRIPT_SYNTAX 
+SyntaxError ERR_INVALID_TYPESCRIPT_SYNTAX 
+"let x        "
+"const a    = 1\n\n//# sourceURL=x.ts"
+TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+TypeError ERR_INVALID_ARG_VALUE The property 'options.mode' must be one of: 'strip', 'transform'. Received 'x'
+TypeError ERR_INVALID_ARG_TYPE The "options.sourceUrl" property must be of type string. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.sourceMap" property must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_VALUE The property 'options.sourceMap' must be one of: false, undefined. Received true
+1

@@ -1,0 +1,19 @@
+const strip = require("module").stripTypeScriptTypes;
+const show = (...args) => {
+  try {
+    console.log(JSON.stringify(strip(...args)));
+  } catch (error) {
+    console.log(error.name, error.code, error.code.includes("TYPESCRIPT") ? "" : error.message);
+  }
+};
+console.log(strip.name, strip.length);
+for (const code of [
+  "", "const a: number = 1;", "namespace A { type x = 1 }", "import type { A } from 'a'; import { type B, C } from 'b'; import D from 'd';\nexport type { E } from 'e';",
+  "function f(a: number,\n  b?: string): void {\n}\ninterface X {\n a: 1 }\nf<string>(1)", "const f = (\n a\n): \nnumber => 1", "a satisfies B; a!; a as const", "let a: 1\r\nlet b",
+  "const é: string = '日本'; const b: 1 = 1", "abstract class A { private c = 1; readonly d: number = 2 }", "let x = 1\n;(y as any)",
+  "enum A { B }", "namespace A { export const x = 1 }", "class A { constructor(public a) {} }", "import a = require('a')", "export = 1", "const a: = 1", "const a = <b>1</b>",
+]) show(code);
+show("let x: string", { mode: "strip", sourceMap: false });
+show("const a: 1 = 1", { sourceUrl: "x.ts" });
+for (const args of [[], [1], ["1", 1], ["1", null], ["1", { mode: "x" }], ["1", { sourceUrl: 1 }], ["1", { sourceMap: 1 }], ["1", { sourceMap: true }]]) show(...args);
+console.log(new Function(`${strip("enum A { B = 1 }\nconst a: number = A.B;", { mode: "transform" })}; return a`)());

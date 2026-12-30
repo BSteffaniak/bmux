@@ -297,6 +297,10 @@ What else differs from Node:
 
 - Compiled code is not kept (`enableCompileCache()` says it is disabled), and
   loader hooks in a thread (`register`) do not exist.
+- `stripTypeScriptTypes` erases what [`bmux_ts`](../ts/README.md) does. It has the
+  errors of Node, but some of their messages are others, decorators are refused in the
+  mode `strip`, a `;` may stand where a member of a class was, code in the mode `transform` stays on its lines, and there are no source
+  maps.
 - `registerHooks` works for `require`, `import`, `require.resolve`,
   `import.meta.resolve` and, from `--require` and `--import`, for the program itself.
   - What a hook loads for itself goes past it, to those that do not run just then. In

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use bmux_js::host::Rooted;
+use bmux_js::module::ModuleFailure;
 use bmux_js::{Gc, JsResult, Runtime, Value};
 use bmux_js_resolve::{FileKind, NAMES, Resolved, WITH_SCHEME, shown, url_to_path};
 use switchy_url::Url;
@@ -13,7 +14,8 @@ use crate::access::Need;
 use crate::commonjs::quoted;
 use crate::host::State;
 use crate::machine::{self, Failure};
-use crate::modules::denied;
+use crate::modules::{denied, exception};
+use crate::typescript::Code;
 
 fn list(rt: &mut Runtime, values: Vec<Value>) -> Value {
     Value::Object(rt.new_array(values))
@@ -448,6 +450,28 @@ fn define_modules(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         let options = own.test_options.borrow();
         let words = options.iter().map(|word| rt.string_value(word)).collect();
         Ok(list(rt, words))
+    });
+    // `(code)`: the JavaScript of TypeScript, and whether there is more in it than blanks and
+    // brackets that moved into them.
+    rt.define_function(natives, "eraseTypes", 1, |rt, _, args| {
+        let code = text(rt, args, 0)?;
+        match Code::typescript(code, true) {
+            Ok(code) => {
+                let length = |text: &str| text.encode_utf16().count();
+                let is_other = length(code.source()) != length(code.javascript());
+                let is_changed = code.has_generated_code() && is_other;
+                let javascript = rt.string_value(code.javascript());
+                Ok(list(rt, vec![javascript, Value::Bool(is_changed)]))
+            }
+            Err(error) => {
+                let failure = ModuleFailure {
+                    class: "SyntaxError",
+                    message: error.message,
+                    code: Some("ERR_INVALID_TYPESCRIPT_SYNTAX"),
+                };
+                Err(exception(rt, &failure))
+            }
+        }
     });
     // The path that a `file:` URL names.
     rt.define_function(natives, "urlToPath", 1, |rt, _, args| {

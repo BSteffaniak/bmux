@@ -1,7 +1,7 @@
 // Node's `module`: the class of the loader (commonjs.js) with the functions around it.
 (function (natives, require, process) {
   "use strict";
-  const { invalidValue, wantString } = require("internal/errors");
+  const { fail, invalidType, invalidValue, wantBoolean, wantOneOf, wantString } = require("internal/errors");
   const { Module, createRequire } = natives.loader();
 
   Module.registerHooks = function (hooks) { return require("internal/module-hooks").registerHooks(hooks); };
@@ -40,6 +40,22 @@
       if (natives.isFile(file)) return file;
       if (directory === path.dirname(directory)) return undefined;
     }
+  };
+
+  Module.stripTypeScriptTypes = function stripTypeScriptTypes(code, options = { __proto__: null }) {
+    wantString(code, "code");
+    if (options === null || typeof options !== "object") throw invalidType("options", "object", options);
+    const { mode = "strip", sourceUrl = "", sourceMap = false } = options;
+    wantOneOf(mode, "options.mode", ["strip", "transform"]);
+    wantString(sourceUrl, "options.sourceUrl");
+    wantBoolean(sourceMap, "options.sourceMap");
+    if (sourceMap && mode === "strip") throw invalidValue("options.sourceMap", sourceMap, "must be one of: false, undefined");
+    if (sourceMap) throw fail(Error, "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM", "Source maps are not made here. Lines stay where they are, and columns up to the first enum or the like");
+    const [javascript, isChanged] = natives.eraseTypes(code);
+    if (isChanged && mode === "strip") {
+      throw fail(SyntaxError, "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX", "TypeScript that stands for code (an enum, a namespace, a parameter property, import =, export =) and decorators are not supported in strip-only mode");
+    }
+    return sourceUrl === "" ? javascript : `${javascript}\n\n//# sourceURL=${sourceUrl}`;
   };
 
   // Compiled code is not kept between runs.
