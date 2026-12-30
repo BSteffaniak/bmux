@@ -450,6 +450,56 @@ fn rotated_edges_over(renderer: &mut NativeRenderer, backdrop: fn(&mut PaintCx<'
     );
 }
 
+/// A picture shrunk onto whole cells covers their pixels to the last: nothing of what lies
+/// under it shows at its edges, wherever they fall between two pixels.
+#[test]
+fn a_picture_on_cell_borders_covers_its_cells() {
+    let Some(mut renderer) = renderer() else {
+        return;
+    };
+    let area = area(&renderer);
+    let blue = PictureRecording::new(Rect::new(0, 0, 12, 6))
+        .record(|cx| {
+            let whole = LocalRect::new(0, 0, 12, 6);
+            cx.fill(whole, " ", Style::new().bg(Color::Blue));
+        })
+        .unwrap();
+    let [cw, ch] = renderer.cell_size();
+    for row in 0..8_u8 {
+        let half = [0.5, 0.0, 5.0, 0.0, 0.5, f64::from(row), 0.0, 0.0, 1.0];
+        let half = Projection::from_matrix(half).unwrap();
+        let native = prepare(area, crate::PICTURE_CAPABILITIES, |cx| {
+            let red = Style::new().bg(Color::Red);
+            cx.fill(LocalRect::terminal(area), " ", red);
+            cx.draw_picture_projected(&blue, &half).unwrap();
+        });
+        assert_eq!(native.native_pictures().len(), 1);
+        renderer.present_shared(native).unwrap();
+        let drawn = renderer.readback().unwrap();
+        let grid = Grid::window([cw, ch]);
+        let (left, right) = (grid.left(5.0) as u32, grid.left(11.0) as u32);
+        let top = f32::from(row);
+        let (top, bottom) = (grid.top(top) as u32, grid.top(top + 3.0) as u32);
+        let inside = pixel(&drawn, left + 9, top + 9);
+        // As good as the same: filtering rounds.
+        let same = |x: u32, y: u32| {
+            let near = |(one, other): (u8, u8)| one.abs_diff(other) <= 2;
+            let seen = pixel(&drawn, x, y);
+            let same = seen.into_iter().zip(inside).all(near);
+            assert!(same, "row {row}: {seen:?}, not {inside:?} at {x},{y}");
+        };
+        for x in left..right {
+            same(x, top);
+            same(x, bottom - 1);
+        }
+        for y in top..bottom {
+            same(left, y);
+            same(right - 1, y);
+        }
+        assert_ne!(pixel(&drawn, right, top), inside);
+    }
+}
+
 /// Picture textures are mipmapped: a card of one-cell stripes shrunk to a sixteenth shows a
 /// mid grey (its stripes averaged), not scattered texels of either colour.
 #[test]

@@ -3179,7 +3179,8 @@ struct Out { @builtin(position) position: vec4<f32> };
 /// mip chain with the derivatives of that map. It draws nothing behind the horizon or outside
 /// the picture, where the cell under it shows, and covers the pixels its edge crosses by how
 /// far inside they lie (the distance to the edge in pixels, from the same derivatives), so
-/// the picture's edges are antialiased over what lies under it.
+/// the picture's edges are antialiased over what lies under it. One that ends on cell borders
+/// covers whole pixels, as the cells it replaces do.
 const PICTURE_SHADER: &str = r#"
 struct Out { @builtin(position) position: vec4<f32>, @location(0) @interpolate(flat) color: vec4<f32> };
 @vertex fn vs(@builtin(vertex_index) index: u32, @location(0) rect: vec4<f32>, @location(2) color: vec4<f32>) -> Out {
@@ -3203,7 +3204,8 @@ struct PictureMap { c0: vec4<f32>, c1: vec4<f32>, c2: vec4<f32> };
     let texel = textureSampleGrad(picture, picture_sampler, min(uv, extent), dx, dy);
     let per_pixel = max(vec2<f32>(length(vec2<f32>(dx.x, dy.x)), length(vec2<f32>(dx.y, dy.y))), vec2<f32>(1e-12));
     let inside = min(uv, extent - uv) / per_pixel;
-    let coverage = clamp(min(inside.x, inside.y) + 0.5, 0.0, 1.0);
+    let smooth_edge = clamp(min(inside.x, inside.y) + 0.5, 0.0, 1.0);
+    let coverage = select(smooth_edge, 1.0, map.c2.w > 0.0);
     if (q.z <= 0.0 || coverage <= 0.0) { discard; }
     return texel * i.color * coverage;
 }

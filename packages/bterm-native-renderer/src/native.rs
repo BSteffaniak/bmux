@@ -42,7 +42,8 @@ pub(crate) struct NativeQuad {
     /// Frame pixel (centre) to texture coordinate, homogeneous: `q = c0 * x + c1 * y + c2`,
     /// `uv = q.xy / q.z`, in front of the horizon where `q.z > 0`. Columns of a 3x3 matrix
     /// padded to `vec4`; the padding of the first two holds the picture's extent in texture
-    /// coordinates (`c0.w`, `c1.w`), past which the texture holds no picture.
+    /// coordinates (`c0.w`, `c1.w`), past which the texture holds no picture, and that of the
+    /// last is 1 where the picture ends on cell borders ([`fills_cells`]).
     pub uv_map: [[f32; 4]; 3],
     /// The texture's size in pixels.
     pub texture: [u32; 2],
@@ -235,8 +236,28 @@ pub(crate) fn uv_map_scaled(
     Some([
         [map[0], map[3], map[6], extent[0]],
         [map[1], map[4], map[7], extent[1]],
-        [map[2], map[5], map[8], 0.0],
+        [
+            map[2],
+            map[5],
+            map[8],
+            f32::from(u8::from(fills_cells(&matrix, bounds))),
+        ],
     ])
+}
+
+/// Whether every edge of a picture with `bounds` lies on a border of the frame's cells. Its
+/// edges are where theirs are then: blended, they would show the cells it replaces.
+fn fills_cells(matrix: &[f64; 9], bounds: Rect) -> bool {
+    let whole = |value: f64| (value - value.round()).abs() < 1e-6;
+    let edges = |scale: f64, offset: f64, from: u16, to: u16| {
+        [from, to]
+            .into_iter()
+            .all(|at| whole(f64::from(at).mul_add(scale, offset)))
+    };
+    [matrix[1], matrix[3], matrix[6], matrix[7]] == [0.0; 4]
+        && matrix[8] == 1.0
+        && edges(matrix[0], matrix[2], bounds.x, bounds.right())
+        && edges(matrix[4], matrix[5], bounds.y, bounds.bottom())
 }
 
 /// Where `uv_map` sends the frame pixel `point` (a pixel centre): the texture coordinate, or
