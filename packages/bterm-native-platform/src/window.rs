@@ -550,6 +550,10 @@ impl<A: WindowApplication> ApplicationHandler<()> for Host<A> {
             return;
         }
         if self.window.is_none() {
+            #[cfg(target_os = "macos")]
+            if let Err(error) = crate::low_memory::keep_running() {
+                eprintln!("bterm: macOS may suspend this window when memory runs out: {error}");
+            }
             match event_loop.create_window(self.options.attributes()) {
                 Ok(window) => self.window = Some(Arc::new(window)),
                 Err(err) => {

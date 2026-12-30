@@ -35,6 +35,10 @@ the key encoder, never both. Preedit is presentation-only; IME commits are not
 paste events. `ime::ImeCursorArea` supplies a physical candidate rectangle only
 for the matching committed presentation revision.
 
+On macOS the host opts out of being suspended when memory and swap run out, as
+`NSApplication` otherwise has it: a suspended window stays frozen even after
+memory is free again.
+
 Accessibility exports committed visible semantics using physical cell geometry;
 generation-fenced actions return through normal interaction routing. Clipboard
 ownership is application-lived, separate from selection and terminal query

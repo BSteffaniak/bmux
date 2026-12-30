@@ -9011,6 +9011,7 @@ dependencies = [
  "bmux_frontend_runtime",
  "bmux_perf_telemetry",
  "bmux_tui",
+ "libc",
  "raw-window-handle",
  "switchy_error_derive",
  "winit",

@@ -719,6 +719,17 @@ os.unlink({str(heard)!r})
         wait("the end of that program", lambda: self.running() and not heard.exists(), 10)
         return "up, down, left and right reach a program as such"
 
+    def low_memory(self):
+        """macOS suspends applications when memory runs out, unless they opt out of it."""
+        info = (ctypes.c_uint32 * 34)()  # struct proc_bsdinfo, whose flags come first
+        library = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+        got = library.proc_pidinfo(self.process.pid, 3, ctypes.c_uint64(0), info, ctypes.sizeof(info))
+        if got != ctypes.sizeof(info):
+            raise Failed(f"proc_pidinfo: {os.strerror(ctypes.get_errno())}")
+        if info[0] & 0x600:  # PROC_FLAG_PC_MASK
+            raise Failed(f"macOS would throttle, suspend or end it (flags {info[0]:#x})")
+        return ""
+
     def resizing(self):
         width, height = self.desktop.rectangle()[2:]
         self.desktop.resize(width * 2 // 3, height * 2 // 3)
@@ -782,6 +793,7 @@ os.unlink({str(heard)!r})
                ("a part that was covered is drawn again", self.exposing),
                ("the wheel scrolls the way it is turned", self.scrolling)]
               if kind is LinuxDesktop else []),
+            *([("bterm keeps running when memory runs out", self.low_memory)] if MACOS else []),
             ("a smaller window resizes the shell", self.resizing),
             ("closing the window and stopping the server leave nothing", self.closing),
             ("no log has a panic", self.no_panics),

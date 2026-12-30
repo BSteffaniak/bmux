@@ -25,6 +25,9 @@ raw-window-handle = { workspace = true }
 switchy_error_derive = { workspace = true }
 winit = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = { workspace = true }
+
 [features]
 default = []
 fail-on-warnings = [

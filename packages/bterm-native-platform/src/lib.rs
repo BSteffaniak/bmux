@@ -6,6 +6,8 @@ pub mod clipboard;
 pub mod geometry;
 pub mod ime;
 pub mod input;
+#[cfg(target_os = "macos")]
+mod low_memory;
 pub mod stats;
 mod window;
 
