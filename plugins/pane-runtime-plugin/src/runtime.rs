@@ -16150,10 +16150,10 @@ struct ForegroundTarget {
 }
 
 /// Whether a snapshot would now save another command or directory of one of
-/// `targets` than it last did. Only of panes whose shell does not report them.
-/// The machine's processes are read once for all, and only if there is such a pane.
+/// `targets` than it last did. Only of panes whose shell does not report them, all
+/// in one look ([`inspect_jobs_with`]), and only if there is such a pane.
 async fn saves_something_else(targets: &[&ForegroundTarget]) -> bool {
-    let unreported = targets
+    let (jobs, states): (Vec<_>, Vec<_>) = targets
         .iter()
         .filter(|target| {
             !target.launched
@@ -16163,48 +16163,34 @@ async fn saves_something_else(targets: &[&ForegroundTarget]) -> bool {
                     .is_ok_and(|state| state.is_inspected() && state.observed_cwd.is_none())
         })
         .filter_map(|target| {
-            let group = (*target.own_group.lock().ok()?)?;
-            let process_id = target.process_id.lock().ok().and_then(|id| *id);
-            Some((
-                group,
-                process_id,
-                target.shell.clone(),
-                Arc::clone(&target.resurrection_state),
-            ))
+            let job = PaneJob {
+                process_id: target.process_id.lock().ok().and_then(|id| *id),
+                process_group_id: Some((*target.own_group.lock().ok()?)?),
+                start_identity: None,
+                shell: target.shell.clone(),
+            };
+            Some((job, Arc::clone(&target.resurrection_state)))
         })
-        .collect::<Vec<_>>();
-    if unreported.is_empty() {
+        .unzip();
+    if jobs.is_empty() {
         return false;
     }
     bmux_plugin_sdk::rt::spawn_blocking(move || {
-        let groups = crate::platform::ProcessGroups::read();
-        unreported
-            .into_iter()
-            .any(|(group, process_id, shell, resurrection_state)| {
-                groups
-                    .members(group)
-                    .ok()
-                    .and_then(|entries| {
-                        // Bounded: a directory on a stalled filesystem must not hold up the
-                        // other panes, whose foregrounds the same task follows.
-                        bounded_directory_probe(foreground_probes(), INSPECTION_LIMIT, move || {
-                            inspect_process_group_entries_with_resolver(
-                                &entries,
-                                group,
-                                process_id,
-                                &shell,
-                                resolve_process_working_directory,
-                            )
-                        })
-                        .ok()
-                        .flatten()
-                    })
-                    .is_some_and(|inspection| {
-                        resurrection_state
-                            .lock()
-                            .is_ok_and(|state| state.differs_from(&inspection))
-                    })
+        inspect_jobs_with(
+            jobs,
+            foreground_probes,
+            INSPECTION_LIMIT,
+            inspect_pane_job,
+        )
+        .into_iter()
+        .zip(states)
+        .any(|(inspection, state)| {
+            inspection.is_some_and(|inspection| {
+                state
+                    .lock()
+                    .is_ok_and(|state| state.differs_from(&inspection))
             })
+        })
     })
     .await
     .unwrap_or(false)
@@ -16581,14 +16567,19 @@ struct PaneJob {
 /// A directory on a filesystem that hangs costs [`INSPECTION_LIMIT`] and its
 /// own pane's answer, not those of the panes after it.
 fn inspect_jobs(jobs: Vec<PaneJob>) -> Vec<Option<ProcessInspectionResult>> {
-    inspect_jobs_with(jobs, directory_probes, INSPECTION_LIMIT, |groups, job| {
-        inspect_process_group_command_and_cwd(
-            groups,
-            job.process_group_id,
-            job.process_id,
-            &job.shell,
-        )
-    })
+    inspect_jobs_with(jobs, directory_probes, INSPECTION_LIMIT, inspect_pane_job)
+}
+
+fn inspect_pane_job(
+    groups: &crate::platform::ProcessGroups,
+    job: &PaneJob,
+) -> Option<ProcessInspectionResult> {
+    inspect_process_group_command_and_cwd(
+        groups,
+        job.process_group_id,
+        job.process_id,
+        &job.shell,
+    )
 }
 
 fn inspect_jobs_with<A>(
