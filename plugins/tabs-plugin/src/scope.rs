@@ -14,7 +14,7 @@ use super::{
 use bmux_contexts_plugin_api::contexts_bindings_v1;
 use bmux_contexts_plugin_api::contexts_state::{ContextSelector, ContextSummary};
 use bmux_sessions_plugin_api::sessions_state;
-use bmux_workspaces_plugin_api::whole_sessions_state_v1;
+use bmux_workspaces_plugin_api::whole_sessions_state_v1::{self, SessionSummary};
 use std::collections::BTreeSet;
 use switchy_uuid::Uuid;
 
@@ -31,6 +31,8 @@ pub enum Within {
     Session {
         name: String,
         tabs: Vec<Uuid>,
+        /// Its first workspace, for a tab when it has none.
+        workspace: Option<Uuid>,
     },
 }
 
@@ -43,6 +45,14 @@ impl Within {
     pub fn latest(&self) -> Option<Uuid> {
         match self {
             Self::Session { tabs, .. } => tabs.first().copied(),
+            Self::Everywhere | Self::Runtime(_) => None,
+        }
+    }
+
+    /// The workspace for a first tab in it, when it says that.
+    pub const fn first_workspace(&self) -> Option<Uuid> {
+        match self {
+            Self::Session { workspace, .. } => *workspace,
             Self::Everywhere | Self::Runtime(_) => None,
         }
     }
@@ -122,12 +132,19 @@ pub async fn whole_session(caller: &impl Host, value: &str) -> Result<Within, St
         .await
         .map_err(|error| typed_service_error("whole-sessions-state-v1/list-sessions", error))?
         .map_err(|error| format!("listing sessions failed: {error:?}"))?;
+    let named = |session: &&SessionSummary| {
+        Some(session.id) == id || (name.is_some() && session.name == name)
+    };
+    let labelled = |session: &&SessionSummary| Some(&session.label) == name.as_ref();
     sessions
-        .into_iter()
-        .find(|session| Some(session.id) == id || (name.is_some() && session.name == name))
+        .iter()
+        .find(named)
+        .or_else(|| sessions.iter().find(labelled))
+        .cloned()
         .map(|session| Within::Session {
             name: value.to_string(),
             tabs: session.tab_ids,
+            workspace: session.workspace_ids.first().copied(),
         })
         .ok_or_else(|| format!("there is no session '{value}'"))
 }
@@ -275,7 +292,7 @@ pub async fn target(
             Within::Runtime(runtime) => *runtime,
             Within::Everywhere => resolve_session_id(caller, None)
                 .await
-                .map_err(|error| format!("no active tab: {error}; pass --session SESSION"))?,
+                .map_err(|error| format!("no active tab: {error}; name a tab or a session"))?,
         };
         let tab = active_tab(caller, runtime).await?;
         return Ok(context_selector_by_id(tab.id));

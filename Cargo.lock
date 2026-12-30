@@ -7194,6 +7194,7 @@ dependencies = [
  "bmux_terminal_grid",
  "bmux_toml",
  "bmux_unicode_segmentation",
+ "bmux_workspaces_plugin_api",
  "libc",
  "serde",
  "serde_json",

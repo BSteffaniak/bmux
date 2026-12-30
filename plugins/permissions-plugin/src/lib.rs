@@ -1411,7 +1411,7 @@ async fn resolve_override_scope(
         }
         "session_context" => {
             let session = session
-                .ok_or_else(|| "--session is required for scope=session_context".to_string())?;
+                .ok_or_else(|| "--tab is required for scope=session_context".to_string())?;
             let context = context
                 .ok_or_else(|| "--context is required for scope=session_context".to_string())?;
             Ok((

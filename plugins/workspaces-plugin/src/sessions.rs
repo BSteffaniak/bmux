@@ -46,10 +46,17 @@ fn grouped(records: &[WorkspaceRecord]) -> Vec<SessionEntry> {
             .iter_mut()
             .find(|entry| entry.id == record.session.id)
         {
-            Some(entry) => entry.workspace_ids.push(record.id),
+            Some(entry) => {
+                entry.workspace_ids.push(record.id);
+                if entry.name.is_none() {
+                    entry.label.push_str(", ");
+                    entry.label.push_str(&record.name);
+                }
+            }
             None => sessions.push(SessionEntry {
                 id: record.session.id,
                 name: record.session.name.clone(),
+                label: record.session.name.as_ref().unwrap_or(&record.name).clone(),
                 workspace_ids: vec![record.id],
             }),
         }
@@ -78,13 +85,13 @@ fn resolve(
 ) -> Result<SessionEntry, WorkspaceCommandError> {
     let sessions = grouped(records);
     let by_id = |entry: &&SessionEntry| Some(entry.id) == selector.id;
-    let by_name = |entry: &&SessionEntry| {
-        selector.name.is_some() && entry.name.as_deref() == selector.name.as_deref()
-    };
+    let by_name = |entry: &&SessionEntry| selector.name.is_some() && entry.name == selector.name;
+    let by_label = |entry: &&SessionEntry| Some(&entry.label) == selector.name.as_ref();
     sessions
         .iter()
         .find(by_id)
         .or_else(|| sessions.iter().find(by_name))
+        .or_else(|| sessions.iter().find(by_label))
         .cloned()
         .ok_or(WorkspaceCommandError::NotFound)
 }
@@ -139,6 +146,7 @@ pub async fn list(
             active: active.is_some_and(|id| entry.workspace_ids.contains(&id)),
             id: entry.id,
             name: entry.name,
+            label: entry.label,
             workspace_ids: entry.workspace_ids,
         })
         .collect())
@@ -151,10 +159,8 @@ fn free_session_name(
     own: Option<Uuid>,
 ) -> Result<String, WorkspaceCommandError> {
     let name = validate_name(name)?;
-    let taken = |record: &WorkspaceRecord| {
-        Some(record.session.id) != own && record.session.name.as_ref() == Some(&name)
-    };
-    if records.iter().any(taken) {
+    let taken = |entry: &SessionEntry| Some(entry.id) != own && entry.label == name;
+    if grouped(records).iter().any(taken) {
         return Err(WorkspaceCommandError::InvalidName {
             reason: format!("there is a session named '{name}'"),
         });
@@ -531,13 +537,15 @@ fn tell(sessions: &[SessionSummary], json: bool) -> Result<(), String> {
         switchy_process::println!("{text}");
         return Ok(());
     }
+    let counted =
+        |count: usize, one: &str| format!("{count} {one}{}", if count == 1 { "" } else { "s" });
     for session in sessions {
         switchy_process::println!(
-            "{}\t{}\t{} workspaces\t{} tabs{}",
+            "{}\t{}\t{}\t{}{}",
             session.id,
-            session.name.as_deref().unwrap_or("-"),
-            session.workspace_ids.len(),
-            session.tab_ids.len(),
+            session.label,
+            counted(session.workspace_ids.len(), "workspace"),
+            counted(session.tab_ids.len(), "tab"),
             if session.active { "\there" } else { "" }
         );
     }

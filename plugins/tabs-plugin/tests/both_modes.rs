@@ -35,6 +35,7 @@ use bmux_tabs_plugin_api::tabs_commands::{
 };
 use bmux_tabs_plugin_api::tabs_personal_views::{self, PersonalViewError};
 use bmux_tabs_plugin_api::{tabs_catalog_v1, tabs_list, tabs_session_commands, tabs_state};
+use bmux_workspaces_plugin_api::whole_sessions_state_v1;
 use bmux_workspaces_plugin_api::workspaces_state::{
     self, WorkspaceQueryError, WorkspaceSelector, WorkspaceSummary,
 };
@@ -302,6 +303,32 @@ impl workspaces_state::v1::WorkspacesState for FakeWorkspaces {
     }
 }
 
+/// Whole sessions fake: one for each tab.
+struct FakeWholeSessions(FakeContexts);
+
+const fn whole_of(tab: Uuid) -> Uuid {
+    Uuid::from_u128(tab.as_u128() | 1 << 100)
+}
+
+impl whole_sessions_state_v1::v1::WholeSessionsStateV1 for FakeWholeSessions {
+    async fn list_sessions(
+        &self,
+        _cx: &Call,
+    ) -> author::Result<Result<Vec<whole_sessions_state_v1::SessionSummary>, WorkspaceQueryError>>
+    {
+        let contexts = self.0.contexts.lock().unwrap();
+        let session = |tab: &ContextSummary| whole_sessions_state_v1::SessionSummary {
+            id: whole_of(tab.id),
+            name: None,
+            label: format!("{}-whole", tab.name.as_deref().unwrap_or_default()),
+            workspace_ids: Vec::new(),
+            tab_ids: vec![tab.id],
+            active: false,
+        };
+        Ok(Ok(contexts.iter().map(session).collect()))
+    }
+}
+
 /// Clients identity fake: the test's calls come from no client.
 struct FakeIdentity;
 
@@ -476,8 +503,8 @@ async fn tabs_contract_in_both_modes() {
 const TWIN: Uuid = Uuid::from_u128(0xC3);
 const OTHER_TWIN: Uuid = Uuid::from_u128(0xC4);
 
-/// Commands with a session act on that session's tabs only, and one that names
-/// no single session changes nothing.
+/// Commands with a session act on that session's tabs only, those with a tab in
+/// that tab, and one that names no single one changes nothing.
 async fn session_commands(mode: Mode) -> author::Result<()> {
     let contexts = FakeContexts::with_tabs(&[
         (ALPHA, "alpha"),
@@ -492,6 +519,9 @@ async fn session_commands(mode: Mode) -> author::Result<()> {
         .fake::<dyn contexts_bindings_v1::v1::ContextsBindingsV1, _>(contexts.clone())?
         .fake::<dyn sessions_state::v1::SessionsState, _>(contexts.clone())?
         .fake::<dyn workspaces_state::v1::WorkspacesState, _>(FakeWorkspaces)?
+        .fake::<dyn whole_sessions_state_v1::v1::WholeSessionsStateV1, _>(FakeWholeSessions(
+            contexts.clone(),
+        ))?
         .fake::<dyn clients_identity::v1::ClientsIdentity, _>(FakeIdentity)?
         .load(bmux_tabs_plugin::plugin_crate())
         .await?;
@@ -500,52 +530,67 @@ async fn session_commands(mode: Mode) -> author::Result<()> {
         contexts.iter().map(|context| context.id).collect()
     };
     let all = [ALPHA, BETA, TWIN, OTHER_TWIN];
-    let alpha_session = session_of(ALPHA).to_string();
     let unknown = Uuid::from_u128(7).to_string();
-
-    // Unknown, a tab's name or id, ambiguous, empty and missing.
-    for session in [
+    let tab_commands = [
+        &["kill-all-tabs"][..],
+        &["kill-tab", "alpha"],
+        &["kill-tab", "active"],
+        &["switch-tab", "beta"],
+        &["new-tab"],
+        &["list-tabs"],
+    ];
+    let pane_commands = [
+        &["focus-pane-in-direction", "--direction", "next"][..],
+        &["split-pane", "--direction", "vertical"],
+        &["resize-pane"],
+        &["zoom-pane"],
+        &["list-floating-panes"],
+        &["close-active-pane"],
+        &["restart-pane"],
+    ];
+    // Unknown, a tab's name or id for a session, ambiguous, empty and missing.
+    let alpha = ALPHA.to_string();
+    let sessions = [
         &["--session", "nowhere"][..],
         &["--session", &unknown],
         &["--session", "alpha"],
-        &["--session", &ALPHA.to_string()],
-        &["--session", "twin-session"],
-        &["-s", "twin-session"],
+        &["--session", &alpha],
+        &["-s", "nowhere"],
         &["--session", ""],
         &["--session"],
+    ];
+    let tabs = [
+        &["--tab", "nowhere"][..],
+        &["--tab", &unknown],
+        &["--tab", "twin"],
+        &["-t", "twin"],
+        &["--tab", ""],
+        &["--tab"],
+    ];
+    for (commands, places, what) in [
+        (&tab_commands[..], &sessions[..], "session"),
+        (&pane_commands, &tabs, "tab"),
     ] {
-        for command in [
-            &["kill-all-tabs"][..],
-            &["kill-tab", "alpha"],
-            &["kill-tab", "active"],
-            &["switch-tab", "beta"],
-            &["new-tab"],
-            &["list-tabs"],
-            &["focus-pane-in-direction", "--direction", "next"],
-            &["split-pane", "--direction", "vertical"],
-            &["resize-pane"],
-            &["zoom-pane"],
-            &["list-floating-panes"],
-            &["close-active-pane"],
-            &["restart-pane"],
-        ] {
-            let arguments = [&command[1..], session].concat();
+        for (command, place) in commands
+            .iter()
+            .flat_map(|command| places.iter().map(move |place| (command, place)))
+        {
+            let arguments = [&command[1..], place].concat();
             let refused = host.command("bmux.tabs", command[0], &arguments).await;
             assert!(
-                refused
-                    .as_ref()
-                    .is_err_and(|error| error.message.contains("session")
-                        && !error.message.contains("failed")),
-                "{mode:?}: {command:?} {session:?}: {refused:?}"
+                refused.as_ref().is_err_and(
+                    |error| error.message.contains(what) && !error.message.contains("failed")
+                ),
+                "{mode:?}: {command:?} {place:?}: {refused:?}"
             );
-            assert_eq!(ids(), all, "{mode:?}: {command:?} {session:?}");
+            assert_eq!(ids(), all, "{mode:?}: {command:?} {place:?}");
             assert_eq!(contexts.selected(), Some(ALPHA));
         }
     }
     // Another session's tab, and `active` for a caller that selected none.
     for arguments in [
-        &["beta", "--session", "alpha-session"][..],
-        &[&BETA.to_string(), "--session", "alpha-session"],
+        &["beta", "--session", "alpha-whole"][..],
+        &[&BETA.to_string(), "--session", "alpha-whole"],
         &["active"],
     ] {
         for command in ["kill-tab", "switch-tab"] {
@@ -558,13 +603,13 @@ async fn session_commands(mode: Mode) -> author::Result<()> {
     }
 
     // The session's value is never taken for the target, wherever it stands.
-    let switch = ["--session", "beta-session", "active"];
+    let switch = ["--session", "beta-whole", "active"];
     assert_eq!(host.command("bmux.tabs", "switch-tab", &switch).await?, 0);
     assert_eq!(contexts.selected(), Some(BETA));
-    let kill = ["active", "--session", &session_of(TWIN).to_string()];
+    let kill = ["active", "--session", &whole_of(TWIN).to_string()];
     assert_eq!(host.command("bmux.tabs", "kill-tab", &kill).await?, 0);
     assert_eq!(ids(), [ALPHA, BETA, OTHER_TWIN]);
-    let kill = ["--session", &alpha_session];
+    let kill = ["--session", "alpha-whole"];
     assert_eq!(host.command("bmux.tabs", "kill-all-tabs", &kill).await?, 0);
     assert_eq!(ids(), [BETA, OTHER_TWIN]);
 

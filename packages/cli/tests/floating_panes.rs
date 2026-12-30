@@ -46,7 +46,7 @@ impl Fixture {
     /// Run a command that must succeed, in `session`.
     fn ok(&self, session: Uuid, args: &[&str]) -> String {
         let session = session.to_string();
-        let args = [args, &["--session", &session]].concat();
+        let args = [args, &["--tab", &session]].concat();
         let output = self.server.run(&args);
         support::assert_success(&output, &args.join(" "));
         String::from_utf8(output.stdout).unwrap()
@@ -55,7 +55,7 @@ impl Fixture {
     /// Run a command that must fail, naming `reason`.
     fn refused(&self, session: Uuid, args: &[&str], reason: &str) {
         let session = session.to_string();
-        let output = self.server.run(&[args, &["--session", &session]].concat());
+        let output = self.server.run(&[args, &["--tab", &session]].concat());
         assert!(!output.status.success(), "{args:?} was accepted");
         let said = support::combined_output(&output);
         assert!(said.contains(reason), "{args:?}: {said}");

@@ -1,7 +1,7 @@
-//! Every tab and pane command that takes `--session` acts within that session,
-//! run from a shell against a server whose sessions run live programs: the
-//! other sessions keep their tabs, panes and processes, and a session that is
-//! unknown or ambiguous changes nothing.
+//! Every tab command that takes `--session` acts within that session, and every
+//! pane command that takes `--tab` in that tab, run from a shell against a server
+//! that runs live programs: the others keep their tabs, panes and processes, and
+//! one that is unknown or ambiguous changes nothing.
 #![cfg(all(unix, feature = "bundled-plugin-windows"))]
 
 #[allow(dead_code)] // Shared process/path fixture supports other integration targets too.
@@ -23,13 +23,17 @@ use bmux_workspaces_plugin_api::{
 use switchy_uuid::Uuid;
 
 /// Every command that takes `--session`, with its other arguments.
-const COMMANDS: [&[&str]; 18] = [
+const IN_A_SESSION: [&[&str]; 6] = [
     &["new-tab"],
     &["list-tabs"],
     &["kill-tab", "active"],
     &["kill-tab", "other"],
     &["kill-all-tabs"],
     &["switch-tab", "active"],
+];
+
+/// Every command that takes `--tab`, with its other arguments.
+const IN_A_TAB: [&[&str]; 12] = [
     &["focus-pane-in-direction", "--direction", "next"],
     &["split-pane", "--direction", "vertical"],
     &["resize-pane", "--direction", "increase"],
@@ -86,13 +90,18 @@ impl Fixture {
         assert!(said.contains(reason), "{args:?}: {said}");
     }
 
-    /// Start a tab of `name`, whose session has that name; the session's id.
+    /// Start a session of `name`, whose tab has that name; what runs in the tab.
     async fn session(&mut self, name: &str) -> Uuid {
+        self.started(&["new-session", "--name", name]).await
+    }
+
+    /// What runs in the one tab that `command` makes.
+    async fn started(&mut self, command: &[&str]) -> Uuid {
         let before = self.sessions().await;
-        self.ok(&["new-session", "--name", name]);
+        self.ok(command);
         let after = self.sessions().await;
         let new: Vec<_> = after.difference(&before).copied().collect();
-        assert_eq!(new.len(), 1, "one new session for {name}");
+        assert_eq!(new.len(), 1, "one new tab for {command:?}");
         new[0]
     }
 
@@ -248,22 +257,34 @@ async fn killing_one_sessions_tabs_leaves_the_others_running() {
     let mut fixture = Fixture::start("tab-session-kill").await;
     let dev = fixture.session("dev").await;
     let other = fixture.session("other").await;
-    let twins = [fixture.session("twin").await, fixture.session("twin").await];
+    // One in each session, by one name.
+    let mut twins = Vec::new();
+    for session in ["dev", "other"] {
+        let new = ["new-tab", "--session", session, "--name", "twin"];
+        twins.push(fixture.started(&new).await);
+    }
     let before = fixture.processes().await;
     assert!(before.values().all(|panes| panes.len() == 1), "{before:?}");
 
-    // Nothing changes for a session that is unknown, by name or id, or one of
-    // two with that name.
+    // Nothing changes for a session or a tab that is unknown, by name or id, or
+    // one of two tabs with that name. Sessions cannot share one.
     let unknown = Uuid::new_v4().to_string();
-    for command in COMMANDS {
-        for (session, reason) in [
-            ("nowhere", "no session is named 'nowhere'"),
-            (unknown.as_str(), "no session has the id"),
-            ("twin", "session name 'twin' is ambiguous"),
-        ] {
-            fixture.refused(&[command, &["--session", session]].concat(), reason);
+    for command in IN_A_SESSION {
+        for session in ["nowhere", unknown.as_str(), "twin"] {
+            let reason = format!("there is no session '{session}'");
+            fixture.refused(&[command, &["--session", session]].concat(), &reason);
         }
     }
+    for command in IN_A_TAB {
+        for (tab, reason) in [
+            ("nowhere", "no tab is named 'nowhere'"),
+            (unknown.as_str(), "no tab has the id"),
+            ("twin", "tab name 'twin' is ambiguous"),
+        ] {
+            fixture.refused(&[command, &["--tab", tab]].concat(), reason);
+        }
+    }
+    fixture.refused(&["new-session", "dev"], "there is a session named 'dev'");
     // Nor for arguments the command does not declare, also where no command
     // line parser saw them: a misspelled `--session` is not "no session".
     let run = ["plugin", "run", "bmux.tabs"];
@@ -275,7 +296,7 @@ async fn killing_one_sessions_tabs_leaves_the_others_running() {
         (&["kill-all-tabs", "--session"], "--session"),
         (
             &["kill-all-tabs", "-snowhere"],
-            "no session is named 'nowhere'",
+            "there is no session 'nowhere'",
         ),
         (&["kill-tab", "--session", "dev"], "TARGET"),
     ] {
@@ -287,36 +308,44 @@ async fn killing_one_sessions_tabs_leaves_the_others_running() {
     fixture.refused(&["kill-tab", "other", "--session", "dev"], "has no tab");
     assert_eq!(fixture.processes().await, before);
 
-    // The documented command, by name.
-    fixture.ok(&["kill-all-tabs", "--session", "dev"]);
-    assert_ends(&before[&dev]);
+    // The option before the target; it tells the twins apart.
+    fixture.ok(&["kill-tab", "--session", "dev", "twin"]);
+    assert_ends(&before[&twins[0]]);
     let mut left = before.clone();
-    left.remove(&dev);
+    left.remove(&twins[0]);
+    assert_eq!(fixture.processes().await, left);
+
+    // All of one, by name.
+    fixture.ok(&["kill-all-tabs", "--session", "other"]);
+    for tab in [other, twins[1]] {
+        assert_ends(&before[&tab]);
+        left.remove(&tab);
+    }
     assert_eq!(fixture.processes().await, left);
     assert!(left.values().flat_map(BTreeMap::values).copied().all(alive));
 
-    // By id, with the option before the target; it tells the twins apart.
-    let twin = twins[0].to_string();
-    fixture.ok(&["kill-tab", "--session", &twin, "active"]);
-    assert_ends(&before[&twins[0]]);
-    left.remove(&twins[0]);
-    assert_eq!(fixture.processes().await, left);
-    fixture.ok(&["tab", "kill-all", "-s", &twins[1].to_string()]);
-    assert_ends(&before[&twins[1]]);
-    left.remove(&twins[1]);
-    assert_eq!(fixture.processes().await, left);
     // The short option with its value attached, past the command line parser.
     let third = fixture.session("third").await;
     let third_processes = fixture.processes().await[&third].clone();
     fixture.ok(&[&run[..], &["kill-all-tabs", "-sthird"]].concat());
     assert_ends(&third_processes);
+
+    // A whole session, by its id as `new-session` tells it.
+    let said = fixture.ok(&["new-session", "fourth"]);
+    let id = said.trim().strip_prefix("created session: ").unwrap();
+    let mut fourth = fixture.processes().await;
+    fourth.retain(|tab, _| !left.contains_key(tab));
+    let killed = fixture.ok(&["kill-session", id]);
+    assert_eq!(killed.trim(), format!("killed session: {id}"));
+    fourth.values().for_each(assert_ends);
+    fixture.refused(&["kill-session", "fourth"], "there is no such session");
     assert_eq!(fixture.processes().await, left);
-    assert_eq!(left.keys().copied().collect::<Vec<_>>(), [other]);
-    assert!(left[&other].values().copied().all(alive));
+    assert_eq!(left.keys().copied().collect::<Vec<_>>(), [dev]);
+    assert!(left[&dev].values().copied().all(alive));
 
     // Without a session it still means every tab.
     fixture.ok(&["kill-all-tabs"]);
-    assert_ends(&left[&other]);
+    assert_ends(&left[&dev]);
     fixture.server.finish();
 }
 
@@ -326,9 +355,14 @@ async fn tab_commands_find_the_sessions_tab_and_workspace() {
     let dev = fixture.session("dev").await;
     fixture.session("other").await;
     assert_eq!(fixture.tabs(&["--session", "dev"]), ["dev"]);
-    assert_eq!(fixture.tabs(&["-s", &dev.to_string()]), ["dev"]);
+    let sessions = fixture.ok(&["session", "list", "--json"]);
+    let sessions: serde_json::Value = serde_json::from_str(&sessions).unwrap();
+    let mut sessions = sessions.as_array().unwrap().iter();
+    let listed = sessions.find(|session| session["name"] == "dev").unwrap();
+    let id = listed["id"].as_str().unwrap();
+    assert_eq!(fixture.tabs(&["-s", id]), ["dev"]);
 
-    // A session's tab is found, and gets company, in its own workspace.
+    // A session's tab is found, and gets company, in the workspace it is in.
     let listed = fixture.ok(&["list-tabs", "--json", "--session", "dev"]);
     let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
     let tab = listed["tabs"][0]["id"].as_str().unwrap().to_owned();
@@ -354,26 +388,28 @@ async fn tab_commands_find_the_sessions_tab_and_workspace() {
     assert!(switched.contains(&tab), "{switched}");
     drop(view);
     fixture.ok(&["new-tab", "--session", "dev", "--name", "editor"]);
-    let listed = fixture.ok(&["list-tabs", "--json", "--session", "editor"]);
+    let listed = fixture.ok(&["list-tabs", "--json"]);
     let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
-    assert_eq!(listed["tabs"][0]["name"], "editor", "{listed}");
-    assert_eq!(listed["tabs"][0]["workspace"], "side", "{listed}");
+    let mut tabs = listed["tabs"].as_array().unwrap().iter();
+    let editor = tabs.find(|tab| tab["name"] == "editor").unwrap();
+    assert_eq!(editor["workspace"], "side", "{listed}");
 
-    // A session made without a tab has none to list or kill, and can still be
-    // named for a new one.
-    fixture.ok(&["session", "new", "bare"]);
+    // One left without a tab has none to list or kill, and can still be named
+    // for a new one.
+    fixture.session("bare").await;
+    fixture.ok(&["kill-all-tabs", "--session", "bare"]);
     let before = fixture.processes().await;
     assert!(fixture.tabs(&["--session", "bare"]).is_empty());
     fixture.ok(&["kill-all-tabs", "--session", "bare"]);
     fixture.refused(&["kill-tab", "active", "--session", "bare"], "has no tab");
     assert_eq!(fixture.processes().await, before);
     fixture.ok(&["new-tab", "--session", "bare", "--name", "company"]);
-    assert_eq!(fixture.tabs(&["--session", "company"]), ["company"]);
+    assert_eq!(fixture.tabs(&["--session", "bare"]), ["company"]);
     fixture.server.finish();
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pane_commands_act_in_their_session() {
+async fn pane_commands_act_in_their_tab() {
     let mut fixture = Fixture::start("tab-session-panes").await;
     let dev = fixture.session("dev").await;
     let other = fixture.session("other").await;
@@ -384,7 +420,7 @@ async fn pane_commands_act_in_their_session() {
         "split-pane",
         "--direction",
         "vertical",
-        "--session",
+        "--tab",
         "other",
     ]);
     let first = fixture.focused(dev).await;
@@ -394,19 +430,19 @@ async fn pane_commands_act_in_their_session() {
     let other_layout = other_view.layout().await;
     let other_focus = fixture.focused(other).await;
 
-    fixture.ok(&["split-pane", "--direction", "vertical", "--session", "dev"]);
+    fixture.ok(&["split-pane", "--direction", "vertical", "--tab", "dev"]);
     let panes = fixture.processes().await[&dev].clone();
     assert_eq!(panes.len(), 2);
     let second = fixture.focused(dev).await;
     assert_ne!(first, second);
 
     let next = ["focus-pane-in-direction", "--direction", "next"];
-    fixture.ok(&[&next[..], &["--session", "dev"]].concat());
+    fixture.ok(&[&next[..], &["--tab", "dev"]].concat());
     assert_eq!(fixture.focused(dev).await, first);
     // The first pane is on the left, the second on the right.
     for (direction, pane) in [("right", second), ("right", second), ("left", first)] {
         let side = ["focus-pane-in-direction", "--direction", direction];
-        fixture.ok(&[&side[..], &["--session", "dev"]].concat());
+        fixture.ok(&[&side[..], &["--tab", "dev"]].concat());
         assert_eq!(fixture.focused(dev).await, pane, "{direction}");
         assert_eq!(fixture.focused(other).await, other_focus, "{direction}");
     }
@@ -414,20 +450,20 @@ async fn pane_commands_act_in_their_session() {
     let (before, zoomed) = dev_view.layout().await;
     assert!(!zoomed);
     let grow = ["resize-pane", "--direction", "increase"];
-    fixture.ok(&[&grow[..], &["--session", &dev.to_string()]].concat());
+    fixture.ok(&[&grow[..], &["--tab", &dev.to_string()]].concat());
     assert_ne!(dev_view.layout().await.0, before);
 
-    fixture.ok(&["zoom-pane", "--session", "dev"]);
+    fixture.ok(&["zoom-pane", "--tab", "dev"]);
     assert!(dev_view.layout().await.1);
-    fixture.ok(&["zoom-pane", "--session", "dev"]);
+    fixture.ok(&["zoom-pane", "--tab", "dev"]);
     assert!(!dev_view.layout().await.1);
 
-    fixture.ok(&["restart-pane", "--session", "dev"]);
+    fixture.ok(&["restart-pane", "--tab", "dev"]);
     let restarted = fixture.processes().await[&dev].clone();
     assert_ne!(restarted[&first], panes[&first]);
     assert_eq!(restarted[&second], panes[&second]);
 
-    fixture.ok(&["close-active-pane", "--session", "dev"]);
+    fixture.ok(&["close-active-pane", "--tab", "dev"]);
     let left = fixture.processes().await[&dev].clone();
     assert_eq!(left, BTreeMap::from([(second, panes[&second])]));
 
@@ -455,9 +491,9 @@ async fn pane_commands_act_in_their_session() {
     .unwrap()
     .unwrap();
     let floating = floating.pane_id.to_string();
-    let listed = fixture.ok(&["list-floating-panes", "--session", "dev"]);
+    let listed = fixture.ok(&["list-floating-panes", "--tab", "dev"]);
     assert!(listed.contains(&floating), "{listed}");
-    let listed = fixture.ok(&["list-floating-panes", "--session", "other"]);
+    let listed = fixture.ok(&["list-floating-panes", "--tab", "other"]);
     assert!(!listed.contains(&floating), "{listed}");
     // Without a session every session's are listed, each with its own.
     let listed = fixture.ok(&["list-floating-panes"]);

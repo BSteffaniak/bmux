@@ -8057,14 +8057,20 @@ async fn shown_by(client: &mut BmuxClient, selector: &SessionSelector) -> Option
         .await
         .ok()?
         .ok()?;
-    let tab = sessions.iter().find_map(|session| match selector {
-        SessionSelector::ByName(name) if session.name.as_ref() == Some(name) => {
-            session.tab_ids.first().copied()
+    let tab = match selector {
+        SessionSelector::ByName(name) => {
+            let named = sessions.iter().find(|one| one.name.as_ref() == Some(name));
+            let called = || sessions.iter().find(|one| one.label == *name);
+            *named.or_else(called)?.tab_ids.first()?
         }
-        SessionSelector::ById(id) if session.id == *id => session.tab_ids.first().copied(),
-        SessionSelector::ById(id) => session.tab_ids.iter().copied().find(|tab| tab == id),
-        SessionSelector::ByName(_) => None,
-    })?;
+        SessionSelector::ById(id) => match sessions.iter().find(|one| one.id == *id) {
+            Some(session) => *session.tab_ids.first()?,
+            None => *sessions
+                .iter()
+                .flat_map(|one| &one.tab_ids)
+                .find(|tab| *tab == id)?,
+        },
+    };
     let contexts = typed_list_contexts_bmux(client).await.ok()?;
     let context = contexts.into_iter().find(|context| context.id == tab)?;
     let runtime = context.attributes.get("bmux.session_id")?;
@@ -14429,7 +14435,9 @@ pub fn handle_attach_ui_action_at(
             view_state.mouse.clear_pointer_gestures();
             view_state.prompt.enqueue_internal(
                 PromptRequest::confirm("Quit bmux and close this tab?")
-                    .message("This ends every program in the tab. Detach instead to leave it running.")
+                    .message(
+                        "This ends every program in the tab. Detach instead to leave it running.",
+                    )
                     .submit_label("Quit")
                     .cancel_label("Cancel")
                     .confirm_default(false)

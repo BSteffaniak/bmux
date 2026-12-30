@@ -126,7 +126,7 @@ impl Fixture {
         let session = session.to_string();
         let args = [
             "create-floating-pane",
-            "--session",
+            "--tab",
             &session,
             "--scope",
             scope,
@@ -195,7 +195,7 @@ impl Fixture {
     async fn split(&mut self, session: Uuid) -> Result<Uuid> {
         let before = self.sessions().await?;
         let id = session.to_string();
-        let split = ["split-pane", "--direction", "vertical", "--session", &id];
+        let split = ["split-pane", "--direction", "vertical", "--tab", &id];
         self.ok(None, &split).await?;
         let mut after = self.sessions().await?;
         after.retain(|pane, _| !before.contains_key(pane));
@@ -408,7 +408,7 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
                     "focus-pane-in-direction",
                     "--direction",
                     "left",
-                    "--session",
+                    "--tab",
                     "gamma",
                 ],
             )
@@ -432,7 +432,7 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
         ensure!(own != gamma && a.session() == Some(gamma), "not alone");
         let id = moved.to_string();
         // One that cannot be moved leaves the view where it was, too.
-        let refused = ["join-pane", "own", "--beside", &id, "--session", "own"];
+        let refused = ["join-pane", "own", "--beside", &id, "--tab", "own"];
         let (accepted, said) = fixture.run(None, &refused).await?;
         ensure!(!accepted && said.contains("already"), "{said}");
         a.shows(gamma).await?;

@@ -106,6 +106,7 @@ mod tests {
         let session = |id: u128, workspaces: &[u128]| SessionEntry {
             id: Uuid::from_u128(id),
             name: None,
+            label: String::new(),
             workspace_ids: workspaces.iter().map(|id| Uuid::from_u128(*id)).collect(),
         };
         let sessions = [session(0, &[1, 3]), session(9, &[2])];

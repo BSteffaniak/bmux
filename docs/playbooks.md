@@ -462,7 +462,8 @@ When adding attach-sim coverage for another UI feature, prefer this pattern:
 
 #### `new-session`
 
-Create a new session. Must be the first action in a sandbox playbook.
+Start a session with one tab, and attach to it. Must be the first action in a
+sandbox playbook. Panes of the playbook's other steps are those of the tab it shows.
 
 ```
 new-session [name=<string>]
@@ -477,7 +478,7 @@ Sets `${SESSION_ID}`, `${SESSION_NAME}`, `${PANE_COUNT}` (=1), `${FOCUSED_PANE}`
 
 #### `kill-session`
 
-Kill a session by name.
+End a session with everything in it, by name.
 
 ```
 kill-session name=<string>
@@ -1211,7 +1212,7 @@ that measure something. Its screen then depends on when it is looked at, and
 program to end, until the playbook's timeout.
 
 Programs keep running while the playbook is in another session or tab, and time
-stands still for them there. Steps reach only the panes of the attached session.
+stands still for them there. Steps reach only the panes of the tab it shows.
 The same holds for panes that a zoomed pane hides: their programs go on once they
 are shown again.
 

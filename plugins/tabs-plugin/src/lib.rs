@@ -4001,7 +4001,15 @@ async fn create_tab(
     runtime_state: &TabRuntimeStateHandle,
     name: Option<String>,
 ) -> Result<TabAck, String> {
-    create_tab_with_settings(caller, runtime_state, name, None, None, &scope::Within::Everywhere).await
+    create_tab_with_settings(
+        caller,
+        runtime_state,
+        name,
+        None,
+        None,
+        &scope::Within::Everywhere,
+    )
+    .await
 }
 
 /// The creating attachment's bound view, with the owner it was bound for.
@@ -4037,8 +4045,8 @@ async fn create_tab_with_policy(
 /// without one, the creating principal's default view).
 ///
 /// The tab runs a session of its own. It is created in the workspace of
-/// `session`'s tab, or in the caller's active workspace without a session or
-/// for one that has no tab (`session new` makes those).
+/// `within`'s tab used last, or in its first workspace when it has no tab, or
+/// in the caller's active workspace when it names no place.
 ///
 /// The tab exists once the context is created. A failed view update is
 /// logged and returned beside the successful acknowledgement, never as a
@@ -4105,7 +4113,7 @@ async fn create_tab_joining_view(
 
 /// The name of a tab about to be created (the workspace's next default one
 /// without `name`) and its attributes, which put it in the workspace of
-/// `session`'s tab, or in the caller's active one without such a tab.
+/// `within`'s tab used last, or as [`create_tab_joining_view`] says.
 async fn new_tab_identity(
     caller: &impl Host,
     runtime_state: &TabRuntimeStateHandle,
@@ -4121,8 +4129,11 @@ async fn new_tab_identity(
             None => tabs.next(),
         }
     };
-    let (workspace, contexts) = if let Some(beside) = beside {
-        let workspace_id = context_workspace_id(&beside);
+    let workspace_id = beside
+        .as_ref()
+        .map(context_workspace_id)
+        .or_else(|| within.first_workspace());
+    let (workspace, contexts) = if let Some(workspace_id) = workspace_id {
         (
             workspace_attribute(workspace_id),
             filter_contexts_for_workspace(list_contexts(caller).await?, workspace_id),

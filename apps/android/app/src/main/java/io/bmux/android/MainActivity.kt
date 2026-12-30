@@ -745,7 +745,7 @@ private fun MainScreen(vm: MainViewModel) {
                 value = state.selectedSession,
                 onValueChange = { vm.updateSession(it) },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Session (optional)") },
+                label = { Text("Session or tab (optional)") },
                 singleLine = true,
             )
 

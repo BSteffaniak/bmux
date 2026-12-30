@@ -113,6 +113,8 @@ interface whole-sessions-state-v1 {
         id: uuid,
         // None until someone names it.
         name: string?,
+        // What people call it: its name, or those of its workspaces.
+        label: string,
         workspace-ids: list<uuid>,
         // Every tab of its workspaces, the one used last first.
         tab-ids: list<uuid>,
@@ -157,6 +159,8 @@ interface whole-sessions-list-v1 {
     record session-entry {
         id: uuid,
         name: string?,
+        // What people call it: its name, or those of its workspaces.
+        label: string,
         workspace-ids: list<uuid>,
     }
 

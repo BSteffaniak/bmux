@@ -41,6 +41,7 @@ use bmux_tabs_plugin_api::tabs_commands;
 use bmux_terminal::event::{
     Event as TermEvent, KeyCode as TermKeyCode, KeyEvent, KeyEventKind, KeyModifiers,
 };
+use bmux_workspaces_plugin_api::{whole_sessions_commands_v1, whole_sessions_state_v1};
 use std::sync::Arc;
 use switchy_log::{debug, info, warn};
 use switchy_regex::Regex;
@@ -1771,12 +1772,26 @@ pub async fn typed_new_session_playbook(
         .map_err(|err| bmux_error::err!("new-session failed: {err:?}"))
 }
 
-/// Invoke the typed `sessions-commands:kill-session` operation.
-/// Returns the killed session's id on success.
+/// End the session `selector` names, or the tab when no session has that name
+/// (the first `new-session` of a server names the tab of its main session).
+/// Returns the id of what ended.
 async fn typed_kill_session_playbook(
     client: &mut BmuxClient,
     selector: SessionSelector,
 ) -> bmux_error::Result<Uuid> {
+    let whole = whole_sessions_state_v1::SessionSelector {
+        id: None,
+        name: match &selector {
+            SessionSelector::ByName(name) => Some(name.clone()),
+            SessionSelector::ById(_) => None,
+        },
+    };
+    // Without the workspaces plugin there are only tabs.
+    if let Ok(Ok(ack)) =
+        whole_sessions_commands_v1::client::kill_session(client, whole, false).await
+    {
+        return Ok(ack.id);
+    }
     let args = sessions_commands::client::KillSessionRequest {
         selector: ipc_to_session_selector(selector),
         force_local: false,

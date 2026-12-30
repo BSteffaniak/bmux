@@ -38,6 +38,7 @@ bmux_recording_protocol = { workspace = true, optional = true }
 bmux_sandbox_meta = { workspace = true, optional = true }
 bmux_session_models = { workspace = true, optional = true }
 bmux_sessions_plugin_api = { workspace = true, optional = true }
+bmux_workspaces_plugin_api = { workspace = true, optional = true }
 bmux_tabs_plugin_api = { workspace = true, optional = true }
 bmux_terminal = { workspace = true, optional = true }
 bmux_terminal_grid = { workspace = true, optional = true }
@@ -99,6 +100,7 @@ fail-on-warnings = [
     "bmux_recording_protocol?/fail-on-warnings",
     "bmux_session_models?/fail-on-warnings",
     "bmux_sessions_plugin_api?/fail-on-warnings",
+    "bmux_workspaces_plugin_api?/fail-on-warnings",
     "bmux_tabs_plugin_api?/fail-on-warnings",
     "bmux_terminal_grid?/fail-on-warnings",
     "bmux_error/fail-on-warnings",
@@ -159,6 +161,7 @@ runtime = [
     "dep:bmux_sandbox_meta",
     "dep:bmux_session_models",
     "dep:bmux_sessions_plugin_api",
+    "dep:bmux_workspaces_plugin_api",
     "dep:bmux_tabs_plugin_api",
 ]
 

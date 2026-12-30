@@ -10,7 +10,7 @@ pub mod declaration {
     }
 }
 
-use bmux_contexts_plugin_api::contexts_visits_v1;
+use bmux_contexts_plugin_api::{contexts_state, contexts_visits_v1};
 use bmux_plugin::{action_dispatch, prompt};
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::*;
@@ -23,7 +23,6 @@ use bmux_plugin_sdk::{
 use bmux_tabs_plugin_api::tabs_list::TabListEntry;
 use bmux_tabs_plugin_api::{tabs_catalog_v1, tabs_personal_attachment, tabs_personal_views};
 use bmux_workspaces_plugin_api::whole_sessions_state_v1::{self, SessionSummary};
-use bmux_workspaces_plugin_api::workspaces_state::{self, WorkspaceSummary};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -357,25 +356,25 @@ async fn current_session(host: &PluginHostServices) -> Option<SessionSummary> {
 /// The choice that makes a new session.
 const NEW_SESSION: &str = "new-session";
 
-/// The sessions to go to, each named or called after its workspaces, and a
-/// new one. One without a tab is nothing to go to.
-fn session_options(
-    sessions: &[SessionSummary],
-    workspaces: &[WorkspaceSummary],
-) -> Vec<PromptOption> {
+/// The sessions to go to, those used last first and the caller's own after
+/// them, then a new one. One without a tab is nothing to go to. `used` has the
+/// tabs as they were used, the last one first.
+fn session_options(sessions: &[SessionSummary], used: &[Uuid]) -> Vec<PromptOption> {
     let counted = |count: usize, one: &str| match count {
         1 => format!("1 {one}"),
         count => format!("{count} {one}s"),
     };
-    sessions
+    let mut sessions: Vec<_> = sessions
         .iter()
         .filter(|session| !session.tab_ids.is_empty())
+        .collect();
+    sessions.sort_by_key(|session| {
+        let latest = used.iter().position(|tab| session.tab_ids.contains(tab));
+        (session.active, latest.unwrap_or(usize::MAX))
+    });
+    sessions
+        .into_iter()
         .map(|session| {
-            let inside = workspaces
-                .iter()
-                .filter(|workspace| session.workspace_ids.contains(&workspace.id));
-            let names: Vec<&str> = inside.map(|workspace| workspace.name.as_str()).collect();
-            let name = session.name.clone().unwrap_or_else(|| names.join(", "));
             let mut detail = vec![
                 counted(session.workspace_ids.len(), "workspace"),
                 counted(session.tab_ids.len(), "tab"),
@@ -383,7 +382,8 @@ fn session_options(
             if session.active {
                 detail.push("you are here".into());
             }
-            PromptOption::new(session.id.to_string(), name).detail(detail.join(" · "))
+            PromptOption::new(session.id.to_string(), session.label.clone())
+                .detail(detail.join(" · "))
         })
         .chain([PromptOption::new(NEW_SESSION, "New session…")
             .detail("an empty one, beside those that run")])
@@ -422,11 +422,12 @@ async fn show_sessions(
         .await
         .map_err(|error| unavailable(error.to_string()))?
         .map_err(|error| unavailable(format!("{error:?}")))?;
-    let workspaces = workspaces_state::v1::Client::remote(host.clone())
-        .list_workspaces()
+    let used = contexts_state::v1::Client::remote(host.clone())
+        .list_contexts()
         .await
         .map_err(|error| unavailable(error.to_string()))?;
-    let request = PromptRequest::search_select("Sessions", session_options(&sessions, &workspaces))
+    let used: Vec<Uuid> = used.iter().map(|tab| tab.id).collect();
+    let request = PromptRequest::search_select("Sessions", session_options(&sessions, &used))
         .width_range(60, 60)
         .max_height(20)
         .message("Go to another session, with all its workspaces and tabs")
@@ -1300,6 +1301,41 @@ mod tests {
             workspace: workspace.to_string(),
             workspace_id: Uuid::from_u128(workspace_id),
         }
+    }
+
+    #[test]
+    fn sessions_are_offered_as_they_were_used_the_own_one_last() {
+        let session = |id: u128, label: &str, tabs: &[u128], active: bool| SessionSummary {
+            id: Uuid::from_u128(id),
+            name: None,
+            label: label.into(),
+            workspace_ids: vec![Uuid::from_u128(id)],
+            tab_ids: tabs.iter().copied().map(Uuid::from_u128).collect(),
+            active,
+        };
+        let sessions = [
+            session(1, "here", &[11], true),
+            session(2, "long ago", &[21, 22], false),
+            session(3, "empty", &[], false),
+            session(4, "just now", &[41], false),
+        ];
+        let used = [11, 41, 22, 21].map(Uuid::from_u128);
+        let offered = session_options(&sessions, &used);
+        let shown: Vec<_> = offered.iter().map(|option| option.label.as_str()).collect();
+        assert_eq!(shown, ["just now", "long ago", "here", "New session…"]);
+        assert_eq!(offered[1].detail.as_deref(), Some("1 workspace · 2 tabs"));
+    }
+
+    #[test]
+    fn a_session_choice_goes_there_or_makes_one() {
+        let id = Uuid::from_u128(7);
+        let switch = format!("plugin:bmux.workspaces:switch-session {id}");
+        assert_eq!(session_action(&id.to_string(), ""), Some(switch));
+        let new = "plugin:bmux.workspaces:new-session";
+        assert_eq!(session_action(NEW_SESSION, ""), Some(new.into()));
+        let named = format!("{new} --name {}", quote_argument("my work"));
+        assert_eq!(session_action(NEW_SESSION, "my work"), Some(named));
+        assert_eq!(session_action("nothing", ""), None);
     }
 
     #[test]

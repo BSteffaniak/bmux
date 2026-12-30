@@ -67,13 +67,13 @@ async fn contract(mode: Mode) -> author::Result<()> {
     let panes = domain(state.list_panes(Some(session)).await?)?;
     assert_eq!(panes.panes.len(), 1, "{mode:?}: one pane");
 
-    // The padding commands select the session through the sessions plugin
+    // The padding commands find the tab through the sessions plugin
     // (awaited host calls) and change the pane's runtime override.
     let selector = session.to_string();
     host.command(
         "bmux.pane_runtime",
         "pane-padding-set",
-        &["--session", &selector, "--left", "2"],
+        &["--tab", &selector, "--left", "2"],
     )
     .await?;
     let padding = domain(state.pane_padding(session, None).await?)?;
@@ -82,13 +82,13 @@ async fn contract(mode: Mode) -> author::Result<()> {
     host.command(
         "bmux.pane_runtime",
         "pane-padding-show",
-        &["--session", &selector],
+        &["--tab", &selector],
     )
     .await?;
     host.command(
         "bmux.pane_runtime",
         "pane-padding-reset",
-        &["--session", &selector],
+        &["--tab", &selector],
     )
     .await?;
     let padding = domain(state.pane_padding(session, None).await?)?;

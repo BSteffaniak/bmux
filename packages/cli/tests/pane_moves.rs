@@ -465,7 +465,7 @@ async fn clients_of_different_sizes_see_the_new_place() {
     // Within the tab: they change places, and the focus goes with its pane.
     let (places, focus) = large.shown().await;
     assert_eq!(focus, b);
-    let session = ["--session", "dev"];
+    let session = ["--tab", "dev"];
     fixture.ok(&[&["swap-pane", "--direction", "left"][..], &session].concat());
     let (swapped, focus) = large.shown().await;
     assert_eq!((swapped[&a], swapped[&b]), (places[&b], places[&a]));
@@ -495,7 +495,7 @@ async fn clients_of_different_sizes_see_the_new_place() {
     let refused = [
         "join-pane",
         "dev",
-        "--session",
+        "--tab",
         "other",
         "--stay",
         "--beside",
@@ -504,7 +504,7 @@ async fn clients_of_different_sizes_see_the_new_place() {
         &[&refused[..], &[&d.to_string()]].concat(),
         "not in the layout",
     );
-    fixture.ok(&["join-pane", "dev", "--session", "other", "--stay"]);
+    fixture.ok(&["join-pane", "dev", "--tab", "other", "--stay"]);
     let (shown, focus) = large.shown().await;
     assert_eq!((shown[&b].x, shown[&b].w, focus), (80, 80, a));
     assert_eq!(small.shown().await.0.len(), 1);
@@ -540,13 +540,13 @@ async fn a_tab_closes_with_its_last_pane_and_a_restart_finds_the_new_places() {
         .unwrap();
     let before = fixture.processes().await;
 
-    let alone = ["--session", "gone", "--stay"];
+    let alone = ["--tab", "gone", "--stay"];
     for (command, reason) in [
         (&["break-pane"][..], "alone in its tab"),
         (&["join-pane", "gone"], "already"),
         (&["join-pane", "nowhere"], "no tab"),
         // Nobody is there to go along.
-        (&["join-pane", "dev", "--session", "gone"], "--stay"),
+        (&["join-pane", "dev", "--tab", "gone"], "--stay"),
     ] {
         let alone = if command.len() > 2 { &[][..] } else { &alone };
         fixture.refused(&[command, alone].concat(), reason);
@@ -554,7 +554,7 @@ async fn a_tab_closes_with_its_last_pane_and_a_restart_finds_the_new_places() {
     fixture.ok(&[
         "join-pane",
         "dev",
-        "--session",
+        "--tab",
         "gone",
         "--stay",
         "--beside",
@@ -565,7 +565,7 @@ async fn a_tab_closes_with_its_last_pane_and_a_restart_finds_the_new_places() {
     let pane = b.to_string();
     fixture.ok(&[
         "break-pane",
-        "--session",
+        "--tab",
         "dev",
         "--name",
         "aside",
@@ -575,11 +575,11 @@ async fn a_tab_closes_with_its_last_pane_and_a_restart_finds_the_new_places() {
     ]);
     let aside = fixture.session("aside").await.expect("the new tab");
     assert_eq!(fixture.processes().await[&b], (aside, before[&b].1));
-    fixture.ok(&["join-pane", "dev", "--session", "aside", "--stay"]);
+    fixture.ok(&["join-pane", "dev", "--tab", "aside", "--stay"]);
     assert_eq!(fixture.session("aside").await, None);
     fixture.ok(&[
         "break-pane",
-        "--session",
+        "--tab",
         "dev",
         "--name",
         "own",
@@ -675,7 +675,7 @@ async fn a_pane_without_a_tab_is_brought_into_one() {
         .unwrap()
         .session_id;
     let session = stranded.to_string();
-    fixture.ok(&["join-pane", "dev", "--session", &session, "--stay"]);
+    fixture.ok(&["join-pane", "dev", "--tab", &session, "--stay"]);
     assert_eq!(fixture.processes().await, before);
     assert_eq!(fixture.panes(dev).await.0, [first, pane]);
 
@@ -833,7 +833,7 @@ async fn a_pane_of_every_session_moves_out_of_the_tab_it_is_in() {
     let named = [
         "break-pane",
         "--stay",
-        "--session",
+        "--tab",
         "other",
         "--pane-id",
         &pane_id,

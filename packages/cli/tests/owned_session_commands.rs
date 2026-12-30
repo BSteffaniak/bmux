@@ -18,12 +18,6 @@ fn offline_commands_route_to_sessions_without_starting_a_server() {
             "no tabs",
         ),
         (
-            &["session", "kill", "missing"][..],
-            "kill-session",
-            1,
-            "session not found: missing",
-        ),
-        (
             &["session", "detach"][..],
             "detach",
             1,
