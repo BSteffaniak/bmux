@@ -40,6 +40,7 @@
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
 mod clipboard;
+mod finder;
 mod gathering;
 mod machine;
 mod person;
@@ -90,6 +91,8 @@ pub enum Invariant {
     Tabs,
     /// 14.
     Looks,
+    /// 15.
+    Finds,
 }
 
 impl sim_support::invariants::Invariant for Invariant {
@@ -108,6 +111,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::Copies,
         Self::Tabs,
         Self::Looks,
+        Self::Finds,
     ];
 
     fn statement(self) -> &'static str {
@@ -126,6 +130,7 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::Copies => "what someone copies is on their clipboard",
             Self::Tabs => "the tab bar names the tab shown, and shows the one clicked",
             Self::Looks => "a theme someone keeps stays, and one they only try does not",
+            Self::Finds => "who asks for a tab by name gets it, and who does not keeps theirs",
         }
     }
 

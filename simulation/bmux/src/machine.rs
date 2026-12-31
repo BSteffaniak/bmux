@@ -1,6 +1,12 @@
 //! Simulated machines with `bmux` installed, and the commands people run on them.
 
-use std::{collections::BTreeMap, io, ops::Not as _, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap,
+    io,
+    ops::Not as _,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use switchy_async::io::AsyncReadExt as _;
 use switchy_async::process::Command;
@@ -325,6 +331,23 @@ fn shell(process: &mut Process) -> i32 {
     }
 }
 
+/// What people have configured: Ctrl+Alt+G asks for the name of a tab, and goes there.
+const CONFIG: &str = r#"
+[keybindings.global]
+"ctrl+alt+g" = "plugin:bmux.prompted_actions:run go"
+
+[[plugins.settings."bmux.prompted_actions".actions]]
+name = "go"
+title = "Go to tab"
+submit_label = "Go"
+command = "plugin:bmux.tabs:switch-tab {tab}"
+
+[[plugins.settings."bmux.prompted_actions".actions.prompts]]
+key = "tab"
+type = "text"
+title = "Name"
+"#;
+
 /// Put on the disk of the machine `name` what it comes with, and `bmux`.
 fn fill(name: &str) -> io::Result<()> {
     init_standard_fs()?;
@@ -334,8 +357,12 @@ fn fill(name: &str) -> io::Result<()> {
     switchy_fs::sync::write(BMUX, b"the program below")?;
     switchy_fs::sync::set_permissions(BMUX, switchy_fs::Permissions::from_mode(0o755))?;
     switchy_fs::sync::write(HOST_NAME, format!("{name}\n"))?;
+    let config = PathBuf::from(HOME).join(".config/bmux");
+    switchy_fs::sync::create_dir_all(&config)?;
+    let config = config.join("bmux.toml");
+    switchy_fs::sync::write(&config, CONFIG)?;
     // They were there long before anyone used the machine.
-    for file in [BMUX, HOST_NAME] {
+    for file in [Path::new(BMUX), Path::new(HOST_NAME), &config] {
         switchy_fs::sync::File::open(file)?.sync_all()?;
     }
     switchy_fs::sync::sync_directory("/")?;

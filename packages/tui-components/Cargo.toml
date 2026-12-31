@@ -468,7 +468,21 @@ text-editing = ["text-input", "text-input-box", "text-view"]
 [package.metadata.switchy.simulation]
 # What the plugins that simulations run draw with. (`cargo sim bmux --coverage` fails if a line
 # of another file runs.)
-only = ["common.rs", "lib.rs", "scroll_view.rs", "text_input.rs"]
+only = [
+    "action_row.rs",
+    "button.rs",
+    "common.rs",
+    "key_hint_bar.rs",
+    "lib.rs",
+    "modal_frame.rs",
+    "scroll_view.rs",
+    "scrollbar.rs",
+    "text_input.rs",
+    "theme.rs",
+    "virtual_list.rs",
+    "virtual_list/position.rs",
+    "virtual_list/source.rs",
+]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

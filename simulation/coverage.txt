@@ -27,6 +27,7 @@ simulated bmux_cluster_plugin_api
 simulated bmux_cluster_plugin_client
 simulated bmux_codec
 simulated bmux_color
+simulated bmux_command_palette_plugin
 partial bmux_config
 simulated bmux_config_composition
 simulated bmux_config_doc
@@ -44,6 +45,7 @@ simulated bmux_decoration_plugin_renderer
 simulated bmux_diagnostic_log
 simulated bmux_error
 simulated bmux_event_models
+simulated bmux_finder_plugin
 simulated bmux_fingerprint
 simulated bmux_frontend_runtime
 simulated bmux_image
@@ -75,6 +77,7 @@ simulated bmux_plugin_ui_kit
 simulated bmux_ports_plugin_api
 simulated bmux_presentation_scene
 simulated bmux_presentation_state
+simulated bmux_prompted_actions_plugin
 simulated bmux_pty
 simulated bmux_raster
 simulated bmux_recording_bootstrap

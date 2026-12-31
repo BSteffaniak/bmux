@@ -5859,6 +5859,7 @@ dependencies = [
  "bmux_plugin_sdk",
  "switchy_async",
  "switchy_log",
+ "switchy_thread",
 ]
 
 [[package]]
@@ -6431,6 +6432,7 @@ dependencies = [
  "bmux_workspaces_plugin_api",
  "switchy_async",
  "switchy_log",
+ "switchy_thread",
  "switchy_uuid",
 ]
 
@@ -7721,6 +7723,7 @@ dependencies = [
  "serde",
  "switchy_async",
  "switchy_log",
+ "switchy_thread",
 ]
 
 [[package]]

@@ -25,10 +25,10 @@ mod sticky;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering}; // simulation-safe: only counts what was drawn
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
-use std::time::Instant;
+use std::time::Instant; // simulation-safe: callers say what time it is
 #[cfg(target_arch = "wasm32")]
 use web_time::Instant;
 
@@ -318,7 +318,7 @@ pub struct VirtualListState<K, S = ()> {
     snapshot: Option<component::LayoutSnapshot>,
     pressed: Option<K>,
     /// Where the scrolled rows were last painted, for the next paint's scroll hint.
-    painted: std::sync::Mutex<Option<component::PaintedRows>>,
+    painted: std::sync::Mutex<Option<component::PaintedRows>>, // simulation-safe: held for no wait
 }
 
 impl<K> VirtualListState<K>
@@ -381,7 +381,7 @@ where
             motion: None,
             snapshot: None,
             pressed: None,
-            painted: std::sync::Mutex::new(None),
+            painted: std::sync::Mutex::new(None), // simulation-safe: held for no wait
         }
     }
 

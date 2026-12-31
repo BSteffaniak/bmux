@@ -64,7 +64,7 @@ const MAX_ACTIVE_FLOWS: usize = 16;
 #[derive(Default)]
 pub struct PromptedActionsPlugin {
     binding: bmux_plugin::activation_ports::ActivationPorts,
-    tasks: std::sync::Mutex<Vec<rt::JoinHandle<()>>>,
+    tasks: switchy_thread::sync::Mutex<Vec<rt::JoinHandle<()>>>,
 }
 
 impl Drop for PromptedActionsPlugin {
@@ -89,7 +89,7 @@ impl PromptedActionsPlugin {
     ) -> Self {
         Self {
             binding: bmux_plugin::activation_ports::ActivationPorts::fixed(prompt, actions),
-            tasks: std::sync::Mutex::default(),
+            tasks: switchy_thread::sync::Mutex::default(),
         }
     }
 
@@ -248,7 +248,7 @@ pub fn plugin_definition_with_activation_ports(
                     scope.clone(),
                     bind.clone(),
                 ),
-                tasks: std::sync::Mutex::default(),
+                tasks: switchy_thread::sync::Mutex::default(),
             })
         },
     )
@@ -280,7 +280,7 @@ bmux_plugin_sdk::plugin!(
     PromptedActionsPlugin,
     create = |scope| Ok(PromptedActionsPlugin {
         binding: bmux_plugin::activation_ports::ActivationPorts::from_activation(scope.clone()),
-        tasks: std::sync::Mutex::default(),
+        tasks: switchy_thread::sync::Mutex::default(),
     })
 );
 

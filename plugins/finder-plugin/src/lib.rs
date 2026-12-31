@@ -23,10 +23,10 @@ use bmux_plugin_sdk::{
 use bmux_tabs_plugin_api::tabs_list::TabListEntry;
 use bmux_tabs_plugin_api::{tabs_catalog_v1, tabs_personal_attachment, tabs_personal_views};
 use bmux_workspaces_plugin_api::whole_sessions_state_v1::{self, SessionSummary};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use switchy_log::warn;
+use switchy_thread::sync::atomic::{AtomicBool, Ordering};
 use switchy_uuid::Uuid;
 
 const DEFAULT_ENTRY_FORMAT: &str = "{workspace}/{tab}";
@@ -43,7 +43,7 @@ pub struct FinderPlugin {
 #[derive(Default)]
 struct FinderTasks {
     open: Arc<AtomicBool>,
-    running: std::sync::Mutex<Vec<rt::JoinHandle<()>>>,
+    running: switchy_thread::sync::Mutex<Vec<rt::JoinHandle<()>>>,
 }
 
 /// Releases the open finder when its response is delivered or its task drops.
@@ -773,7 +773,7 @@ fn ordered_options(
     visits: &[Uuid],
     settings: &FinderSettings,
 ) -> Vec<PromptOption> {
-    let visit_ranks: HashMap<_, _> = visits
+    let visit_ranks: BTreeMap<_, _> = visits
         .iter()
         .enumerate()
         .map(|(rank, id)| (*id, rank))

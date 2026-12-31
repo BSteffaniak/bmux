@@ -42,7 +42,7 @@ use switchy_log::{debug, warn};
 #[derive(Default)]
 pub struct CommandPalettePlugin {
     binding: bmux_plugin::activation_ports::ActivationPorts,
-    task: std::sync::Mutex<Option<rt::JoinHandle<()>>>,
+    task: switchy_thread::sync::Mutex<Option<rt::JoinHandle<()>>>,
     /// The attachment that keeps this activation.
     kept: KeptSlot<()>,
 }
@@ -73,7 +73,7 @@ impl CommandPalettePlugin {
     ) -> Self {
         Self {
             binding: bmux_plugin::activation_ports::ActivationPorts::fixed(prompt, actions),
-            task: std::sync::Mutex::default(),
+            task: switchy_thread::sync::Mutex::default(),
             kept: KeptSlot::default(),
         }
     }
@@ -86,7 +86,7 @@ impl CommandPalettePlugin {
 
 fn show_command_palette(
     context: &NativeCommandContext,
-    task: &std::sync::Mutex<Option<rt::JoinHandle<()>>>,
+    task: &switchy_thread::sync::Mutex<Option<rt::JoinHandle<()>>>,
     prompt: prompt::PromptPort,
     actions: action_dispatch::ActionDispatchPort,
 ) -> Result<i32, PluginCommandError> {
@@ -746,7 +746,7 @@ pub fn plugin_definition_with_activation_ports(
                     scope.clone(),
                     bind.clone(),
                 ),
-                task: std::sync::Mutex::default(),
+                task: switchy_thread::sync::Mutex::default(),
                 kept: KeptSlot::default(),
             })
         },
@@ -779,7 +779,7 @@ bmux_plugin_sdk::plugin!(
     CommandPalettePlugin,
     create = |scope| Ok(CommandPalettePlugin {
         binding: bmux_plugin::activation_ports::ActivationPorts::from_activation(scope.clone()),
-        task: std::sync::Mutex::default(),
+        task: switchy_thread::sync::Mutex::default(),
         kept: KeptSlot::default(),
     })
 );

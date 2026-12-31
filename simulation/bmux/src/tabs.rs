@@ -74,18 +74,34 @@ pub async fn click<'a>(
     Some(id)
 }
 
-/// The screen stays as it is for a moment: a new tab or size may move what is on the bar.
+/// What `window` says stays as it is for a moment: a new tab or size may move what is on the bar.
 pub async fn settles(window: &Window) {
     let deadline = switchy_time::Instant::now() + PATIENCE;
-    let mut seen = window.lines();
+    let mut seen = words(window);
     while !deadline.remaining().is_zero() {
         switchy_async::time::sleep(LOOK).await;
-        let shown = window.lines();
+        let shown = words(window);
         if shown == seen {
             return;
         }
         seen = shown;
     }
+}
+
+/// The lines of `window` without anything drawn: the borders of some themes never stand still.
+fn words(window: &Window) -> Vec<String> {
+    let word = |letter: char| {
+        if letter.is_alphanumeric() {
+            letter
+        } else {
+            ' '
+        }
+    };
+    let lines = window.lines();
+    lines
+        .iter()
+        .map(|line| line.chars().map(word).collect())
+        .collect()
 }
 
 /// The column and row at which `window` shows `name`, below everything the shell shows.

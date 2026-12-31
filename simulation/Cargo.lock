@@ -483,6 +483,7 @@ dependencies = [
  "bmux_cluster_plugin_client",
  "bmux_codec",
  "bmux_color",
+ "bmux_command_palette_plugin",
  "bmux_config",
  "bmux_config_composition",
  "bmux_connections_admin",
@@ -499,6 +500,7 @@ dependencies = [
  "bmux_diagnostic_log",
  "bmux_env",
  "bmux_error",
+ "bmux_finder_plugin",
  "bmux_frontend_runtime",
  "bmux_image",
  "bmux_ipc",
@@ -522,6 +524,7 @@ dependencies = [
  "bmux_plugin_sdk",
  "bmux_plugin_ui",
  "bmux_presentation_scene",
+ "bmux_prompted_actions_plugin",
  "bmux_recording_bootstrap",
  "bmux_recording_bridge",
  "bmux_recording_plugin",
@@ -794,6 +797,21 @@ version = "0.0.1-alpha.5"
 dependencies = [
  "libm",
  "serde",
+]
+
+[[package]]
+name = "bmux_command_palette_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_attach_input_protocol",
+ "bmux_clients_plugin_api",
+ "bmux_keybind",
+ "bmux_plugin",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "switchy_async",
+ "switchy_log",
+ "switchy_thread",
 ]
 
 [[package]]
@@ -1085,6 +1103,23 @@ name = "bmux_event_models"
 version = "0.0.1-alpha.5"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "bmux_finder_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_contexts_plugin_api",
+ "bmux_plugin",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_tabs_plugin_api",
+ "bmux_toml",
+ "bmux_workspaces_plugin_api",
+ "switchy_async",
+ "switchy_log",
+ "switchy_thread",
+ "switchy_uuid",
 ]
 
 [[package]]
@@ -1675,6 +1710,20 @@ dependencies = [
  "switchy_async",
  "switchy_fs",
  "switchy_process",
+ "switchy_thread",
+]
+
+[[package]]
+name = "bmux_prompted_actions_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_plugin",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_toml",
+ "serde",
+ "switchy_async",
+ "switchy_log",
  "switchy_thread",
 ]
 

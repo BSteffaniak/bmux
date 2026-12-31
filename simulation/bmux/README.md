@@ -23,8 +23,10 @@ asks. They type commands, read the answers from the screen, resize the window, a
 detach or close it. They copy an answer now and then (`src/clipboard.rs`): two in three
 machines have a desktop, with a clipboard its programs share; at the others `bmux` copies
 through the terminal. With several sessions they click from one to another on the tab bar
-(`src/tabs.rs`), and in the Appearance panel they try themes, two of them drawn by Lua scripts, and
-keep one or none (`src/themes.rs`).
+(`src/tabs.rs`), and in the Appearance panel they try themes, two of them drawn by Lua
+scripts, and keep one or none (`src/themes.rs`). Or they search for a tab in the
+finder, which they open by its key or from the command palette, or name it in the form
+of an action they configured (`src/finder.rs`).
 
 Where there are several machines, one of them then lets someone at another use its
 `bmux` (`src/visit.rs`): they pair as people do, looking at both screens, and the
@@ -74,3 +76,6 @@ Invariants checked:
 14. The theme someone keeps is that of the window, and of every one opened later, also after the
     server was started again. One they only tried is gone once they leave the panel, also if
     their window closes meanwhile.
+15. Someone who searches for a tab in the finder, opened by its key or from the command
+    palette, or names it in the form of an action configured for that, comes to the one they
+    pick, as it was left. Leaving either changes nothing.

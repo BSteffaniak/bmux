@@ -7,7 +7,7 @@ use sim_support::invariants::checked;
 use switchy_pty::PtySize;
 
 use crate::{
-    Invariant, Violations, clipboard, draw,
+    Invariant, Violations, clipboard, draw, finder,
     machine::{Machine, PROMPT, Ran},
     one_in, tabs, themes,
     trouble::{self, Relays, Trouble},
@@ -376,8 +376,8 @@ impl<'a> Person<'a> {
         self.leave(window).await
     }
 
-    /// Click another tab than `id` in `window`, which shows that one then. Returns
-    /// the one shown: still `id` if there is no other, or no telling them apart.
+    /// Go to another tab than `id` in `window`, which shows that one then: click it, or search for
+    /// it. Returns the one shown: still `id` if there is no other, or no telling them apart.
     async fn goes_to_another(&self, id: String, window: &mut Window) -> Option<String> {
         let left = self.typed.get(&id);
         let others: Vec<_> = self
@@ -387,13 +387,17 @@ impl<'a> Person<'a> {
                 **other != id && (left.or_else(|| self.typed.get(*other))).is_some()
             })
             .collect();
-        let Some(other) = tabs::click(self, window, &others).await else {
-            return Some(id);
+        let (other, invariant) = if finder::wanted(window) {
+            let found = finder::finds(self, window, &others).await?;
+            (found, Invariant::Finds)
+        } else {
+            (tabs::click(self, window, &others).await, Invariant::Tabs)
         };
-        self.shows(window, &self.last_shown(other), Invariant::Tabs)
+        let shown = other.unwrap_or(&id);
+        self.shows(window, &self.last_shown(shown), invariant)
             .await?;
         // A tab nothing was typed into shows no more than the last one did.
-        if let Some(left) = left.map(|line| answer(line)) {
+        if let Some(left) = left.filter(|_| other.is_some()).map(|line| answer(line)) {
             let shows_left = || {
                 let lines = window.lines();
                 lines
@@ -402,16 +406,16 @@ impl<'a> Person<'a> {
             };
             if !wait(|| !shows_left()).await {
                 self.wrong(
-                    Invariant::Tabs,
+                    invariant,
                     format!(
-                        "another tab was clicked, and {left:?} is still shown: {:#?}",
+                        "another tab was picked, and {left:?} is still shown: {:#?}",
                         window.lines()
                     ),
                 );
                 return None;
             }
         }
-        Some(other.clone())
+        Some(shown.clone())
     }
 
     /// What the tab `id` shows last.
