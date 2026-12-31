@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::poll_fn;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, ToSocketAddrs as _};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
@@ -103,17 +103,18 @@ pub struct Group {
     pub source: Option<IpAddr>,
 }
 
-/// An address that may name its network after a `%`, whose number comes second.
+/// An address that may name its network after a `%`, whose number comes second. `None` also if
+/// there is no such network. (Systems differ there: macOS takes any name, and then uses no network
+/// at all, or that of another number.)
 pub fn scoped(text: &str) -> Option<(IpAddr, u32)> {
-    let Some((address, _)) = text.split_once('%') else {
+    let Some((address, network)) = text.split_once('%') else {
         return text.parse().ok().map(|address| (address, 0));
     };
-    address.parse::<Ipv6Addr>().ok()?;
-    // The system knows the names. It asks nobody, as this is an address.
-    match (text, 0).to_socket_addrs().ok()?.next()? {
-        SocketAddr::V6(found) => Some((IpAddr::V6(*found.ip()), found.scope_id())),
-        SocketAddr::V4(_) => None,
-    }
+    let address = address.parse::<Ipv6Addr>().ok()?;
+    let is_number = network.bytes().all(|byte| byte.is_ascii_digit());
+    let number = || network.parse().ok().filter(|_| is_number);
+    let scope = super::os::network_number(network).or_else(number)?;
+    Some((address.into(), scope))
 }
 
 /// `address`, with the number of its network if it needs one.
@@ -797,9 +798,20 @@ mod tests {
             "name",
             "",
             "%",
+            "::1%",
             "::1%no-such-network",
+            "fe80::1%no-such-network",
+            "fe80::1%1x",
+            "fe80::1%+1",
+            "fe80::1%4294967296",
         ] {
             assert!(scoped(wrong).is_none(), "{wrong}");
+        }
+        #[cfg(unix)]
+        {
+            let name = super::super::os::network_name(1).unwrap();
+            let named = scoped(&format!("fe80::1%{name}"));
+            assert_eq!(named, Some((address, 1)), "{name}");
         }
         assert_eq!(shown(&at("[::1]:1")), "::1");
         assert_eq!(shown(&at("[fe80::1%4000000]:1")), "fe80::1%4000000");

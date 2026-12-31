@@ -62,6 +62,20 @@ pub const fn network_name(_scope: u32) -> Option<String> {
     None
 }
 
+/// The number of the network with a name. `None` if there is none.
+#[cfg(unix)]
+pub fn network_number(name: &str) -> Option<u32> {
+    let name = std::ffi::CString::new(name).ok()?;
+    // SAFETY: the name ends with a zero, and stays until the end of the call.
+    let number = unsafe { libc::if_nametoindex(name.as_ptr()) };
+    (number != 0).then_some(number)
+}
+
+#[cfg(not(unix))]
+pub const fn network_number(_name: &str) -> Option<u32> {
+    None
+}
+
 /// The addresses of the servers for names: of the networks that are up, the preferred ones first.
 #[cfg(windows)]
 pub fn name_servers() -> Vec<String> {
