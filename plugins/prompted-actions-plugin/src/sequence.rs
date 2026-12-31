@@ -20,20 +20,23 @@ pub async fn run_prompted_sequence(
     prompt: prompt::PromptPort,
     actions: action_dispatch::ActionDispatchPort,
 ) {
-    let values = if action.prompts.is_empty() {
-        BTreeMap::new()
+    // What is typed after the answer goes to what the action brings.
+    let (values, _acting) = if action.prompts.is_empty() {
+        (BTreeMap::new(), None)
     } else {
-        match prompt.request(build_form_request(&action)).await {
-            Ok(PromptResponse::Submitted(PromptValue::Form(values))) => template_values(&values),
-            Ok(PromptResponse::Submitted(other)) => {
+        match prompt.request_acting(build_form_request(&action)).await {
+            Ok((PromptResponse::Submitted(PromptValue::Form(values)), acting)) => {
+                (template_values(&values), Some(acting))
+            }
+            Ok((PromptResponse::Submitted(other), _)) => {
                 warn!(action = %action.name, ?other, "prompted action: unexpected prompt value");
                 return;
             }
-            Ok(PromptResponse::Cancelled) => {
+            Ok((PromptResponse::Cancelled, _)) => {
                 debug!(action = %action.name, "prompted action cancelled by user");
                 return;
             }
-            Ok(PromptResponse::RejectedBusy) => {
+            Ok((PromptResponse::RejectedBusy, _)) => {
                 debug!(action = %action.name, "prompted action rejected: prompt host busy");
                 return;
             }

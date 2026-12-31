@@ -35,6 +35,8 @@
 //! 14. The theme someone keeps is that of the window, and of every one opened later, also after the
 //!     server was started again. One they only tried is gone once they leave the panel, also if
 //!     their window closes meanwhile.
+//! 15. Someone who asks for a tab by name, in the finder or the form of an action, comes to it as it
+//!     was left. Who leaves either stays where they were.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]

@@ -74,9 +74,29 @@ pub struct PromptInbox {
     receiver: mpsc::BoundedReceiver<ScopedPromptRequest>,
 }
 
+/// Held by whoever asked, from before the prompt until they did what its answer asks for.
+///
+/// What a person types right after an answer is meant for what the answer brings (another
+/// view, another prompt), so the host reads none of it until this is dropped. It waits only so
+/// long, and shows further prompts meanwhile. Actions dispatched before the drop run first.
+///
+/// From inside a dynamic plugin the host is not told, and goes on at the answer.
+#[must_use = "dropping it says that the answer was acted on"]
+pub struct Acting(Option<oneshot::Sender<()>>);
+
+impl Drop for Acting {
+    fn drop(&mut self) {
+        if let Some(done) = self.0.take() {
+            let _ = done.send(());
+        }
+    }
+}
+
 struct ScopedPromptRequest {
     request: PromptRequest,
     response: oneshot::Sender<PromptResponse>,
+    /// Ends once whoever asked has acted on the response.
+    acted: Option<oneshot::Receiver<()>>,
     events: Option<mpsc::BoundedSender<PromptEvent>>,
 }
 
@@ -154,6 +174,23 @@ impl PromptPort {
         self.submit_with_events(request, None)
     }
 
+    /// As [`submit`](Self::submit), for a caller that acts on the answer (dispatches an action, or
+    /// asks more): see [`Acting`], which it holds until it has.
+    ///
+    /// # Errors
+    /// As [`submit`](Self::submit).
+    pub fn submit_acting(
+        &self,
+        request: PromptRequest,
+    ) -> Result<(oneshot::Receiver<PromptResponse>, Acting), PromptSubmitError> {
+        if matches!(self.0, PromptRoute::Remote { .. }) {
+            return Ok((self.submit(request)?, Acting(None)));
+        }
+        let (done, acted) = oneshot::channel();
+        let response = self.send(request, None, Some(acted))?;
+        Ok((response, Acting(Some(done))))
+    }
+
     ///
     /// # Errors
     /// Returns an explicit error for unavailable/closed owners, invalid input,
@@ -162,6 +199,15 @@ impl PromptPort {
         &self,
         request: PromptRequest,
         events: Option<mpsc::BoundedSender<PromptEvent>>,
+    ) -> Result<oneshot::Receiver<PromptResponse>, PromptSubmitError> {
+        self.send(request, events, None)
+    }
+
+    fn send(
+        &self,
+        request: PromptRequest,
+        events: Option<mpsc::BoundedSender<PromptEvent>>,
+        acted: Option<oneshot::Receiver<()>>,
     ) -> Result<oneshot::Receiver<PromptResponse>, PromptSubmitError> {
         validate_prompt_size(&request)?;
         let (owner, sender) = match &self.0 {
@@ -176,6 +222,7 @@ impl PromptPort {
             .try_send(ScopedPromptRequest {
                 request,
                 response,
+                acted,
                 events,
             })
             .map_err(|error| match error {
@@ -194,6 +241,25 @@ impl PromptPort {
         request: PromptRequest,
     ) -> Result<PromptResponse, PromptSubmitError> {
         let response = self.submit(request)?;
+        self.answer(response).await
+    }
+
+    /// As [`request`](Self::request), for a caller that acts on the answer: see [`Acting`].
+    ///
+    /// # Errors
+    /// As [`request`](Self::request).
+    pub async fn request_acting(
+        &self,
+        request: PromptRequest,
+    ) -> Result<(PromptResponse, Acting), PromptSubmitError> {
+        let (response, acting) = self.submit_acting(request)?;
+        Ok((self.answer(response).await?, acting))
+    }
+
+    async fn answer(
+        &self,
+        response: oneshot::Receiver<PromptResponse>,
+    ) -> Result<PromptResponse, PromptSubmitError> {
         let PromptRoute::Local { owner, .. } = &self.0 else {
             // The host closes a remote call with its scope.
             return response
@@ -397,6 +463,12 @@ impl AdmittedPrompt {
     #[must_use]
     pub const fn request(&self) -> &PromptRequest {
         &self.request.request
+    }
+
+    /// What ends once whoever asked has acted on the response, if they say so ([`Acting`]). For the
+    /// host to wait for after it [`respond`](Self::respond)ed, before it reads more input.
+    pub const fn take_acted(&mut self) -> Option<oneshot::Receiver<()>> {
+        self.request.acted.take()
     }
 
     /// Full event queues are explicit failures, not silently lost interaction.

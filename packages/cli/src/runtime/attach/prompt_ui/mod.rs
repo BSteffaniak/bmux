@@ -40,6 +40,7 @@ use bmux_tui_components::virtual_list::{VirtualList, VirtualListState};
 use scaffold::{BodyMeasure, Chrome, GeometryRequest, PromptTheme, ScaffoldGeometry};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use switchy_async::sync::oneshot;
 use switchy_uuid::Uuid;
 
 const PROMPT_OVERLAY_SURFACE_ID: Uuid = Uuid::from_u128(2);
@@ -95,13 +96,19 @@ impl std::fmt::Debug for ScopedPrompt {
     }
 }
 impl ScopedPrompt {
-    pub(super) fn respond(self, response: PromptResponse) {
+    /// Returns what ends once whoever asked has acted on the response, if they say so.
+    pub(super) fn respond(self, response: PromptResponse) -> Option<oneshot::Receiver<()>> {
         match self.0.into_inner() {
-            Ok(Some(prompt)) => {
-                let _ = (*prompt).respond(response);
+            Ok(Some(mut prompt)) => {
+                let acted = prompt.take_acted();
+                (*prompt).respond(response).ok()?;
+                acted
             }
-            Ok(None) => {}
-            Err(_) => switchy_log::error!("scoped prompt state poisoned; response disconnected"),
+            Ok(None) => None,
+            Err(_) => {
+                switchy_log::error!("scoped prompt state poisoned; response disconnected");
+                None
+            }
         }
     }
     fn emit(&self, event: crate::runtime::prompt::PromptEvent) {
@@ -128,6 +135,51 @@ impl ScopedPrompt {
             .ok()
             .and_then(|mut state| state.as_mut().map(|prompt| prompt.poll_cancelled(cx)))
             .unwrap_or(std::task::Poll::Ready(()))
+    }
+}
+
+/// How long input waits for whoever asked to act on an answer. They only have to say what to do,
+/// so this is for one that is stuck: the keyboard must not be.
+pub(super) const ANSWER_ACTED_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The answer of a prompt that whoever asked still acts on. Input typed after the answer waits,
+/// as it is meant for what the answer brings.
+#[derive(Debug, Default)]
+pub(super) struct AnswerHold {
+    acted: Option<oneshot::Receiver<()>>,
+    until: Option<switchy_async::time::Instant>,
+}
+
+impl AnswerHold {
+    /// A prompt was answered, with what ends once that was acted on. One without may be a further
+    /// question of a caller that still acts on an earlier answer.
+    pub(super) fn answered(&mut self, acted: Option<oneshot::Receiver<()>>) {
+        if acted.is_some() {
+            self.acted = acted;
+        }
+        self.until = self
+            .acted
+            .is_some()
+            .then(|| switchy_async::time::Instant::now() + ANSWER_ACTED_LIMIT);
+    }
+
+    pub(super) const fn holds(&self) -> bool {
+        self.acted.is_some()
+    }
+
+    /// Waits until the answer was acted on, or input waited long enough.
+    pub(super) async fn over(&mut self) {
+        let (Some(acted), Some(until)) = (&mut self.acted, self.until) else {
+            return std::future::pending().await;
+        };
+        switchy_async::select! {
+            biased;
+            _ = acted => {}
+            () = switchy_async::time::sleep_until(until) => {
+                switchy_log::warn!("a prompt's answer was not acted on in time; input goes on");
+            }
+        }
+        *self = Self::default();
     }
 }
 
@@ -1975,7 +2027,7 @@ pub const fn prompt_accepts_key_kind(kind: KeyEventKind) -> bool {
 
 fn send_response(origin: AttachPromptOrigin, response: PromptResponse) {
     match origin {
-        AttachPromptOrigin::Scoped(prompt) => prompt.respond(response),
+        AttachPromptOrigin::Scoped(prompt) => drop(prompt.respond(response)),
         AttachPromptOrigin::Internal(_) => {}
     }
 }

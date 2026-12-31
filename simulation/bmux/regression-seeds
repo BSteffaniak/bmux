@@ -16,3 +16,5 @@
 27 SIMULATOR_BMUX_MACHINES=2 # a session attached to that another person had made was not on the tab bar
 104 SIMULATOR_BMUX_MACHINES=1 # the hint of scroll mode moved the tabs to another row, which resized the pane under a selection: the wrong line was copied
 104 SIMULATOR_BMUX_MACHINES=2 # the Appearance panel forgot what was typed before the themes had arrived from another machine: Enter kept the theme there was
+139 SIMULATOR_BMUX_MACHINES=1 # what was typed right after the finder's key went to the shell that was left, and the finder opened after it
+8 SIMULATOR_BMUX_MACHINES=1 # the same with the command palette, and with what was typed right after its answer

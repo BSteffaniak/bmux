@@ -1400,6 +1400,7 @@ pub struct AttachViewState {
     /// Captures of views left since the server was last told to free them.
     pub left_scrollback_pins: Vec<(Uuid, ScrollbackPin)>,
     pub prompt: AttachPromptState,
+    pub(super) answer_hold: super::prompt_ui::AnswerHold,
     pub transient_status: Option<String>,
     pub transient_status_until: Option<Instant>,
     /// The status in the rows last published for a frame to draw.
@@ -2007,6 +2008,12 @@ impl AttachResizePacer {
 }
 
 impl AttachViewState {
+    /// Whether what is typed now is meant for what an answered prompt brings, which is not there
+    /// yet. A further prompt of whoever asked is.
+    pub(super) const fn answer_holds_input(&self) -> bool {
+        self.answer_hold.holds() && !self.prompt.is_active()
+    }
+
     /// Whether help is open.
     #[must_use]
     pub fn help_open(&self) -> bool {
@@ -2185,6 +2192,7 @@ impl AttachViewState {
             scrollback_replay_pending: false,
             left_scrollback_pins: Vec::new(),
             prompt: AttachPromptState::default(),
+            answer_hold: super::prompt_ui::AnswerHold::default(),
             transient_status: None,
             transient_status_until: None,
             published_status: None,

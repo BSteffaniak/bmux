@@ -3366,6 +3366,89 @@ impl QuietAttachment {
     }
 }
 
+impl QuietAttachment {
+    fn types(&self, text: &str) {
+        for letter in text.chars() {
+            let key = match letter {
+                '\r' => KeyCode::Enter,
+                letter => KeyCode::Char(letter),
+            };
+            self.handle
+                .send_event(Event::Key(KeyEvent::new(key, KeyModifiers::NONE)))
+                .unwrap();
+        }
+    }
+
+    /// How often something was typed into the pane.
+    fn typed(&self) -> usize {
+        self.server.served("pane-direct-input")
+    }
+}
+
+fn asks_for(title: &str) -> bmux_plugin::prompt::PromptRequest {
+    bmux_plugin::prompt::PromptRequest::text_input(title)
+}
+
+fn said(text: &str) -> bmux_plugin::prompt::PromptResponse {
+    bmux_plugin::prompt::PromptResponse::Submitted(bmux_plugin::prompt::PromptValue::Text(
+        text.to_string(),
+    ))
+}
+
+/// Someone opens the finder and types at once: the prompt and the keys are all there when the
+/// loop looks (it runs on this thread, which does not yield between them).
+#[switchy_async::test]
+async fn what_is_typed_before_a_prompt_shows_goes_to_it() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    let answer = attachment.prompts.submit(asks_for("Where to?")).unwrap();
+    attachment.types("work\r");
+    assert_eq!(answer.await.unwrap(), said("work"));
+    assert_eq!(attachment.typed(), 0, "keys went to the pane");
+    attachment.end().await;
+}
+
+/// Whoever asked still acts on the answer, here by asking more: what is typed meanwhile is for
+/// that, and what is typed once they are done is for the pane.
+#[switchy_async::test]
+async fn what_is_typed_after_an_answer_waits_until_it_was_acted_on() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    let (answer, acting) = attachment
+        .prompts
+        .submit_acting(asks_for("Where to?"))
+        .unwrap();
+    attachment.types("work\rnow\r");
+    assert_eq!(answer.await.unwrap(), said("work"));
+    attachment.settle().await;
+    assert_eq!(attachment.typed(), 0, "keys went to the pane");
+    // It may ask more while it acts.
+    let answer = attachment.prompts.submit(asks_for("When?")).unwrap();
+    assert_eq!(answer.await.unwrap(), said("now"));
+    attachment.types("x");
+    attachment.settle().await;
+    assert_eq!(attachment.typed(), 0, "keys went to the pane");
+    drop(acting);
+    eventually("the key in the pane", || attachment.typed() > 0).await;
+    attachment.end().await;
+}
+
+/// Whoever asked never acts on the answer: the keyboard works again.
+#[switchy_async::test]
+async fn an_answer_nobody_acts_on_holds_typing_only_so_long() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    let (answer, acting) = attachment
+        .prompts
+        .submit_acting(asks_for("Where to?"))
+        .unwrap();
+    attachment.types("work\rx");
+    assert_eq!(answer.await.unwrap(), said("work"));
+    eventually("the key in the pane", || attachment.typed() > 0).await;
+    drop(acting);
+    attachment.end().await;
+}
+
 fn unfreezing_after(seconds: u64) -> BmuxConfig {
     let mut config = BmuxConfig::default();
     config.behavior.scrollback.auto_unfreeze_after = seconds;

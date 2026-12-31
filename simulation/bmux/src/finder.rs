@@ -44,25 +44,40 @@ pub fn wanted(window: &Window) -> bool {
     window.width() >= ROOM.0 && window.height() >= ROOM.1 && below(2) == 0
 }
 
-/// Search for one of the `others`, tabs by id and name. Returns the id of the one gone to:
-/// `Some(None)` if someone left the finder instead.
+/// Where someone who used the finder is now.
+#[derive(Default)]
+pub struct Found<'a> {
+    /// The id of the tab gone to, or none if they left the finder instead.
+    pub tab: Option<&'a String>,
+    /// Whether they type on at once, as they did in the finder.
+    pub hurries: bool,
+}
+
+/// Search for one of the `others`, tabs by id and name.
 pub async fn finds<'a>(
     person: &Person<'_>,
     window: &mut Window,
     others: &[(&'a String, &'a String)],
-) -> Option<Option<&'a String>> {
+) -> Option<Found<'a>> {
     if others.is_empty() {
-        return Some(None);
+        return Some(Found::default());
     }
     checked(Invariant::Finds);
     let (id, name) = *others.get(usize::try_from(below(others.len() as u64)).ok()?)?;
+    // Some know what comes, and type it all without a look at the screen.
+    let hurries = below(3) == 0;
+    if hurries {
+        sim_support::event("finder", "types ahead", Tone::Info);
+    }
     let title = match below(3) {
         0 => {
             sim_support::event("finder", "opens it from the palette", Tone::Info);
             person.does(Invariant::Finds, window.press(PALETTE))?;
-            person
-                .shows(window, PALETTE_TITLE, Invariant::Finds)
-                .await?;
+            if !hurries {
+                person
+                    .shows(window, PALETTE_TITLE, Invariant::Finds)
+                    .await?;
+            }
             person.does(Invariant::Finds, window.press(FINDER_COMMAND))?;
             person.does(Invariant::Finds, window.press("\r"))?;
             TITLE
@@ -78,14 +93,16 @@ pub async fn finds<'a>(
             FORM
         }
     };
-    person.shows(window, title, Invariant::Finds).await?;
+    if !hurries {
+        person.shows(window, title, Invariant::Finds).await?;
+    }
     sim_support::event("finder", format!("searches {name}"), Tone::Info);
     person.does(Invariant::Finds, window.press(name))?;
     // Some look at what was found first.
-    if below(2) == 0 {
+    if !hurries && below(2) == 0 {
         settles(window).await;
     }
-    let found = if below(3) == 0 {
+    let found = if !hurries && below(3) == 0 {
         sim_support::event("finder", "leaves it", Tone::Info);
         // The first press may only take back what was searched for.
         for _ in 0..2 {
@@ -98,6 +115,12 @@ pub async fn finds<'a>(
     } else {
         sim_support::event("finder", format!("goes to {name}"), Tone::Good);
         person.does(Invariant::Finds, window.press("\r"))?;
+        if hurries {
+            return Some(Found {
+                tab: Some(id),
+                hurries,
+            });
+        }
         Some(id)
     };
     let open = || {
@@ -112,5 +135,8 @@ pub async fn finds<'a>(
         );
         return None;
     }
-    Some(found)
+    Some(Found {
+        tab: found,
+        hurries,
+    })
 }

@@ -78,4 +78,5 @@ Invariants checked:
     their window closes meanwhile.
 15. Someone who searches for a tab in the finder, opened by its key or from the command
     palette, or names it in the form of an action configured for that, comes to the one they
-    pick, as it was left. Leaving either changes nothing.
+    pick, as it was left. Leaving either changes nothing. Some type all of it, and their next
+    line, without a look at the screen: each part goes where it would have gone had they waited.

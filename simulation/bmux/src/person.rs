@@ -363,10 +363,9 @@ impl<'a> Person<'a> {
             if tabs::wanted() {
                 id = self.goes_to_another(id, &mut window).await?;
             }
-            self.lines += 1;
-            let line = format!("line-{}", self.lines);
-            sim_support::event("type", line.clone(), Tone::Info);
-            self.does(Invariant::Shows, window.press(&format!("{line}\r")))?;
+            let mut lines = self.lines;
+            let line = self.types(&mut lines, &mut window)?;
+            self.lines = lines;
             self.sees(&mut window, &answer(&line)).await?;
             if clipboard::one_in(3) {
                 clipboard::copy(self, at, &mut window, &answer(&line)).await?;
@@ -378,26 +377,35 @@ impl<'a> Person<'a> {
 
     /// Go to another tab than `id` in `window`, which shows that one then: click it, or search for
     /// it. Returns the one shown: still `id` if there is no other, or no telling them apart.
-    async fn goes_to_another(&self, id: String, window: &mut Window) -> Option<String> {
-        let left = self.typed.get(&id);
+    async fn goes_to_another(&mut self, id: String, window: &mut Window) -> Option<String> {
+        let left = self.typed.get(&id).cloned();
         let others: Vec<_> = self
             .open
             .iter()
             .filter(|(other, _)| {
-                **other != id && (left.or_else(|| self.typed.get(*other))).is_some()
+                **other != id && (left.as_ref().or_else(|| self.typed.get(*other))).is_some()
             })
             .collect();
+        let mut hurries = false;
         let (other, invariant) = if finder::wanted(window) {
             let found = finder::finds(self, window, &others).await?;
-            (found, Invariant::Finds)
+            hurries = found.hurries;
+            (found.tab, Invariant::Finds)
         } else {
             (tabs::click(self, window, &others).await, Invariant::Tabs)
         };
-        let shown = other.unwrap_or(&id);
-        self.shows(window, &self.last_shown(shown), invariant)
+        let other = other.cloned();
+        let shown = other.clone().unwrap_or(id);
+        if hurries && other.is_some() {
+            let mut lines = self.lines;
+            let line = self.types(&mut lines, window)?;
+            self.lines = lines;
+            self.typed.insert(shown.clone(), line);
+        }
+        self.shows(window, &self.last_shown(&shown), invariant)
             .await?;
         // A tab nothing was typed into shows no more than the last one did.
-        if let Some(left) = left.filter(|_| other.is_some()).map(|line| answer(line)) {
+        if let Some(left) = left.filter(|_| other.is_some()).map(|line| answer(&line)) {
             // A border may touch what the shell shows.
             let drawn = |letter: char| !letter.is_alphanumeric();
             let shows_left = || {
@@ -418,7 +426,7 @@ impl<'a> Person<'a> {
                 return None;
             }
         }
-        Some(shown.clone())
+        Some(shown)
     }
 
     /// What the tab `id` shows last.

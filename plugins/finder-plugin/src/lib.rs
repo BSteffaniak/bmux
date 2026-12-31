@@ -304,10 +304,11 @@ async fn show_views(
         return Err(PluginCommandError::unavailable("finder is already open"));
     }
     let open = OpenFinder(tasks.open.clone());
-    let response = prompt.submit(request).map_err(|error| {
+    let (response, acting) = prompt.submit_acting(request).map_err(|error| {
         PluginCommandError::unavailable(format!("finder prompt unavailable: {error}"))
     })?;
     running.push(rt::spawn_named("finder-views", async move {
+        let _acting = acting;
         let Ok(PromptResponse::Submitted(PromptValue::Single(choice))) = response.await else {
             return;
         };
@@ -442,28 +443,30 @@ async fn show_sessions(
         return Err(PluginCommandError::unavailable("finder is already open"));
     }
     let open = OpenFinder(tasks.open.clone());
-    let response = prompt.submit(request).map_err(|error| {
+    let (response, acting) = prompt.submit_acting(request).map_err(|error| {
         PluginCommandError::unavailable(format!("finder prompt unavailable: {error}"))
     })?;
     running.push(rt::spawn_named("finder-sessions", async move {
+        // What is typed after the answer goes to the session it picks.
+        let _acting = acting;
         let Ok(PromptResponse::Submitted(PromptValue::Single(choice))) = response.await else {
             return;
         };
-        let name = if choice == NEW_SESSION {
+        let (name, _acting) = if choice == NEW_SESSION {
             let named = prompt
-                .request(
+                .request_acting(
                     PromptRequest::text_input("New Session")
                         .message("Name the new session, or leave it empty")
                         .input_placeholder("session name")
                         .submit_label("Create"),
                 )
                 .await;
-            let Ok(PromptResponse::Submitted(PromptValue::Text(name))) = named else {
+            let Ok((PromptResponse::Submitted(PromptValue::Text(name)), acting)) = named else {
                 return;
             };
-            name.trim().to_string()
+            (name.trim().to_string(), Some(acting))
         } else {
-            String::new()
+            (String::new(), None)
         };
         drop(open);
         if let Some(action) = session_action(&choice, &name)
@@ -579,14 +582,15 @@ async fn show_finder(
     }
     // Dropped on a failed submission, so the finder never stays open unused.
     let open = OpenFinder(tasks.open.clone());
-    let response = prompt.submit(request).map_err(|error| {
+    let (response, acting) = prompt.submit_acting(request).map_err(|error| {
         PluginCommandError::unavailable(format!("finder prompt unavailable: {error}"))
     })?;
     let action = move |context_id| finder_action(mode, view.is_some(), context_id);
-    running.push(rt::spawn_named(
-        "finder",
-        handle_response(entries, response, actions, open, action),
-    ));
+    running.push(rt::spawn_named("finder", async move {
+        // What is typed after the answer goes to the tab it picks.
+        let _acting = acting;
+        handle_response(entries, response, actions, open, action).await;
+    }));
     drop(running);
     Ok(EXIT_OK)
 }

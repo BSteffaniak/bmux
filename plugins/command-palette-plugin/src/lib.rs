@@ -123,13 +123,14 @@ fn show_command_palette(
             "command palette is already open",
         ));
     }
-    let response = prompt.submit(request).map_err(|error| {
+    let (response, acting) = prompt.submit_acting(request).map_err(|error| {
         PluginCommandError::unavailable(format!("command palette prompt unavailable: {error}"))
     })?;
-    *task = Some(rt::spawn_named(
-        "command-palette",
-        handle_command_palette_response(entries, response, prompt, actions),
-    ));
+    *task = Some(rt::spawn_named("command-palette", async move {
+        // What is typed after the answer goes to what the command brings.
+        let _acting = acting;
+        handle_command_palette_response(entries, response, prompt, actions).await;
+    }));
     drop(task);
     Ok(EXIT_OK)
 }

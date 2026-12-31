@@ -9022,6 +9022,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     // since then notifies nobody, so the next pass checks once without waiting.
     let mut deferred_last_pass = false;
     let mut producer_fences = super::producer_barriers::ProducerFences::new();
+    let mut next_frontend_turns = 0;
     let mut publication_tick = switchy_async::time::interval(Duration::from_secs(1));
     publication_tick.set_missed_tick_behavior(switchy_async::time::MissedTickBehavior::Skip);
     let mut observer_capture_pending = false;
@@ -9190,11 +9191,48 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         // This pass only draws: the last one's leftovers, an expired status, or a plugin's surface
         // (the status line is one). None of these can make a refused layout come.
         let mut only_draws = false;
+        let answer_holds_input = view_state.answer_holds_input();
+        let frontend_turns = std::mem::take(&mut next_frontend_turns);
+        let frontend_first = frontend_turns < MAX_FRONTEND_TURNS && frontend_bindings.waiting()?;
         switchy_async::select! {
             biased;
 
+            // Prompts and actions plugins asked for. Before the terminal: what was typed after the
+            // key that asked for a prompt is meant for that prompt, however long it took to come,
+            // and what was typed after an answer for what the answer brings. Only so many in a
+            // row, so a plugin that never stops asking does not hold up typing.
+            frontend_event = frontend_bindings.next(), if frontend_turns < MAX_FRONTEND_TURNS => {
+                next_frontend_turns = frontend_turns + 1;
+                match frontend_event? {
+                    super::frontend_bindings::FrontendEvent::Prompt(prompt) => {
+                        perf_window.record_wake(AttachWakeSource::Prompt);
+                        view_state.prompt.enqueue_scoped(prompt);
+                        view_state.dirty.mark_overlay_dirty(AttachDirtySource::PromptOverlay);
+                    }
+                    super::frontend_bindings::FrontendEvent::Action(admitted) => {
+                        perf_window.record_wake(AttachWakeSource::ActionDispatch);
+                        let action = action_dispatch::ActionDispatchRequest::new(admitted.action.clone());
+                        match attach_try!('attach_loop, view_state, exit_reason, AttachOp::Action,
+                            handle_attach_loop_event(
+                                AttachLoopEvent::ActionDispatch(action), &mut client, &mut attach_input_processor,
+                                follow_target_id, Some(self_client_id), global,
+                                &mut view_state, &mut display_capture, kernel_client_factory.as_ref(),
+                            ).await
+                        ) {
+                            Some(AttachLoopControl::Continue) | None => {}
+                            Some(AttachLoopControl::Break(reason)) => { exit_reason = reason; break; }
+                        }
+                        drop(admitted);
+                    }
+                    super::frontend_bindings::FrontendEvent::OwnerClosed(_) => {
+                        view_state.prompt.discard_cancelled_scoped();
+                        view_state.dirty.mark_overlay_dirty(AttachDirtySource::PromptOverlay);
+                    }
+                }
+            }
+
             // Terminal input (keyboard, mouse, resize) via async EventStream.
-            // Prioritized first under `biased;` so typing, cursor movement, and
+            // Prioritized next under `biased;` so typing, cursor movement, and
             // pane navigation are always forwarded immediately ahead of any
             // background-pane output flood.
             terminal_result = async {
@@ -9203,7 +9241,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 } else {
                     terminal.next_event().await
                 }
-            }, if producer_fences.is_empty() => {
+            }, if producer_fences.is_empty() && !answer_holds_input && !frontend_first => {
                 'host_input: {
                 let Some(result) = terminal_result? else {
                     // A closed output-only viewport is an explicit detach,
@@ -9542,6 +9580,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 if is_terminal_key
                     && !had_owned_action
                     && deferred_host_event.is_none()
+                    && !view_state.answer_holds_input()
+                    && !frontend_bindings.waiting()?
                     && can_coalesce_plain_focused_keystrokes(&mut view_state)
                 {
                     let mut coalesced_bytes = Vec::new();
@@ -9680,6 +9720,12 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 }
             }
             }
+            // Nothing was typed since plugins last asked for a lot: it is their turn again.
+            () = std::future::ready(()), if frontend_turns >= MAX_FRONTEND_TURNS => {}
+
+            // Whoever asked acted on the answer. What they dispatched came before this.
+            () = view_state.answer_hold.over(), if answer_holds_input => {}
+
             // After the input: a key that is waiting to be read keeps the one before it from
             // counting.
             action = banner_presses.leaving(), if producer_fences.is_empty() => {
@@ -10332,35 +10378,6 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 }
             }
 
-            frontend_event = frontend_bindings.next() => {
-                match frontend_event? {
-                    super::frontend_bindings::FrontendEvent::Prompt(prompt) => {
-                        perf_window.record_wake(AttachWakeSource::Prompt);
-                        view_state.prompt.enqueue_scoped(prompt);
-                        view_state.dirty.mark_overlay_dirty(AttachDirtySource::PromptOverlay);
-                    }
-                    super::frontend_bindings::FrontendEvent::Action(admitted) => {
-                        perf_window.record_wake(AttachWakeSource::ActionDispatch);
-                        let action = action_dispatch::ActionDispatchRequest::new(admitted.action.clone());
-                        match attach_try!('attach_loop, view_state, exit_reason, AttachOp::Action,
-                            handle_attach_loop_event(
-                                AttachLoopEvent::ActionDispatch(action), &mut client, &mut attach_input_processor,
-                                follow_target_id, Some(self_client_id), global,
-                                &mut view_state, &mut display_capture, kernel_client_factory.as_ref(),
-                            ).await
-                        ) {
-                            Some(AttachLoopControl::Continue) | None => {}
-                            Some(AttachLoopControl::Break(reason)) => { exit_reason = reason; break; }
-                        }
-                        drop(admitted);
-                    }
-                    super::frontend_bindings::FrontendEvent::OwnerClosed(_) => {
-                        view_state.prompt.discard_cancelled_scoped();
-                        view_state.dirty.mark_overlay_dirty(AttachDirtySource::PromptOverlay);
-                    }
-                }
-            }
-
             appearance_result = async {
                 match &mut appearance_rx {
                     Some(rx) => rx.changed().await.ok().map(|()| rx.borrow().clone()),
@@ -10939,7 +10956,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         }
 
         if scene_hydrated && !frames_put_off {
-            if producer_fences.is_empty() && pre_render_preemptor.can_preempt() {
+            if producer_fences.is_empty()
+                && !view_state.answer_holds_input()
+                && pre_render_preemptor.can_preempt()
+            {
                 if deferred_host_event.is_some() {
                     pre_render_preemptor.record_preemption();
                     continue 'attach_loop;
@@ -11299,7 +11319,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
             continue;
         }
 
-        if producer_fences.is_empty() && pre_render_preemptor.can_preempt() {
+        if producer_fences.is_empty()
+            && !view_state.answer_holds_input()
+            && pre_render_preemptor.can_preempt()
+        {
             if deferred_host_event.is_some() {
                 pre_render_preemptor.record_preemption();
                 // The frame is still due, whatever (perhaps no damage) made it so.
@@ -21675,6 +21698,9 @@ async fn retarget_attach_key_input(
     }
 }
 
+/// How many prompts and actions of plugins are taken in a row while there may be input.
+const MAX_FRONTEND_TURNS: u32 = 32;
+
 fn can_coalesce_plain_focused_keystrokes(view_state: &mut AttachViewState) -> bool {
     view_state.can_write
         && !view_state.input_suspended
@@ -22119,7 +22145,10 @@ pub async fn handle_attach_prompt_completion_at(
 ) -> std::result::Result<Option<AttachLoopControl>, ClientError> {
     let mut requires_layout_refresh = false;
     match completion.origin {
-        AttachPromptOrigin::Scoped(prompt) => prompt.respond(completion.response),
+        AttachPromptOrigin::Scoped(prompt) => {
+            let acted = prompt.respond(completion.response);
+            view_state.answer_hold.answered(acted);
+        }
         AttachPromptOrigin::Internal(action) => match action {
             AttachInternalPromptAction::ClipboardWrite { pane_id, text } => {
                 let allowed = prompt_response_is_confirmed(&completion.response);

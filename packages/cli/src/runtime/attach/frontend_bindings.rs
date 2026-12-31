@@ -22,6 +22,8 @@ struct OwnerInboxes {
 pub struct FrontendBindings {
     installs: mpsc::BoundedReceiver<OwnerInboxes>,
     owners: BTreeMap<PluginInstanceId, OwnerInboxes>,
+    /// What [`Self::waiting`] found, for [`Self::next`] to return.
+    found: Option<FrontendEvent>,
 }
 /// Inject this registrar into the selected frontend's activation binder.
 #[derive(Clone)]
@@ -49,10 +51,46 @@ impl FrontendBindings {
             Self {
                 installs,
                 owners: BTreeMap::new(),
+                found: None,
             },
         )
     }
+    /// Whether something was asked for, which [`Self::next`] then returns at once.
+    ///
+    /// This looks into the inboxes. Polling [`Self::next`] would not do: a receive may be pending
+    /// though there is something, as when its task has used up its turn.
+    ///
+    /// # Errors
+    /// As [`Self::next`].
+    pub(super) fn waiting(&mut self) -> bmux_error::Result<bool> {
+        while let Ok(installed) = self.installs.try_recv() {
+            self.install(installed)?;
+        }
+        if self.found.is_none() {
+            // A closed inbox is for `next` to report.
+            self.found = self.owners.values_mut().find_map(|inbox| {
+                if let Ok(Some(prompt)) = inbox.prompts.try_recv() {
+                    return Some(FrontendEvent::Prompt(Box::new(prompt)));
+                }
+                let action = inbox.actions.try_recv().ok().flatten()?;
+                Some(FrontendEvent::Action(action))
+            });
+        }
+        Ok(self.found.is_some())
+    }
+    fn install(&mut self, installed: OwnerInboxes) -> bmux_error::Result<()> {
+        let id = installed.scope.instance_id();
+        bmux_error::ensure!(
+            self.owners.len() < 32 && !self.owners.contains_key(&id),
+            "frontend inbox owner duplicate or capacity exhausted"
+        );
+        self.owners.insert(id, installed);
+        Ok(())
+    }
     pub(super) async fn next(&mut self) -> bmux_error::Result<FrontendEvent> {
+        if let Some(found) = self.found.take() {
+            return Ok(found);
+        }
         loop {
             let event = {
                 let mut pending = FuturesUnordered::new();
@@ -72,14 +110,7 @@ impl FrontendBindings {
                 }
             };
             match event {
-                InboxWake::Installed(Some(installed)) => {
-                    let id = installed.scope.instance_id();
-                    bmux_error::ensure!(
-                        self.owners.len() < 32 && !self.owners.contains_key(&id),
-                        "frontend inbox owner duplicate or capacity exhausted"
-                    );
-                    self.owners.insert(id, installed);
-                }
+                InboxWake::Installed(Some(installed)) => self.install(installed)?,
                 InboxWake::Event(Some(event)) => {
                     if let FrontendEvent::OwnerClosed(id) = &event {
                         self.owners.remove(id);
@@ -200,14 +231,8 @@ impl FrontendBindings {
         &mut self,
         frontend: EmbedderFrontend,
     ) -> bmux_error::Result<EmbedderFrontendGuard> {
-        let inboxes = frontend.inboxes;
-        let id = inboxes.scope.instance_id();
-        bmux_error::ensure!(
-            self.owners.len() < 32 && !self.owners.contains_key(&id),
-            "frontend inbox owner duplicate or capacity exhausted"
-        );
-        let guard = EmbedderFrontendGuard(inboxes.scope.clone());
-        self.owners.insert(id, inboxes);
+        let guard = EmbedderFrontendGuard(frontend.inboxes.scope.clone());
+        self.install(frontend.inboxes)?;
         Ok(guard)
     }
 }
