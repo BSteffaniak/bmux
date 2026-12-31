@@ -2241,7 +2241,51 @@ mod tests {
         if let Some(path) = switchy_env::var_os("BMUX_TEST_PINNED_LOG_WRITE") {
             std::fs::write(path, &actual).unwrap();
         }
-        assert_eq!(actual, PINNED_LOG_OUTPUT);
+        if links_can_be_made() {
+            assert_eq!(actual, PINNED_LOG_OUTPUT);
+        } else {
+            eprintln!("without the links to the latest log: this user may make none");
+            assert_eq!(actual, without_links(PINNED_LOG_OUTPUT));
+        }
+    }
+
+    /// Windows lets only administrators make links, and everyone in its developer mode. The logs
+    /// do without them then.
+    fn links_can_be_made() -> bool {
+        #[cfg(windows)]
+        {
+            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            std::os::windows::fs::symlink_file("target", root.path().join("link")).is_ok()
+        }
+        #[cfg(not(windows))]
+        true
+    }
+
+    /// `pinned` without the files that are reached through a link.
+    fn without_links(pinned: &str) -> String {
+        let mut linked = false;
+        let kept = pinned.lines().filter(|line| {
+            if line.starts_with("===") || line.ends_with(':') {
+                linked = line.contains("/latest");
+            }
+            !linked
+        });
+        kept.collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn logs_without_links_are_those_of_the_run() {
+        let kept = without_links(PINNED_LOG_OUTPUT);
+        assert!(!kept.contains("/latest"));
+        let files = |pinned: &str| {
+            let names = pinned.lines().filter(|line| line.ends_with(':'));
+            names.map(str::to_owned).collect::<Vec<_>>()
+        };
+        let mut expected = files(PINNED_LOG_OUTPUT);
+        expected.retain(|name| !name.contains("/latest"));
+        assert_eq!(files(&kept), expected);
+        assert!(kept.contains("logs/server/runs/<run>/server:\n INFO bmux: pin plain\n"));
+        assert!(kept.ends_with(PINNED_LOG_OUTPUT.lines().last().unwrap()));
     }
 
     /// Written by tracing-subscriber 0.3.23, before BMUX logged through `switchy_log`.

@@ -598,9 +598,14 @@ fn make_link(target_path: &Path, link_path: &Path) -> io::Result<()> {
     switchy_fs::sync::symlink(target_path, link_path)
 }
 
+/// Windows links to files and to directories differ: neither kind opens the other's target.
 #[cfg(windows)]
 fn make_link(target_path: &Path, link_path: &Path) -> io::Result<()> {
-    std::os::windows::fs::symlink_dir(target_path, link_path)
+    if target_path.is_dir() {
+        std::os::windows::fs::symlink_dir(target_path, link_path)
+    } else {
+        std::os::windows::fs::symlink_file(target_path, link_path)
+    }
 }
 
 #[cfg(unix)]
@@ -610,5 +615,6 @@ fn remove_link(link_path: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn remove_link(link_path: &Path) -> io::Result<()> {
-    switchy_fs::sync::remove_dir(link_path)
+    // Each call removes links of its own kind only.
+    switchy_fs::sync::remove_file(link_path).or_else(|_| switchy_fs::sync::remove_dir(link_path))
 }

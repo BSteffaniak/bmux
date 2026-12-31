@@ -70,6 +70,46 @@ fn writes_segment_manifest() {
     assert!(log.contains("hello\n"));
 }
 
+/// Whether this user may make links: on Windows only administrators may, and everyone in its
+/// developer mode.
+fn links_can_be_made(dir: &Path) -> bool {
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_file("target", dir.join("probe")).is_ok();
+    #[cfg(not(windows))]
+    std::os::unix::fs::symlink("target", dir.join("probe")).is_ok()
+}
+
+#[test]
+fn the_latest_links_lead_to_the_newest_run_and_segment() {
+    let temp = tempdir().expect("tempdir");
+    if !links_can_be_made(temp.path()) {
+        eprintln!("skipped: this user may make no links");
+        return;
+    }
+    let root = temp.path().join("logs");
+    for run in ["run-1", "run-2"] {
+        let mut config = test_config(root.clone());
+        config.run_id = run.to_owned();
+        config.segment_bytes = 256;
+        let (mut writer, handle) = DiagnosticLogWriter::start(config).expect("start writer");
+        for number in 0..20 {
+            // In one piece: a segment may end after any write.
+            let line = format!("{run} line {number:02} {}\n", "x".repeat(40));
+            writer.write_all(line.as_bytes()).expect("write log");
+        }
+        writer.flush().expect("flush log");
+        drop(handle);
+
+        let segments = logs(&root.join("runs").join(run));
+        assert!(segments.len() > 1, "{segments:?}");
+        let newest = std::fs::read_to_string(segments.last().unwrap()).expect("read the segment");
+        assert!(newest.contains(&format!("{run} line 19")), "{newest}");
+        let latest = root.join(LATEST_LINK_NAME).join(LATEST_LOG_LINK_NAME);
+        let latest = std::fs::read_to_string(latest).expect("read through the links");
+        assert_eq!(latest, newest);
+    }
+}
+
 #[test]
 fn control_handle_updates_manifest_subject() {
     let temp = tempdir().expect("tempdir");
