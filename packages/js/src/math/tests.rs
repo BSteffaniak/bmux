@@ -1,7 +1,12 @@
 // Exact comparisons are the point; the input spread needs no fused multiply-add.
 #![allow(clippy::float_cmp, clippy::suboptimal_flops)]
 
+mod exact;
+
+use exact::Exact;
+
 use super::*;
+use crate::bigint::BigInt;
 
 /// Distance in units in the last place (0 for equal values, both NaN, or equal zeros).
 fn ulps(a: f64, b: f64) -> u64 {
@@ -29,7 +34,8 @@ impl Rng {
     #[allow(clippy::cast_precision_loss)]
     fn log_uniform(&mut self, lo: f64, hi: f64, signed: bool) -> f64 {
         let t = (self.next() >> 11) as f64 / (1_u64 << 53) as f64;
-        let v = (lo.ln() + t * (hi.ln() - lo.ln())).exp();
+        // (With the platform's functions, the inputs would be others on each system.)
+        let v = exp(ln(lo) + t * (ln(hi) - ln(lo)));
         if signed && self.next() & 1 == 1 {
             -v
         } else {
@@ -38,102 +44,160 @@ impl Rng {
     }
 }
 
-/// The disagreement with the platform's math library over random inputs stays within two ulps,
-/// and few inputs disagree by more than one.
-fn compare(
-    name: &str,
+/// Bits for ordinary numbers, and for the smallest ones, too.
+const FEW: usize = 320;
+const MANY: usize = 1200;
+/// Inputs whose results are judged on every system.
+const ALWAYS: usize = 100;
+
+/// A function by three hands: ours, the platform's and by its definition.
+struct Case {
+    name: &'static str,
     ours: fn(f64) -> f64,
-    reference: fn(f64) -> f64,
-    lo: f64,
-    hi: f64,
-    signed: bool,
-) {
-    compare_within(name, ours, reference, lo, hi, signed, 2);
+    platform: fn(f64) -> f64,
+    exact: fn(&Exact, &BigInt) -> BigInt,
+    /// How many units in the last place ours is off at most.
+    bound: f64,
 }
 
-fn compare_within(
-    name: &str,
-    ours: fn(f64) -> f64,
-    reference: fn(f64) -> f64,
-    lo: f64,
-    hi: f64,
-    signed: bool,
-    max: u64,
-) {
-    let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ name.len() as u64);
-    let mut worst = 0;
-    let mut over = 0;
-    for _ in 0..200_000 {
-        let x = rng.log_uniform(lo, hi, signed);
-        let d = ulps(ours(x), reference(x));
-        if d > 1 {
-            over += 1;
+impl Case {
+    const fn new(
+        name: &'static str,
+        ours: fn(f64) -> f64,
+        platform: fn(f64) -> f64,
+        exact: fn(&Exact, &BigInt) -> BigInt,
+    ) -> Self {
+        Self {
+            name,
+            ours,
+            platform,
+            exact,
+            // What fdlibm promises.
+            bound: 1.0,
         }
-        assert!(
-            d <= max,
-            "{name}({x:e}): ours {:e}, libm {:e}",
-            ours(x),
-            reference(x)
-        );
-        worst = worst.max(d);
     }
-    // Both are within one ulp of the true value; disagreements by two are vanishingly rare.
-    assert!(
-        max > 2 || over < 20,
-        "{name}: {over} inputs differ by two ulps"
-    );
+
+    const fn within(self, bound: f64) -> Self {
+        Self { bound, ..self }
+    }
+
+    /// Ours is as close to the true value as it promises, over random inputs.
+    ///
+    /// The platform's library only tells where to look: it is fast, but promises nothing, and is
+    /// further off than ours for some inputs on some systems. Where both agree but for one unit,
+    /// ours is taken to be right; else its distance from the true value decides.
+    fn check(&self, judge: &Exact, lo: f64, hi: f64, signed: bool) {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ self.name.len() as u64);
+        for count in 0..200_000 {
+            let x = rng.log_uniform(lo, hi, signed);
+            let (ours, platform) = ((self.ours)(x), (self.platform)(x));
+            if count >= ALWAYS && ulps(ours, platform) <= 1 {
+                continue;
+            }
+            let off = judge.ulps_off(ours, &(self.exact)(judge, &judge.exactly(x)));
+            assert!(
+                off <= self.bound,
+                "{}({x:e}): {ours:e} is {off} ulps off (the platform has {platform:e})",
+                self.name
+            );
+        }
+    }
 }
 
 #[test]
-fn agrees_with_the_platform_library() {
-    compare("sin", sin, f64::sin, 1e-10, 1e6, true);
-    compare("sin_huge", sin, f64::sin, 1e6, 1e300, true);
-    compare("cos", cos, f64::cos, 1e-10, 1e6, true);
-    compare("cos_huge", cos, f64::cos, 1e6, 1e300, true);
-    compare("tan", tan, f64::tan, 1e-10, 1e6, true);
-    compare("tan_huge", tan, f64::tan, 1e6, 1e300, true);
-    compare("asin", asin, f64::asin, 1e-12, 1.0, true);
-    compare("acos", acos, f64::acos, 1e-12, 1.0, true);
-    compare("atan", atan, f64::atan, 1e-12, 1e30, true);
-    compare("exp", exp, f64::exp, 1e-12, 709.0, true);
-    compare("exp_m1", exp_m1, f64::exp_m1, 1e-12, 709.0, true);
-    compare("ln", ln, f64::ln, 1e-300, 1e300, false);
-    compare("ln_near_one", ln, f64::ln, 0.5, 2.0, false);
-    compare("ln_1p", ln_1p, f64::ln_1p, 1e-12, 1e300, false);
-    compare(
-        "ln_1p_neg",
-        |x| ln_1p(-x),
-        |x| (-x).ln_1p(),
-        1e-12,
-        0.999,
-        false,
-    );
-    compare("log2", log2, f64::log2, 1e-300, 1e300, false);
-    compare("log10", log10, f64::log10, 1e-300, 1e300, false);
-    compare("sinh", sinh, f64::sinh, 1e-12, 710.0, true);
-    compare("cosh", cosh, f64::cosh, 1e-12, 710.0, true);
-    // fdlibm's tanh is within 2.5 ulps on [0.1, 0.25] (V8 computes the same).
-    compare_within("tanh", tanh, f64::tanh, 1e-12, 30.0, true, 3);
-    compare("asinh", asinh, f64::asinh, 1e-12, 1e300, true);
-    compare("acosh", acosh, f64::acosh, 1.0, 1e300, false);
-    // The platform's atanh is not quite odd near ±1; ours is.
-    // fdlibm's atanh rounds within about 2 ulps (log1p of a rounded quotient).
-    compare_within("atanh", atanh, f64::atanh, 1e-12, 0.999_999, false, 3);
-    compare("cbrt", cbrt, f64::cbrt, 1e-300, 1e300, true);
+fn trigonometry_is_as_exact_as_promised() {
+    let judge = Exact::new(FEW);
+    let sine = Case::new("sin", sin, f64::sin, Exact::sin);
+    sine.check(&judge, 1e-10, 1e6, true);
+    sine.check(&judge, 1e6, 1e300, true);
+    let cosine = Case::new("cos", cos, f64::cos, Exact::cos);
+    cosine.check(&judge, 1e-10, 1e6, true);
+    cosine.check(&judge, 1e6, 1e300, true);
+    let tangent = Case::new("tan", tan, f64::tan, Exact::tan);
+    tangent.check(&judge, 1e-10, 1e6, true);
+    tangent.check(&judge, 1e6, 1e300, true);
+    Case::new("asin", asin, f64::asin, Exact::asin).check(&judge, 1e-12, 1.0, true);
+    Case::new("acos", acos, f64::acos, Exact::acos).check(&judge, 1e-12, 1.0, true);
+    Case::new("atan", atan, f64::atan, Exact::atan).check(&judge, 1e-12, 1e30, true);
+}
+
+#[test]
+fn powers_and_logarithms_are_as_exact_as_promised() {
+    let (judge, wide) = (Exact::new(FEW), Exact::new(MANY));
+    Case::new("exp", exp, f64::exp, Exact::exp).check(&wide, 1e-12, 709.0, true);
+    Case::new("exp_m1", exp_m1, f64::exp_m1, Exact::exp_m1).check(&wide, 1e-12, 709.0, true);
+    let natural = Case::new("ln", ln, f64::ln, Exact::ln);
+    natural.check(&wide, 1e-300, 1e300, false);
+    natural.check(&judge, 0.5, 2.0, false);
+    let near_one = Case::new("ln_1p", ln_1p, f64::ln_1p, Exact::ln_1p);
+    near_one.check(&wide, 1e-12, 1e300, false);
+    near_one.check(&judge, 1e-12, 0.999, true);
+    Case::new("log2", log2, f64::log2, Exact::log2).check(&wide, 1e-300, 1e300, false);
+    Case::new("log10", log10, f64::log10, Exact::log10).check(&wide, 1e-300, 1e300, false);
+    Case::new("cbrt", cbrt, f64::cbrt, Exact::cbrt).check(&wide, 1e-300, 1e300, true);
+}
+
+#[test]
+fn hyperbolic_functions_are_as_exact_as_promised() {
+    let (judge, wide) = (Exact::new(FEW), Exact::new(MANY));
+    // (fdlibm combines a rounded `exp_m1` or `ln_1p` by more operations that round. V8 computes the
+    // same.)
+    Case::new("sinh", sinh, f64::sinh, Exact::sinh)
+        .within(2.0)
+        .check(&judge, 1e-12, 710.0, true);
+    Case::new("cosh", cosh, f64::cosh, Exact::cosh)
+        .within(2.0)
+        .check(&judge, 1e-12, 710.0, true);
+    Case::new("tanh", tanh, f64::tanh, Exact::tanh)
+        .within(2.5)
+        .check(&judge, 1e-12, 30.0, true);
+    Case::new("asinh", asinh, f64::asinh, Exact::asinh).check(&wide, 1e-12, 1e300, true);
+    Case::new("acosh", acosh, f64::acosh, Exact::acosh).check(&wide, 1.0, 1e300, false);
+    Case::new("atanh", atanh, f64::atanh, Exact::atanh)
+        .within(2.0)
+        .check(&judge, 1e-12, 0.999_999, true);
 }
 
 #[test]
 fn two_argument_functions() {
+    let judge = Exact::new(MANY);
     let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let check = |name: &str, (x, y): (f64, f64), (ours, platform): (f64, f64), wanted, bound| {
+        let exact: fn(&Exact, &BigInt, &BigInt) -> BigInt = wanted;
+        let off = || judge.ulps_off(ours, &exact(&judge, &judge.exactly(x), &judge.exactly(y)));
+        // The platform only tells where to look, as for the functions of one argument.
+        assert!(
+            ulps(ours, platform) <= 1 || off() <= bound,
+            "{name}({x:e}, {y:e}): {ours:e} is {} ulps off (the platform has {platform:e})",
+            off()
+        );
+    };
     for _ in 0..200_000 {
         let x = rng.log_uniform(1e-5, 1e5, true);
         let y = rng.log_uniform(1e-5, 1e5, true);
-        assert!(ulps(atan2(y, x), y.atan2(x)) <= 2, "atan2({y:e}, {x:e})");
-        assert!(ulps(hypot(x, y), x.hypot(y)) <= 1, "hypot({x:e}, {y:e})");
+        check(
+            "atan2",
+            (y, x),
+            (atan2(y, x), y.atan2(x)),
+            Exact::atan2,
+            1.0,
+        );
+        check(
+            "hypot",
+            (x, y),
+            (hypot(x, y), x.hypot(y)),
+            Exact::hypot,
+            1.0,
+        );
         let b = rng.log_uniform(1e-3, 1e3, false);
         let e = rng.log_uniform(1e-3, 300.0, true);
-        // The platform pow is not always correctly rounded; ours is, so they differ by an ulp at most.
-        assert!(ulps(pow(b, e), b.powf(e)) <= 1, "pow({b:e}, {e:e})");
+        // Ours is correctly rounded.
+        let powers = (pow(b, e), b.powf(e));
+        if powers.0.is_finite() && powers.0 != 0.0 {
+            check("pow", (b, e), powers, Exact::pow, 0.5);
+        } else {
+            assert_eq!(powers.0, powers.1, "pow({b:e}, {e:e})");
+        }
     }
 }
 
