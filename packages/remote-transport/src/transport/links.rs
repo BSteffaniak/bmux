@@ -56,8 +56,10 @@ use bmux_plugin_runtime::rt::quic::p2p::{P2pConnection, P2pEndpoint};
 use bmux_plugin_runtime::rt::{self, quic};
 use std::collections::BTreeMap;
 use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::Duration;
-use switchy_async::io::DuplexStream;
+use switchy_async::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 use switchy_async::sync::mpsc;
 pub use switchy_connect::Link;
 use switchy_connect::admission::{
@@ -424,6 +426,54 @@ impl Backend for HomeBackend {
 #[derive(Debug)]
 pub struct HostLink {
     link: Link,
+}
+
+/// A stream on a link, which stays up as long as it has one: a link closes when nobody holds it
+/// any more, and whoever opened a stream may have given the link up since.
+pub struct LinkStream {
+    stream: DuplexStream,
+    _link: Arc<HostLink>,
+}
+
+impl LinkStream {
+    /// A new stream of `kind` on `link`.
+    ///
+    /// # Errors
+    /// As [`HostLink::open_stream_of`].
+    pub async fn open(link: &Arc<HostLink>, kind: StreamKind) -> io::Result<Self> {
+        Ok(Self {
+            stream: link.open_stream_of(kind).await?,
+            _link: Arc::clone(link),
+        })
+    }
+}
+
+impl AsyncRead for LinkStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buffer)
+    }
+}
+
+impl AsyncWrite for LinkStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, bytes)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
 }
 
 impl HostLink {

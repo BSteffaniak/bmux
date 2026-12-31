@@ -1297,6 +1297,52 @@ async fn a_linked_device_streams_over_a_link_until_revoked() {
     .await;
 }
 
+/// A link that is given up, as one that seems dead is, takes no new streams. Those open on it go
+/// on, and it closes with the last of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_go_on_over_a_link_that_was_given_up() {
+    host_scope(async move {
+        let mut fixture = hosting_links(true);
+        let manager = linked_device();
+        pair_device(&fixture, &manager, true).await.unwrap();
+        let (mut stream, _) = open_stream(&manager, &route(&fixture), HANG_GUARD)
+            .await
+            .unwrap();
+        let envelope = |payload: &[u8]| {
+            bmux_ipc::Envelope::new(7, bmux_ipc::EnvelopeKind::Request, payload.to_vec())
+        };
+        stream.send_envelope(&envelope(b"before")).await.unwrap();
+        let (mut served, old) = tokio::time::timeout(HANG_GUARD, fixture.accepted.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(served.recv_envelope().await.unwrap().payload, b"before");
+
+        // Gives up what there is to the host.
+        manager.paired(&route(&fixture).host_key).await;
+        let new = echo_once(&manager, &mut fixture).await;
+        assert_ne!(new.connection_id(), old.connection_id());
+
+        stream.send_envelope(&envelope(b"after")).await.unwrap();
+        let received = tokio::time::timeout(HANG_GUARD, served.recv_envelope()).await;
+        assert_eq!(received.unwrap().unwrap().payload, b"after");
+        served.send_envelope(&envelope(b"answer")).await.unwrap();
+        let answer = tokio::time::timeout(HANG_GUARD, stream.recv_envelope()).await;
+        assert_eq!(answer.unwrap().unwrap().payload, b"answer");
+
+        assert_eq!(fixture.host.live_connections().len(), 2);
+        drop(stream);
+        bmux_test_support::wait::until_async(
+            "the link to close",
+            || fixture.host.live_connections().len() == 1,
+            || tokio::time::sleep(bmux_test_support::wait::POLL_INTERVAL),
+        )
+        .await;
+        blocking(|| fixture.host.stop()).unwrap();
+    })
+    .await;
+}
+
 /// A link channel from a device that is not paired never joins a link: it
 /// is refused at its delegation, as a plain connection is.
 #[tokio::test(flavor = "multi_thread")]

@@ -688,11 +688,11 @@ impl ConnectionManager {
         mut link: Arc<super::links::HostLink>,
         kind: StreamKind,
         timeout: Duration,
-    ) -> Result<(switchy_async::io::DuplexStream, &'static str)> {
+    ) -> Result<(super::links::LinkStream, &'static str)> {
         let dialer = self.dialer().await?;
         for attempt in 0..2 {
             let path = super::links::path_of(link.link()).0;
-            match link.open_stream_of(kind).await {
+            match super::links::LinkStream::open(&link, kind).await {
                 Ok(stream) => return Ok((stream, path)),
                 Err(error) => {
                     if let Some(refused) = link.close_code().and_then(refused_code) {
