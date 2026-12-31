@@ -113,6 +113,10 @@ impl<'a> Person<'a> {
     /// Start a server, use it, and end it. `None` if something went wrong.
     pub async fn serve_once(&mut self) -> Option<()> {
         self.start().await?;
+        // Once at most: every command keeps its threads until the run ends.
+        if whole::wanted() {
+            whole::comes_and_goes(self).await?;
+        }
         for _ in 0..draw(8) {
             switchy_async::time::sleep(Duration::from_millis(draw(3_000))).await;
             match draw(7) {
@@ -126,9 +130,6 @@ impl<'a> Person<'a> {
                 3 => self.kill().await?,
                 4 | 5 => self.attach().await?,
                 _ => self.list().await?,
-            }
-            if whole::wanted() {
-                whole::comes_and_goes(self).await?;
             }
         }
         self.alone(HERE).await?;
