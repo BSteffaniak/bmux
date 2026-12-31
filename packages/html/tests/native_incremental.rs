@@ -245,6 +245,23 @@ fn computed(document: &Document) -> Vec<(NodeId, Option<String>, Option<String>)
         .unwrap()
 }
 
+/// The parts of a rectangle.
+type Rect = Option<[f64; 4]>;
+
+/// Where every element is in CSS px, and the size of what it holds.
+fn measured(document: &Document) -> Vec<(NodeId, Rect, Rect)> {
+    let elements = elements(document);
+    document
+        .with_page(move |hosted| {
+            let page = hosted.page.borrow();
+            elements
+                .into_iter()
+                .map(|node| (node, page.node_rect_px(node), page.client_metrics_px(node)))
+                .collect()
+        })
+        .unwrap()
+}
+
 /// A layout from scratch of the page after the mutations of `steps + 1` steps of seed
 /// `seed`: a new document given them, laid out once.
 fn from_scratch(
@@ -375,6 +392,24 @@ fn check_random_mutations(source: &str, steps: usize) {
                     "seed {seed:#x} step {step}: {difference}\nmutations:\n{}",
                     log.join("\n")
                 );
+            }
+            // (Nor after every step, so several changes come at once.)
+            if step % 4 != 1 {
+                // (Floats of a sum depend on where it began.)
+                let is_near = |a: Rect, b: Rect| match (a, b) {
+                    (Some(a), Some(b)) => a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01),
+                    _ => a == b,
+                };
+                for (expected, given) in measured(&scratch).iter().zip(measured(&document)) {
+                    let is_same = expected.0 == given.0
+                        && is_near(expected.1, given.1)
+                        && is_near(expected.2, given.2);
+                    assert!(
+                        is_same,
+                        "seed {seed:#x} step {step}: {expected:?} is {given:?}\nmutations:\n{}",
+                        log.join("\n")
+                    );
+                }
             }
             // (Not after every step: it is brought up to date for several at once too.)
             if step.is_multiple_of(3) {

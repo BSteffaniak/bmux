@@ -63,11 +63,20 @@ use crate::snapshot::{DEFAULT_BAND_ROWS, index_bands};
 
 /// The page laid out with its own (not cell-normalized) values and proportional font
 /// metrics, for script geometry: what a browser would report, in CSS px.
+///
+/// Its boxes follow the document's changes as the cells' own do, and are laid out when somebody
+/// asks: a second box tree, for as long as scripts or hosts measure.
 struct Geometry {
     key: (u64, u64, u64, Viewport),
+    boxes: LayoutTree,
+    /// Updates of the boxes since somebody asked.
+    unasked: u32,
     /// Flattened with the page's scroll offsets as they are (not rounded to cells).
     tree: FragmentTree,
 }
+
+/// So many updates of the boxes go by before a geometry nobody asks for is dropped.
+const MAX_UNASKED: u32 = 64;
 
 /// The latest layout.
 struct Laid {
@@ -722,34 +731,51 @@ impl NativePage {
         let structure = (self.native.dom.structure_version(), cell);
         let reusable =
             self.boxes.is_some() && self.built_structure.is_some_and(|(_, built)| built == cell);
-        let updated = reusable && {
-            let structural = self.built_structure != Some(structure) || changes.structural;
-            let mut reshaped = Vec::new();
-            if structural {
-                self.structural_starts(&changes, &mut reshaped);
-            }
-            // A replaced element's own box changes: rebuild it in its parent.
-            for &bits in &moved {
-                reshaped.extend([self.box_parent(bits), Some(NodeKey(bits))]);
-            }
-            self.apply_changes(&changes, &mut reshaped)
-                && self.rebuild_reshaped(&reshaped, child_lists.as_deref())
+        let mut reshaped = Vec::new();
+        if self.built_structure != Some(structure) || changes.structural {
+            self.structural_starts(&changes, &mut reshaped);
+        }
+        // A replaced element's own box changes: rebuild it in its parent.
+        for &bits in &moved {
+            reshaped.extend([self.box_parent(bits), Some(NodeKey(bits))]);
+        }
+        let mut boxes = self.boxes.take();
+        let geometry = self.geometry.take();
+        let update = |boxes: &mut LayoutTree, geometry: bool| {
+            let mut reshaped = reshaped.clone();
+            self.apply_changes(boxes, geometry, &changes, &mut reshaped)
+                && self.rebuild_reshaped(boxes, geometry, &reshaped, child_lists.as_deref())
         };
+        let updated = reusable && boxes.as_mut().is_some_and(|boxes| update(boxes, false));
+        let geometry = geometry.and_then(|mut geometry| {
+            geometry.unasked += 1;
+            let is_kept =
+                reusable && geometry.unasked <= MAX_UNASKED && update(&mut geometry.boxes, true);
+            is_kept.then_some(geometry)
+        });
         if !updated {
-            let source = source::Source {
-                dom: &self.native.dom,
-                styles: &self.styles,
-                replaced: &self.replaced,
-                hidden: &self.hidden,
-                geometry: false,
-            };
-            match self.boxes.as_mut() {
+            let source = self.source(false);
+            match boxes.as_mut() {
                 Some(boxes) => boxes.rebuild(&source),
-                None => self.boxes = Some(LayoutTree::new(&source)),
+                None => boxes = Some(LayoutTree::new(&source)),
             }
             self.rebuilds += 1;
         }
+        self.boxes = boxes;
+        self.geometry.replace(geometry);
         self.built_structure = Some(structure);
+    }
+
+    /// The page as layouts see it: with values normalized to cells, or with its own for
+    /// `geometry`.
+    const fn source(&self, geometry: bool) -> source::Source<'_> {
+        source::Source {
+            dom: &self.native.dom,
+            styles: &self.styles,
+            replaced: &self.replaced,
+            hidden: &self.hidden,
+            geometry,
+        }
     }
 
     /// The flat-tree parent element of a node (id bits), as a layout key; `None` (a full
@@ -793,13 +819,12 @@ impl NativePage {
     /// Rebuild the subtrees holding `reshaped` nodes (`None` asks for a full rebuild).
     /// Returns `false` when the whole tree must be rebuilt.
     fn rebuild_reshaped(
-        &mut self,
+        &self,
+        boxes: &mut LayoutTree,
+        geometry: bool,
         reshaped: &[Option<NodeKey>],
         child_lists: Option<&[(Id, Id, bool)]>,
     ) -> bool {
-        let Some(boxes) = self.boxes.as_mut() else {
-            return false;
-        };
         if reshaped.is_empty() {
             return !boxes.needs_rebuild();
         }
@@ -808,13 +833,7 @@ impl NativePage {
         };
         changed.sort_unstable();
         changed.dedup();
-        let source = source::Source {
-            dom: &self.native.dom,
-            styles: &self.styles,
-            replaced: &self.replaced,
-            hidden: &self.hidden,
-            geometry: false,
-        };
+        let source = self.source(geometry);
         if let Some(lists) = child_lists {
             splice(boxes, &source, lists, &mut changed);
             if changed.is_empty() {
@@ -828,13 +847,12 @@ impl NativePage {
     /// place, adding to `reshaped` the nodes whose subtrees need new boxes instead.
     /// Returns `false` when the change needs a full rebuild.
     fn apply_changes(
-        &mut self,
+        &self,
+        boxes: &mut LayoutTree,
+        geometry: bool,
         changes: &style::StyleChanges,
         reshaped: &mut Vec<Option<NodeKey>>,
     ) -> bool {
-        let Some(boxes) = self.boxes.as_mut() else {
-            return false;
-        };
         let dom = &self.native.dom;
         let parent = |bits: u64| {
             let id = Id::from_bits(bits).filter(|&id| dom.is_alive(id))?;
@@ -862,7 +880,12 @@ impl NativePage {
                 reshaped.extend([parent(bits), Some(NodeKey(bits))]);
                 continue;
             }
-            if boxes.update_style(NodeKey(bits), &entry.layout) == StyleChange::Rebuild {
+            let style = if geometry {
+                &*entry.source
+            } else {
+                &entry.layout
+            };
+            if boxes.update_style(NodeKey(bits), style) == StyleChange::Rebuild {
                 // The element's own boxes change: rebuild it in its parent.
                 reshaped.extend([parent(bits), Some(NodeKey(bits))]);
                 continue;
@@ -1585,6 +1608,8 @@ impl NativePage {
         // The sizes of images and the like are those of the print styles, whether or not the
         // document was laid out for a screen before.
         self.prepare_replaced(cell, None);
+        // (It has the sizes of before.)
+        self.geometry.take();
         self.assets.wait_for_loads(false);
         let source = source::Source {
             dom: &self.native.dom,
@@ -1969,14 +1994,6 @@ impl NativePage {
             g.tree.set_scroll(&self.scroll);
         }
         if geometry.as_ref().is_none_or(|g| g.key != key) {
-            let source = source::Source {
-                dom: &self.native.dom,
-                styles: &self.styles,
-                replaced: &self.replaced,
-                hidden: &self.hidden,
-                geometry: true,
-            };
-            let mut boxes = LayoutTree::new(&source);
             // Real font metrics: each style's system font, as a browser here would use.
             let measurer = &self.geometry_fonts;
             let cell = viewport.cell_px;
@@ -1984,8 +2001,24 @@ impl NativePage {
                 AvailableSpace::Definite(f32::from(viewport.cols) * f32::from(cell.width)),
                 AvailableSpace::Definite(f32::from(viewport.rows.max(1)) * f32::from(cell.height)),
             );
-            let tree = boxes.layout_with_scroll(size, measurer, &self.scroll);
-            *geometry = Some(Geometry { key, tree });
+            if let Some(g) = geometry.as_mut() {
+                (g.boxes).layout_into(size, measurer, &self.scroll, &mut g.tree);
+                // (Nothing is painted from it.)
+                g.tree.take_changes();
+                g.key = key;
+            } else {
+                let mut boxes = LayoutTree::new(&self.source(true));
+                let tree = boxes.layout_with_scroll(size, measurer, &self.scroll);
+                *geometry = Some(Geometry {
+                    key,
+                    boxes,
+                    unasked: 0,
+                    tree,
+                });
+            }
+        }
+        if let Some(g) = geometry.as_mut() {
+            g.unasked = 0;
         }
         geometry.as_ref().map(|g| query(&g.tree))
     }
@@ -3155,6 +3188,9 @@ impl Page for NativePage {
         self.trash.clear();
         if let Some(boxes) = self.boxes.as_mut() {
             boxes.collect_garbage();
+        }
+        if let Some(geometry) = self.geometry.get_mut() {
+            geometry.boxes.collect_garbage();
         }
         if self.needs_layout() {
             Dirty::LAYOUT
