@@ -1098,6 +1098,36 @@ type PseudoEntry = (Option<Arc<ComputedValues>>, Arc<ComputedValues>);
 /// The most styles one restyle keeps for sharing.
 const SHARING_CACHE_LIMIT: usize = 4096;
 
+/// The style that an element `had` when `primary` and `pseudos` are equal to what it had, and
+/// one that is not the same when they are not: for who uses the styles, an element that has the
+/// same style is one that nothing changed of.
+fn same_or_other(
+    had: Option<&ElementStyles>,
+    primary: Arc<ComputedValues>,
+    pseudos: &BTreeMap<PseudoElement, Arc<ComputedValues>>,
+) -> Arc<ComputedValues> {
+    let Some(had) = had else {
+        return primary;
+    };
+    let is_same = Arc::ptr_eq(&had.primary, &primary);
+    match (
+        is_same || are_equal(&had.primary, &primary),
+        had.pseudos == *pseudos,
+    ) {
+        (true, true) => Arc::clone(&had.primary),
+        (true, false) if is_same => Arc::new((*primary).clone()),
+        _ => primary,
+    }
+}
+
+/// Whether the styles are equal. (What they share is not compared.)
+fn are_equal(a: &ComputedValues, b: &ComputedValues) -> bool {
+    a.inherits_reset == b.inherits_reset
+        && (Arc::ptr_eq(&a.reset, &b.reset) || a.reset == b.reset)
+        && (Arc::ptr_eq(&a.inherited, &b.inherited) || a.inherited == b.inherited)
+        && (Arc::ptr_eq(&a.custom, &b.custom) || a.custom == b.custom)
+}
+
 /// Whether both are the same style, not only an equal one, or none.
 fn is_one(a: Option<&Arc<ComputedValues>>, b: Option<&Arc<ComputedValues>>) -> bool {
     match (a, b) {
@@ -2208,6 +2238,11 @@ impl Stylist {
                             root_style.as_deref(),
                         )
                     };
+                    let primary = if full {
+                        primary
+                    } else {
+                        same_or_other(map.styles.get(&id), primary, &pseudos)
+                    };
                     let is_same = |old: &Arc<ComputedValues>| {
                         !hands_down_differently(old, &primary, map.asked.contains(&id))
                     };
@@ -2355,13 +2390,8 @@ impl Stylist {
                         pseudos.insert(pseudo.clone(), style);
                     }
                 }
-                // An element with the style it had is one that nothing changed of, for who uses the
-                // styles: when a pseudo-element has another, it gets one that only equals it.
-                if let Some(had) = map.styles.get(&id)
-                    && Arc::ptr_eq(&had.primary, &primary)
-                    && had.pseudos != pseudos
-                {
-                    primary = Arc::new((*primary).clone());
+                if !full {
+                    primary = same_or_other(map.styles.get(&id), primary, &pseudos);
                 }
                 // Children must recompute when anything they inherit changed.
                 // (Not asked when they do already: large maps may have to be compared.)

@@ -928,6 +928,10 @@ fn a_style_is_the_same_one_only_when_its_pseudo_elements_are_too() {
     map.invalidate(id, RestyleHint::SELF);
     s.restyle(&tree.node(0), &mut map, &NoContainers);
     assert!(Arc::ptr_eq(&had, map.primary(id).unwrap()));
+    s.set_stylesheets(vec![first.clone(), author("p { color: green }")]);
+    map.invalidate(id, RestyleHint::SELF);
+    s.restyle(&tree.node(0), &mut map, &NoContainers);
+    assert!(Arc::ptr_eq(&had, map.primary(id).unwrap()), "an equal one");
     s.set_stylesheets(vec![first, author("p::before { color: blue }")]);
     map.invalidate(id, RestyleHint::SELF);
     s.restyle(&tree.node(0), &mut map, &NoContainers);
