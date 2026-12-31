@@ -8061,7 +8061,6 @@ dependencies = [
 name = "bmux_sessions_plugin"
 version = "0.0.1-alpha.5"
 dependencies = [
- "bmux_contexts_plugin_api",
  "bmux_error",
  "bmux_pane_runtime_plugin_api",
  "bmux_plugin",
@@ -8078,7 +8077,6 @@ dependencies = [
  "bmux_test_support",
  "serde_json",
  "switchy_async",
- "switchy_process",
  "switchy_thread",
  "switchy_uuid",
 ]
