@@ -43,15 +43,17 @@ const server = net.createServer(() => { log("connection"); process.exit(); }).li
 connection
 ### many connections at once
 let served = 0, ended = 0, right = 0;
-const server = net.createServer((socket) => { served++; socket.pipe(socket); }).listen(0, "127.0.0.1", 400, () => {
-  for (let i = 0; i < 300; i++) {
+// Systems let only so many wait to be served, whatever is asked for (macOS: 128), and reset others.
+const server = net.createServer((socket) => { socket.pipe(socket); if (++served % 100 === 0) more(); }).listen(0, "127.0.0.1", 400, () => more());
+const more = () => {
+  for (let i = served; i < Math.min(served + 100, 300); i++) {
     const socket = net.connect(server.address().port, "127.0.0.1");
     let text = "";
     socket.on("data", (piece) => { text += piece; });
     socket.on("close", () => { right += text === `number ${i}`; if (++ended === 300) server.close(() => log(served, right)); });
     socket.end(`number ${i}`);
   }
-});
+};
 ---
 300 300
 ### one that is closed when it comes
