@@ -237,11 +237,12 @@ impl Fixture {
         let saved = || {
             let envelope: CombinedSnapshotEnvelope =
                 serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
-            let section = envelope
-                .sections
-                .iter()
-                .find(|section| section.id == "bmux.pane_runtime/pane-runtime")?;
-            let saved: serde_json::Value = serde_json::from_slice(&section.bytes).ok()?;
+            let part = |id| -> Option<serde_json::Value> {
+                let section = envelope.sections.iter().find(|section| section.id == id)?;
+                serde_json::from_slice(&section.bytes).ok()
+            };
+            let saved = part("bmux.pane_runtime/pane-runtime")?;
+            let contexts = part("bmux.contexts/context-state")?;
             let id = |value: &serde_json::Value| value.as_str().unwrap().parse::<Uuid>().unwrap();
             let sessions = saved["sessions"].as_array()?.iter().map(|session| {
                 let panes = session["panes"].as_array().unwrap();
@@ -250,10 +251,17 @@ impl Fixture {
                     panes.iter().map(|pane| id(&pane["id"])).collect(),
                 )
             });
-            Some(sessions.collect::<BTreeMap<Uuid, BTreeSet<Uuid>>>())
+            let tabs = contexts["session_by_context"].as_object()?;
+            // One part is saved after the other: a tab made in between has its panes there
+            // already, and itself only the next time.
+            Some((
+                sessions.collect::<BTreeMap<Uuid, BTreeSet<Uuid>>>(),
+                tabs.values().map(id).collect::<BTreeSet<Uuid>>(),
+            ))
         };
+        let expected = (expected.clone(), expected.keys().copied().collect());
         let until = Instant::now() + support::HANG_GUARD;
-        while saved().as_ref() != Some(expected) {
+        while saved().as_ref() != Some(&expected) {
             assert!(Instant::now() < until, "saved {:?}", saved());
             switchy_async::time::sleep(Duration::from_millis(50)).await;
         }
