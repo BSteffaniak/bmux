@@ -60,6 +60,8 @@ impl SystemFonts {
     pub(crate) fn new(mut database: FontDatabase) -> Self {
         let mut faces: Vec<_> = database
             .faces()
+            // It has a box for every character there is, to say which font is missing.
+            .filter(|(_, face)| !is_named(&face.families, ".LastResort"))
             .map(|(id, face)| {
                 let emoji = face
                     .families

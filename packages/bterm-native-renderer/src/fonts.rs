@@ -83,7 +83,58 @@ pub(crate) struct Fonts {
     faces: Vec<Face>,
     system: System,
     /// The face found for each cluster and style that the loaded faces alone did not settle.
-    selections: HashMap<(Box<str>, TextStyle), usize>,
+    selections: HashMap<(Box<str>, TextStyle, Form), usize>,
+}
+
+/// How a character that is both a symbol and an emoji is to look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Form {
+    /// In colour, or at least as an emoji.
+    Emoji,
+    /// A plain symbol that goes with text.
+    Text,
+    /// As the best face has it.
+    Any,
+}
+
+impl Form {
+    /// What `text` in `columns` cells asks for. A program gives an emoji two cells, so a symbol
+    /// in one is text unless it says otherwise.
+    fn of(text: &str, columns: u16) -> Self {
+        if text.contains('\u{fe0f}') {
+            Self::Emoji
+        } else if text.contains('\u{fe0e}') {
+            Self::Text
+        } else if text
+            .chars()
+            .any(|ch| (0x1f000..=0x1faff).contains(&(ch as u32)))
+        {
+            Self::Emoji
+        } else if columns <= 1 {
+            Self::Text
+        } else {
+            Self::Any
+        }
+    }
+
+    /// Whether `font`, which has all of `text`, has it in this form.
+    fn suits(self, font: FontRef<'_>, color: bool, text: &str) -> bool {
+        match self {
+            Self::Emoji => color,
+            Self::Text => !color && !is_emoji_wide(font, text),
+            Self::Any => true,
+        }
+    }
+}
+
+/// Whether a glyph for `text` is as wide as only emoji are. Fonts of emoji without colour have
+/// nothing else that tells: the bundled one draws a button for a symbol that text has as a dot.
+fn is_emoji_wide(font: FontRef<'_>, text: &str) -> bool {
+    let em = f32::from(font.metrics(&[]).units_per_em);
+    let glyphs = font.glyph_metrics(&[]);
+    let map = font.charmap();
+    text.chars()
+        .any(|ch| glyphs.advance_width(map.map(ch)) > em * 1.1)
 }
 
 /// Where faces beyond the loaded ones come from.
@@ -228,38 +279,47 @@ impl Fonts {
         self.faces.is_empty()
     }
 
-    /// The face to draw `text` in `style` with: the best loaded one having all of it, else an
-    /// installed one, loaded now. The first face when nothing has it.
-    pub(crate) fn select(&mut self, text: &str, style: TextStyle) -> usize {
-        let wants_color = text.contains('\u{fe0f}')
-            || (!text.contains('\u{fe0e}')
-                && text
-                    .chars()
-                    .any(|ch| (0x1f000..=0x1faff).contains(&(ch as u32))));
+    /// Whether a loaded or installed face has all of `text`.
+    #[cfg(test)]
+    pub(crate) fn covered(&mut self, text: &str) -> bool {
+        let index = self.select(text, TextStyle::default(), 1);
+        covers(self.faces[index].font(), text)
+    }
+
+    /// Whether the face cells are measured by has all of `text`.
+    pub(crate) fn first_covers(&self, text: &str) -> bool {
+        self.faces
+            .first()
+            .is_some_and(|face| covers(face.font(), text))
+    }
+
+    /// The face to draw `text`, which takes `columns` cells, in `style` with: the best loaded
+    /// one having all of it in the form it asks for, else an installed one, loaded now, else a
+    /// loaded one having it in another form. The first face when nothing has it.
+    pub(crate) fn select(&mut self, text: &str, style: TextStyle, columns: u16) -> usize {
+        let form = Form::of(text, columns);
         let loaded = self
             .faces
             .iter()
             .enumerate()
             .filter(|(_, face)| covers(face.font(), text))
-            .min_by_key(|(_, face)| {
-                (
-                    wants_color && !face.color,
-                    face.priority,
-                    mismatch(face.style, style),
-                )
+            .map(|(index, face)| {
+                let suits = form.suits(face.font(), face.color, text);
+                ((!suits, face.priority, mismatch(face.style, style)), index)
             })
-            .map(|(index, face)| (index, face.color));
-        match loaded {
-            Some((index, color)) if color || !wants_color => return index,
-            _ => {}
+            .min()
+            .map(|((unsuited, ..), index)| (index, !unsuited));
+        if let Some((index, true)) = loaded {
+            return index;
         }
-        let key = (Box::from(text), style);
+        let key = (Box::from(text), style, form);
         if let Some(index) = self.selections.get(&key) {
             return *index;
         }
-        // A colour emoji is worth looking for even when a loaded face has it without colour.
+        // The right form is worth looking for even when a loaded face has another.
+        let form = if loaded.is_some() { form } else { Form::Any };
         let index = self
-            .load_covering(text, style, loaded.is_some())
+            .load_covering(text, style, form)
             .or(loaded.map(|(index, _)| index))
             .unwrap_or(0);
         if self.selections.len() >= MAX_SELECTIONS {
@@ -269,8 +329,8 @@ impl Fonts {
         index
     }
 
-    /// Load the best installed face having all of `text`, one with colour glyphs if `color`.
-    fn load_covering(&mut self, text: &str, style: TextStyle, color: bool) -> Option<usize> {
+    /// Load the best installed face having all of `text` in `form`.
+    fn load_covering(&mut self, text: &str, style: TextStyle, form: Form) -> Option<usize> {
         let system = match &self.system {
             System::None => return None,
             System::Unlisted => SystemFonts::shared(&[]),
@@ -288,7 +348,7 @@ impl Fonts {
                 continue;
             };
             if FontRef::from_index(data, face.index as usize)
-                .is_some_and(|font| (!color || has_color(font)) && covers(font, text))
+                .is_some_and(|font| covers(font, text) && form.suits(font, has_color(font), text))
             {
                 best = Some((face, off));
                 if off == 0 {
@@ -396,7 +456,7 @@ mod tests {
                 .iter()
                 .any(|name| name == bmux_fonts::DIAGRAM_FONT_FAMILY)
         );
-        assert_eq!(fonts.select("ABC", TextStyle::default()), 0);
+        assert_eq!(fonts.select("ABC", TextStyle::default(), 1), 0);
     }
 
     /// A machine with two fonts in files: one ordinary, one not a font.
@@ -437,7 +497,7 @@ mod tests {
             Arc::clone(&system)
         });
         assert_eq!(fonts.faces.len(), Fonts::bundled().faces.len());
-        assert!(fonts.select("A", TextStyle::default()) < fonts.faces.len());
+        assert!(fonts.select("A", TextStyle::default(), 1) < fonts.faces.len());
         let data = system.data(&system.faces[0]).unwrap();
         assert!(matches!(data, FaceData::Mapped(_)), "{family}");
         std::fs::remove_dir_all(directory).unwrap();
@@ -454,19 +514,19 @@ mod tests {
             .faces
             .retain(|face| face.families[0] != bmux_fonts::DIAGRAM_FONT_FAMILY);
         let loaded = fonts.faces.len();
-        assert_eq!(fonts.select("😀", TextStyle::default()), 0, "no system");
+        assert_eq!(fonts.select("😀", TextStyle::default(), 2), 0, "no system");
         fonts.selections.clear();
         fonts.system = System::Listed(system);
-        assert_eq!(fonts.select("A", TextStyle::default()), 0);
+        assert_eq!(fonts.select("A", TextStyle::default(), 1), 0);
         assert_eq!(fonts.faces.len(), loaded, "nothing was missing");
-        let found = fonts.select("😀", TextStyle::default());
+        let found = fonts.select("😀", TextStyle::default(), 2);
         assert_eq!(found, loaded);
         assert!(covers(fonts.get(found).font(), "😀"));
         // Found once, for this and for other text it has; and never ahead of a loaded face.
-        assert_eq!(fonts.select("😀", TextStyle::default()), found);
-        assert_eq!(fonts.select("A", TextStyle::default()), 0);
+        assert_eq!(fonts.select("😀", TextStyle::default(), 2), found);
+        assert_eq!(fonts.select("A", TextStyle::default(), 1), 0);
         // What nothing has is drawn as missing, by the first face, and remembered.
-        assert_eq!(fonts.select("\u{10fffd}", TextStyle::default()), 0);
+        assert_eq!(fonts.select("\u{10fffd}", TextStyle::default(), 1), 0);
         assert_eq!(fonts.faces.len(), loaded + 1);
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -546,5 +606,57 @@ mod tests {
                 .advance_width(font.charmap().map('M'))
                 > 0.0
         );
+    }
+
+    #[test]
+    fn a_symbol_in_one_cell_is_text_unless_it_says_otherwise() {
+        for (text, columns, form) in [
+            ("✳", 1, Form::Text),
+            ("✳\u{fe0f}", 2, Form::Emoji),
+            ("⭐", 2, Form::Any),
+            ("⭐\u{fe0e}", 2, Form::Text),
+            ("😀", 2, Form::Emoji),
+            ("A", 1, Form::Text),
+        ] {
+            assert_eq!(Form::of(text, columns), form, "{text:?}");
+        }
+        // The bundled diagram face has this only as an emoji, the primary face not at all.
+        let fonts = Fonts::bundled();
+        let symbol = fonts
+            .faces
+            .iter()
+            .find(|face| covers(face.font(), "✳"))
+            .expect("bundled");
+        assert_eq!(symbol.families[0], bmux_fonts::DIAGRAM_FONT_FAMILY);
+        assert!(!Form::Text.suits(symbol.font(), symbol.color, "✳"));
+        assert!(Form::Text.suits(symbol.font(), symbol.color, "✶"));
+    }
+
+    #[test]
+    fn text_prefers_an_installed_symbol_to_a_bundled_emoji() {
+        // The machine's font has a plain ✳: the primary face with its ✶ under that character.
+        let mut data = primary_data();
+        let map = table_record(&data, b"cmap");
+        let start = u32::from_be_bytes(data[map + 8..map + 12].try_into().unwrap()) as usize;
+        let length = u32::from_be_bytes(data[map + 12..map + 16].try_into().unwrap()) as usize;
+        let star = FontRef::from_index(&data, 0).unwrap().charmap().map('✶');
+        // One format 12 group, which is shorter than the table it takes the place of.
+        let mut table = vec![0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12, 0, 12, 0, 0];
+        for value in [28, 0, 1, 0x2733, 0x2733, u32::from(star)] {
+            table.extend_from_slice(&value.to_be_bytes());
+        }
+        assert!(table.len() <= length);
+        data[start..start + table.len()].copy_from_slice(&table);
+        let mut database = bmux_fonts::system::FontDatabase::new();
+        database.load_font_data(data);
+        let mut fonts = Fonts::bundled();
+        let loaded = fonts.faces.len();
+        let emoji = fonts.select("✳", TextStyle::default(), 1);
+        assert!(emoji < loaded, "without a machine's fonts, the emoji");
+        fonts.selections.clear();
+        fonts.system = System::Listed(Arc::new(SystemFonts::new(database)));
+        assert_eq!(fonts.select("✳", TextStyle::default(), 1), loaded);
+        assert_eq!(fonts.select("✳", TextStyle::default(), 1), loaded, "kept");
+        assert_eq!(fonts.select("✳\u{fe0f}", TextStyle::default(), 2), emoji);
     }
 }

@@ -121,9 +121,9 @@ fn unavailable_family_uses_bundled_metrics_and_style_faces() {
             italic: true,
         },
     ] {
-        let index = configured.fonts.select("ABC", style);
+        let index = configured.fonts.select("ABC", style, 1);
         assert_ne!(configured.fonts.get(index).font().charmap().map('A'), 0);
-        let expected = bundled.fonts.select("ABC", style);
+        let expected = bundled.fonts.select("ABC", style, 1);
         assert_eq!(
             configured.fonts.get(index).font().data,
             bundled.fonts.get(expected).font().data

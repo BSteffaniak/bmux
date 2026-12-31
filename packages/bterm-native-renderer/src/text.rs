@@ -222,20 +222,30 @@ impl TextRasterizer {
             return self.cache.cell(id).ok_or(TextError::RasterizationFailed);
         }
         self.lookups[1] += 1;
+        let cell = self.metrics(pixel_size)?;
+        let source_bytes = text.len();
+        // Few fonts have this one but as a button; its Unicode name is "black circle for record".
+        let text = if columns == 1
+            && text.trim_end_matches('\u{fe0e}') == RECORD
+            && !self.fonts.first_covers(text)
+        {
+            CIRCLE
+        } else {
+            text
+        };
         let font = {
-            let face = self.fonts.select(text, style);
+            let face = self.fonts.select(text, style, columns);
             self.fonts.get(face).font()
         };
         let script = text
             .chars()
             .map(|ch| ch.properties().script())
-            .find(|script| !matches!(script, Script::Common | Script::Inherited))
-            .unwrap_or(Script::Latin);
+            .find(|script| !matches!(script, Script::Common | Script::Inherited));
         let mut shaper = self
             .shape
             .builder(font)
             .size(pixel_size)
-            .script(script)
+            .script(script.unwrap_or(Script::Latin))
             .build();
         shaper.add_str(text);
         let mut shaped = Vec::new();
@@ -244,10 +254,19 @@ impl TextRasterizer {
                 shaped.push((cluster.source.to_range(), *glyph));
             }
         });
+        // A symbol of another font may be wider than its cells, which cut it off: it is drawn
+        // smaller instead, about the same middle. Letters keep the size of those beside them.
+        let fit = match shaped.as_slice() {
+            [(_, glyph)] if script.is_none() => {
+                fit(glyph.advance, cell.advance * f32::from(columns))
+            }
+            _ => 1.0,
+        };
+        let raise = (1.0 - fit) * (cell.ascent - cell.descent) / 2.0;
         let mut scaler = self
             .scale
             .builder(font)
-            .size(pixel_size)
+            .size(pixel_size * fit)
             .hint(false)
             .build();
         let mut glyphs = Vec::new();
@@ -255,8 +274,8 @@ impl TextRasterizer {
         let mut bytes = 0;
         let phase = f32::from(phase) / PHASES;
         for (source, glyph) in shaped {
-            let x = pen + glyph.x + phase;
-            let y = -glyph.y;
+            let x = glyph.x.mul_add(fit, pen) + phase;
+            let y = -glyph.y.mul_add(fit, raise);
             let image = Render::new(&[
                 Source::ColorOutline(0),
                 Source::ColorBitmap(StrikeWith::BestFit),
@@ -294,17 +313,31 @@ impl TextRasterizer {
                     pixels: image.data,
                 });
             }
-            pen += glyph.advance;
+            pen += glyph.advance * fit;
         }
         glyphs.shrink_to_fit();
         Ok(self.cache.insert(
             key,
             RasterizedCell {
                 columns,
-                source_bytes: text.len(),
+                source_bytes,
                 glyphs,
             },
         ))
+    }
+}
+
+const RECORD: &str = "\u{23fa}";
+/// Takes as many bytes, so source ranges stay as they are.
+const CIRCLE: &str = "\u{25cf}";
+
+/// How much smaller a glyph of this advance is drawn to fit `room`. A little too wide is left
+/// alone: what sticks out then is the space beside the glyph.
+fn fit(advance: f32, room: f32) -> f32 {
+    if room > 0.0 && advance > room * 1.1 {
+        room / advance
+    } else {
+        1.0
     }
 }
 
@@ -419,7 +452,7 @@ mod tests {
                 "d", "(", ")", "{", "t", "a", "i", "x", "}", "c", "é", "e\u{301}", "界",
             ] {
                 let columns = if text == "界" { 2 } else { 1 };
-                let face = raster.fonts.select(text, TextStyle::default());
+                let face = raster.fonts.select(text, TextStyle::default(), columns);
                 let font = raster.fonts.get(face).font();
                 let table = |tag| font.table(swash::tag_from_bytes(tag));
                 let metric_count = |tag| {
@@ -536,5 +569,68 @@ mod tests {
         let bytes: usize = large.glyphs.iter().map(|glyph| glyph.pixels.len()).sum();
         assert!(!large.glyphs.is_empty() && large.glyphs.len() < MAX_CLUSTER_BYTES);
         assert!(bytes <= MAX_CELL_BITMAP_BYTES);
+    }
+
+    /// Left, top, right and bottom of what `text` paints, from its cell's baseline origin.
+    fn ink(raster: &mut TextRasterizer, text: &str, columns: u16) -> [f32; 4] {
+        let cell = raster
+            .rasterize_cell(text, columns, TextStyle::default(), 32.0)
+            .unwrap();
+        assert!(!cell.glyphs.is_empty() && cell.glyphs.iter().all(|glyph| !glyph.missing));
+        cell.glyphs.iter().fold(
+            [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
+            |[left, top, right, bottom], glyph| {
+                #[allow(clippy::cast_precision_loss)] // Pixels of one cell.
+                let [x, y, width, height] = [
+                    glyph.x + glyph.left as f32,
+                    glyph.y - glyph.top as f32,
+                    glyph.width as f32,
+                    glyph.height as f32,
+                ];
+                [
+                    left.min(x),
+                    top.min(y),
+                    right.max(x + width),
+                    bottom.max(y + height),
+                ]
+            },
+        )
+    }
+
+    #[test]
+    fn symbols_in_one_cell_are_not_cut_off() {
+        for mut raster in [
+            TextRasterizer::bundled().unwrap(),
+            TextRasterizer::with_system_fonts().unwrap(),
+        ] {
+            let metrics = raster.metrics(32.0).unwrap();
+            let [width, up, down] = [metrics.advance, metrics.ascent, metrics.descent];
+            for text in ["✳", "✢", "☑", "✔", "⚙", "⬆", "⏸", "☀"] {
+                if !raster.fonts.covered(text) {
+                    continue;
+                }
+                let [left, top, right, bottom] = ink(&mut raster, text, 1);
+                assert!(
+                    left >= -2.0 && right <= width + 2.0 && top >= -up && bottom <= down,
+                    "{text}: {left} to {right} of {width}, {top} to {bottom}"
+                );
+                // About the middle of the line, not down at the baseline.
+                let off = f32::midpoint(top, bottom) + (up - down) / 2.0;
+                assert!(off.abs() < 6.0, "{text}: {off} off the middle");
+            }
+        }
+    }
+
+    #[test]
+    fn a_record_symbol_in_one_cell_is_a_round_dot() {
+        let mut raster = TextRasterizer::bundled().unwrap();
+        let pixels = |raster: &mut TextRasterizer, text: &str, columns| {
+            let cell = raster.rasterize_cell(text, columns, TextStyle::default(), 32.0);
+            cell.unwrap().glyphs[0].pixels.clone()
+        };
+        let dot = pixels(&mut raster, "●", 1);
+        assert_eq!(pixels(&mut raster, "⏺", 1), dot);
+        assert_eq!(pixels(&mut raster, "⏺\u{fe0e}", 1), dot);
+        assert_ne!(pixels(&mut raster, "⏺\u{fe0f}", 2), dot, "an emoji");
     }
 }
