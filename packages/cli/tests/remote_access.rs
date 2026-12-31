@@ -166,17 +166,14 @@ fn gate2_remote_attach_matches_local_attach() {
     client.configure("\n[behavior.mouse]\nselection_release = \"copy_and_exit\"\n");
     pair_only(&host, &client, ALIAS, DEVICE, Role::Full);
 
-    // List sessions through the saved host.
-    let sessions = client.ok(
-        &["--target", ALIAS, "list-sessions"],
-        "list remote sessions",
-    );
+    // List tabs through the saved host.
+    let tabs = client.ok(&["--target", ALIAS, "list-tabs"], "list remote tabs");
     assert!(
-        sessions.contains("work") && sessions.contains("side"),
-        "remote session list misses the host's sessions: {sessions}"
+        tabs.contains("work") && tabs.contains("side"),
+        "the remote list misses the host's tabs: {tabs}"
     );
 
-    // Attach to the EXISTING session: it shows what was already there.
+    // Attach to an EXISTING tab: it shows what was already there.
     let mut remote = client.connect(ALIAS, "work");
     remote.wait_text(&existing, STEP);
 
