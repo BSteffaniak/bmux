@@ -24,17 +24,17 @@ switchy_async = { workspace = true, features = [
     "util",
 ] }
 # Internal bmux packages
-bmux_attach_token_state    = { workspace = true }
-bmux_config                = { workspace = true }
-bmux_ipc                   = { workspace = true }
-bmux_perf_telemetry        = { workspace = true }
-bmux_performance_state     = { workspace = true }
-bmux_plugin                = { workspace = true }
-bmux_plugin_runtime        = { workspace = true }
-bmux_plugin_sdk            = { workspace = true }
-bmux_recording_protocol    = { workspace = true }
-bmux_recording_runtime     = { workspace = true }
-bmux_session_models        = { workspace = true, features = ["serde"] }
+bmux_attach_token_state = { workspace = true }
+bmux_config             = { workspace = true }
+bmux_ipc                = { workspace = true }
+bmux_perf_telemetry     = { workspace = true }
+bmux_performance_state  = { workspace = true }
+bmux_plugin             = { workspace = true }
+bmux_plugin_runtime     = { workspace = true }
+bmux_plugin_sdk         = { workspace = true }
+bmux_recording_protocol = { workspace = true }
+bmux_recording_runtime  = { workspace = true }
+bmux_session_models     = { workspace = true, features = ["serde"] }
 
 # External dependencies
 bmux_codec     = { workspace = true }

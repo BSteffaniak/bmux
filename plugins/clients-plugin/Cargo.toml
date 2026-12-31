@@ -11,8 +11,6 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
-switchy_process = { workspace = true }
-switchy_thread = { workspace = true, features = ["std"] }
 bmux_client_state = { workspace = true }
 bmux_clients_plugin_api = { workspace = true }
 bmux_contexts_plugin_api = { workspace = true }
@@ -40,6 +38,8 @@ switchy_async = { workspace = true, features = [
     "util",
 ] }
 switchy_log = { workspace = true }
+switchy_process = { workspace = true }
+switchy_thread = { workspace = true, features = ["std"] }
 switchy_time = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true, features = ["serde"] }
 

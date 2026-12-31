@@ -45,11 +45,11 @@ switchy_uuid         = { workspace = true }
 bmux_server = { workspace = true }
 # The IPC transport benchmark.
 bmux_attach_image_protocol = { workspace = true }
-bmux_bench         = { workspace = true }
-bmux_image         = { workspace = true, features = ["compression-zstd"] }
-bmux_ipc           = { workspace = true, features = ["compression"] }
-bmux_terminal_grid = { workspace = true }
-bmux_test_tmp      = { workspace = true }
+bmux_bench                 = { workspace = true }
+bmux_image                 = { workspace = true, features = ["compression-zstd"] }
+bmux_ipc                   = { workspace = true, features = ["compression"] }
+bmux_terminal_grid         = { workspace = true }
+bmux_test_tmp              = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = { workspace = true }

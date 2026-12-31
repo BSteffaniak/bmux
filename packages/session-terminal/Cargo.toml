@@ -20,7 +20,7 @@ bmux_plugin_sdk          = { workspace = true }
 bmux_session_models      = { workspace = true, features = ["serde"] }
 bmux_sessions_plugin_api = { workspace = true }
 bmux_snapshot_plugin_api = { workspace = true }
-switchy_process = { workspace = true }
+switchy_process          = { workspace = true }
 switchy_uuid             = { workspace = true, features = ["serde"] }
 
 [features]

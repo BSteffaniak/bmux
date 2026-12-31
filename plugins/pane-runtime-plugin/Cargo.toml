@@ -113,13 +113,13 @@ fail-on-warnings = [
     "bmux_toml/fail-on-warnings",
 ]
 # Answer kitty keyboard protocol queries (CSI ? u) from the pane's grid.
-kitty-keyboard = ["bmux_terminal_protocol/kitty-keyboard"]
 image-registry = [
     "dep:bmux_image",
     "bmux_image/sixel",
     "bmux_image/kitty",
     "bmux_image/iterm2",
 ]
+kitty-keyboard = ["bmux_terminal_protocol/kitty-keyboard"]
 # Send images' contents compressed to clients that take it.
 image-compression = [
     "image-registry",

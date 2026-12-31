@@ -38,11 +38,11 @@ bmux_recording_protocol = { workspace = true, optional = true }
 bmux_sandbox_meta = { workspace = true, optional = true }
 bmux_session_models = { workspace = true, optional = true }
 bmux_sessions_plugin_api = { workspace = true, optional = true }
-bmux_workspaces_plugin_api = { workspace = true, optional = true }
 bmux_tabs_plugin_api = { workspace = true, optional = true }
 bmux_terminal = { workspace = true, optional = true }
 bmux_terminal_grid = { workspace = true, optional = true }
 bmux_toml = { workspace = true }
+bmux_workspaces_plugin_api = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 switchy_async = { workspace = true, features = [
     "io",
@@ -122,20 +122,6 @@ host = [
     "dep:serde_json",
 ]
 # Deterministic simulation (see simulation/): files, threads and the environment are the run's.
-simulator = [
-    "bmux_client?/simulator",
-    "bmux_config?/simulator",
-    "bmux_ipc?/simulator",
-    "bmux_pane_runtime_plugin_client?/simulator",
-    "bmux_plugin?/simulator",
-    "bmux_plugin_runtime?/simulator",
-    "bmux_plugin_sdk?/simulator",
-    "switchy_env/simulator",
-    "switchy_fs/simulator",
-    "switchy_thread/simulator",
-    "switchy_uuid/simulator",
-    "switchy_process/simulator",
-]
 runtime = [
     "host",
     "dep:bmux_cell_geometry",
@@ -163,6 +149,20 @@ runtime = [
     "dep:bmux_sessions_plugin_api",
     "dep:bmux_workspaces_plugin_api",
     "dep:bmux_tabs_plugin_api",
+]
+simulator = [
+    "bmux_client?/simulator",
+    "bmux_config?/simulator",
+    "bmux_ipc?/simulator",
+    "bmux_pane_runtime_plugin_client?/simulator",
+    "bmux_plugin?/simulator",
+    "bmux_plugin_runtime?/simulator",
+    "bmux_plugin_sdk?/simulator",
+    "switchy_env/simulator",
+    "switchy_fs/simulator",
+    "switchy_thread/simulator",
+    "switchy_uuid/simulator",
+    "switchy_process/simulator",
 ]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native

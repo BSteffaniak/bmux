@@ -44,10 +44,10 @@ switchy_async = { workspace = true, features = [
 switchy_connect = { workspace = true, features = ["forward", "serde"] }
 switchy_digest = { workspace = true }
 switchy_env = { workspace = true, features = ["std"] }
+switchy_fs = { workspace = true, features = ["std", "sync"] }
 switchy_log = { workspace = true }
 switchy_process = { workspace = true }
 switchy_thread = { workspace = true, features = ["std"] }
-switchy_fs = { workspace = true, features = ["std", "sync"] }
 switchy_time = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true, features = ["native"] }
 
@@ -99,7 +99,7 @@ simulator = [
 [package.metadata.switchy.simulation]
 # The prompt that hides what is typed (`cli/echo_simulated.rs` stands in), and SSH kiosks, which
 # need an SSH server.
-native = ["cli/echo_unix.rs", "cli/echo_windows.rs", "cli/kiosk.rs"]
+native      = ["cli/echo_unix.rs", "cli/echo_windows.rs", "cli/kiosk.rs"]
 os-named-in = ["cli/mod.rs"]
 # The controlled version itself.
 exempt = ["machine_name.rs"]
