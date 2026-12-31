@@ -1098,6 +1098,15 @@ type PseudoEntry = (Option<Arc<ComputedValues>>, Arc<ComputedValues>);
 /// The most styles one restyle keeps for sharing.
 const SHARING_CACHE_LIMIT: usize = 4096;
 
+/// Whether both are the same style, not only an equal one, or none.
+fn is_one(a: Option<&Arc<ComputedValues>>, b: Option<&Arc<ComputedValues>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// Whether children of an element with style `new` get something else from it than with `old`.
 /// Some of them `inherit` more than what is inherited by itself when it `is_asked`.
 fn hands_down_differently(old: &ComputedValues, new: &ComputedValues, is_asked: bool) -> bool {
@@ -1125,11 +1134,17 @@ enum Forced {
     Rules,
 }
 
+/// The style of the parent or of the root element, for elements that have one.
+type AboveStyle = Option<Arc<ComputedValues>>;
+
 /// The rules that matched an element, of the stylist's that have the ID.
 #[derive(Debug, Clone)]
 struct Matched {
     rules_id: u64,
     rules: Arc<[u32]>,
+    /// The styles of the parent and of the root element that the style was made with, if it is
+    /// made of nothing else than these and the rules.
+    of: Option<(AboveStyle, AboveStyle)>,
 }
 
 /// The computed styles of an element.
@@ -1374,6 +1389,8 @@ impl Stylist {
         provider: Option<Arc<dyn FontMetricsProvider + Send + Sync>>,
     ) {
         self.font_metrics = provider;
+        // (Styles made with the others are not to be kept.)
+        self.rules_id = next_rules_id();
     }
 
     /// Adds a stylesheet (user or author, in document order).
@@ -2212,10 +2229,27 @@ impl Stylist {
                 let cacheable =
                     style_attribute.is_none() && hints.is_none() && !has_sized_containers;
                 let cached = if cacheable {
-                    cache.get(&key).map(|(style, ..)| style.clone())
+                    let cached = cache.get(&key).map(|(style, ..)| style.clone());
+                    // The same rules and the same styles above give the same style. (What is
+                    // below sees that it is the same one.) Not when all is styled again: then what
+                    // rules say can mean something else.
+                    cached.or_else(|| {
+                        if full {
+                            return None;
+                        }
+                        let styles = map.styles.get(&id)?;
+                        let (of, before) = (parent_style.as_ref(), styles.matched.as_ref()?);
+                        let (parent, root) = before.of.as_ref()?;
+                        let is_same = before.rules_id == self.rules_id
+                            && before.rules == matched
+                            && is_one(parent.as_ref(), of)
+                            && is_one(root.as_ref(), root_style.as_ref());
+                        is_same.then(|| Arc::clone(&styles.primary))
+                    })
                 } else {
                     None
                 };
+                let of = cacheable.then(|| (parent_style.clone(), root_style.clone()));
                 let primary = if let Some(style) = cached {
                     stats.shared += 1;
                     style
@@ -2311,6 +2345,7 @@ impl Stylist {
                 let matched = (!asked_containers.get()).then_some(Matched {
                     rules_id: self.rules_id,
                     rules: matched,
+                    of,
                 });
                 let styles = ElementStyles {
                     primary,
