@@ -417,7 +417,8 @@ Two things hold a frame back (`app/output_pacer.rs`):
 `BTERM_RENDER_TELEMETRY=1` reports, per presentation line, `superseded` (frames replaced in
 the mailbox or discarded while covered, lifetime), `queue_ns` (admission until the main thread took the frame) and
 `output_ns` (the main thread's render and present). With `gpu_timed=1`, `gpu_frame_ns`
-is how long the GPU itself took for the frame two before (0 when unknown), `atlas_resets` counts
+is how long the GPU itself took for the frame two before, on Metal for one up to four before
+(with `gpu_timed=0` it is not known), `atlas_resets` counts
 frames drawn twice because a texture atlas was full, and the line ends with the adapter, its
 driver and the CPU's SIMD level. Before this path the attach thread was
 blocked for `queue_ns + output_ns` of every frame; now admission costs it microseconds.

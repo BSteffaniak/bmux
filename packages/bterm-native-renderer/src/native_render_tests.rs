@@ -6,6 +6,7 @@
 //! `BTERM_RENDER_TESTS_ALLOW_NO_ADAPTER=1` to skip them instead, where no adapter can be
 //! installed.
 use super::*;
+use bmux_gpu::policy::GraphicsApi;
 use bmux_tui::{
     damage::Damage,
     geometry::{Point, Rect},
@@ -78,7 +79,7 @@ fn a_lost_device_fails_frames_and_resizes_quietly() {
 /// With telemetry the third frame knows how long the GPU took for the first; without it the
 /// GPU is asked nothing.
 #[test]
-fn telemetry_reports_gpu_times_of_the_frame_two_before() {
+fn telemetry_reports_gpu_times_of_an_earlier_frame() {
     let Some(mut renderer) = renderer() else {
         return;
     };
@@ -97,25 +98,26 @@ fn telemetry_reports_gpu_times_of_the_frame_two_before() {
     assert!(frame(&mut renderer, "a").is_none());
     assert!(!renderer.times_the_gpu());
     renderer.set_telemetry_enabled(true);
-    let samples: Vec<FrameTelemetry> = ["b", "c", "d", "e"]
+    let samples: Vec<FrameTelemetry> = ["b", "c", "d", "e", "f", "g", "h", "i"]
         .into_iter()
         .map(|text| frame(&mut renderer, text).unwrap())
         .collect();
     let can = renderer.context().granted().timestamps;
     assert_eq!(renderer.times_the_gpu(), can);
-    assert_eq!(
-        samples
-            .iter()
-            .map(|sample| sample.gpu_timed)
-            .collect::<Vec<_>>(),
-        [0, 0, u64::from(can), u64::from(can)]
-    );
-    for sample in &samples[2..] {
+    let timed: Vec<bool> = samples.iter().map(|sample| sample.gpu_timed == 1).collect();
+    if can && renderer.context().info().api == GraphicsApi::Metal {
+        // Copied back once the frame is done: up to two frames later than elsewhere.
+        let first = timed.iter().position(|timed| *timed);
+        assert!(matches!(first, Some(2..=4)), "{timed:?}");
+    } else {
+        assert_eq!(timed, [false, false, can, can, can, can, can, can]);
+    }
+    for (sample, timed) in samples.iter().zip(timed) {
         assert!(sample.gpu_scene_ns + sample.gpu_composite_ns <= sample.gpu_frame_ns);
-        assert_eq!(sample.gpu_frame_ns > 0, can);
+        assert_eq!(sample.gpu_frame_ns > 0, timed, "{sample:?}");
     }
     renderer.set_telemetry_enabled(false);
-    assert!(frame(&mut renderer, "f").is_none());
+    assert!(frame(&mut renderer, "j").is_none());
     assert!(!renderer.times_the_gpu());
 }
 

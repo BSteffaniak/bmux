@@ -2,11 +2,11 @@
 //! where there are any.
 
 use crate::{
-    ContextOptions, CreateError, GpuContext, Health, PipelineCacheFile, ReadbackError,
+    ContextOptions, CreateError, GpuContext, Health, PassTimes, PipelineCacheFile, ReadbackError,
     ReadbackRing, RetryPolicy, SharedGpu, Unavailable, check_device, enumerate, testing,
 };
 use bmux_render_policy::{AdapterKind, AdapterRequest, AdapterSelector, GpuClass, GraphicsApi};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn context() -> GpuContext {
     testing::context(&testing::request())
@@ -352,5 +352,121 @@ fn pipelines_are_kept_between_runs() {
     std::fs::write(warm.path(), b"bmux-gpu-cache1\nnonsense").unwrap();
     let damaged = PipelineCacheFile::open(&context, directory.path(), "test").unwrap();
     assert_eq!(damaged.loaded_bytes(), 0);
+    assert!(context.take_error().is_none());
+}
+
+/// A pass that takes the GPU long enough to be still at it when what follows is ready to run.
+const SLOW: &str = "
+@vertex fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fragment(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    var value = at.x;
+    for (var round = 0; round < 100; round++) {
+        value = sin(value + at.y);
+    }
+    return vec4<f32>(value);
+}
+";
+
+/// Each frame's times are its own: none is missing, and none is what an earlier frame left.
+#[test]
+fn the_times_of_passes_are_those_of_their_frame() {
+    let context = context();
+    let Some(mut times) = PassTimes::new(&context, "test", 1) else {
+        assert!(!context.granted().timestamps);
+        return;
+    };
+    let device = context.device();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let view = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 256,
+                height: 256,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(SLOW.into()),
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: None,
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: None,
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(format.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let mut known = Vec::new();
+    let mut drawn = 0;
+    let started = Instant::now();
+    while known.len() < 24 {
+        assert!(started.elapsed() < Duration::from_secs(60), "{known:?}");
+        times.poll();
+        while let Some(frame) = times.take(|_| true) {
+            known.push(frame);
+        }
+        let Some(queries) = times.queries().filter(|_| drawn < 24) else {
+            continue;
+        };
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations::default(),
+            })],
+            timestamp_writes: Some(wgpu::RenderPassTimestampWrites {
+                query_set: queries,
+                beginning_of_pass_write_index: Some(0),
+                end_of_pass_write_index: Some(1),
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        times.finish(&mut encoder, 1, drawn);
+        times.submitted(&context.queue().submit([encoder.finish()]));
+        drawn += 1;
+    }
+    let mut before = (0, 0);
+    for (frame, (about, spans)) in known.into_iter().enumerate() {
+        assert_eq!(about, frame);
+        let [Some(span)] = spans[..] else {
+            panic!("frame {frame}: {spans:?}");
+        };
+        assert!(
+            span.ticks() > 0 && span.from > before.0 && span.to > before.1,
+            "frame {frame}: {span:?} after {before:?}"
+        );
+        before = (span.from, span.to);
+    }
+    assert!(!times.waits());
     assert!(context.take_error().is_none());
 }

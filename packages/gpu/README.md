@@ -26,6 +26,8 @@ through the separate `bmux-gpu-probe` executable.
   (Linux). It changes the environment, so it comes before any thread, and
   `drivers::own_environment` gives the programs it starts the user's own.
 - `testing` (a feature) opens the adapter that tests draw on.
+- `PassTimes` tells how long the GPU worked on each pass of a frame, some frames later and
+  without waiting for it.
 - `check_device` draws and computes a known pattern and compares it with the CPU.
 
 `WGPU_BACKEND` limits which APIs are used at all. The variables that choose an

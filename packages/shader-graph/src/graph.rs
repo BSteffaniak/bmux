@@ -359,22 +359,24 @@ impl Graph {
 
     /// GPU milliseconds of all passes of the last frame whose times are known.
     #[must_use]
-    pub fn last_cost(&self) -> Option<f32> {
-        self.costs.measured.then_some(self.costs.last)
+    pub const fn last_cost(&self) -> Option<f32> {
+        self.costs.last
     }
 
     /// Waits for the times of the frames submitted so far. Returns the GPU milliseconds of all
-    /// passes of the last one, 0 if it had none; `None` where the GPU cannot time passes. For
-    /// measuring: a window has no time to wait.
+    /// passes of the last one, 0 if it had none; `None` where they are not known, as on a GPU
+    /// that cannot time passes. For measuring: a window has no time to wait.
     pub fn wait_for_times(&mut self, longest: Duration) -> Option<f32> {
         let timing = self.timing.as_mut()?;
-        self.costs.last = 0.0;
+        self.costs.last = Some(0.0);
         let started = Instant::now();
         while timing.waits() && started.elapsed() < longest {
-            let _ = self.context.device().poll(wgpu::PollType::Poll);
             timing.collect(&mut self.costs);
         }
-        Some(self.costs.last)
+        if timing.waits() {
+            return None;
+        }
+        self.costs.last
     }
 
     /// Whether to go over to passes with an effect's parameters built in once these stay as they

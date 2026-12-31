@@ -7,6 +7,7 @@
 mod support;
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bmux_color::Rgb;
 use bmux_gpu::{GpuContext, ReadbackRing, SharedTexture, wgpu};
@@ -672,6 +673,27 @@ fn frames_are_collected_in_any_order_and_the_oldest_given_up() {
         assert_eq!(drawn.image(), alone.image(), "scene {index}");
     }
     assert_eq!(gpu.waiting(), 0);
+}
+
+#[test]
+fn the_time_of_a_frame_is_known_soon_after_it() {
+    let context = context();
+    let mut gpu = GpuBackend::new(&context).expect("supported");
+    let spec = RenderSpec::new().frame();
+    let scene = recorded(1, Size::new(60, 20), [8, 16]);
+    assert_eq!(gpu.renderer().gpu_time(), None);
+    for _ in 0..12 {
+        gpu.render(&scene, &spec).expect("drawn");
+    }
+    let started = Instant::now();
+    let time = loop {
+        let time = gpu.renderer().gpu_time();
+        if time.is_some() || started.elapsed() > Duration::from_secs(10) {
+            break time;
+        }
+    };
+    assert_eq!(time.is_some(), context.granted().timestamps);
+    assert_ne!(time, Some(Duration::ZERO));
 }
 
 #[test]

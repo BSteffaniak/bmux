@@ -2632,7 +2632,7 @@ impl Gpu {
         }
         previous?;
         if let (Some(timing), Some(telemetry)) = (&mut self.timing, &mut self.telemetry) {
-            timing.read(&self.device, self.instance_slot, telemetry);
+            timing.read(telemetry);
         }
         let encode_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
         let scene = self.instances.len() as u32;
@@ -2822,9 +2822,12 @@ impl Gpu {
             );
         }
         if let Some(timing) = &mut self.timing {
-            timing.finish(&mut encoder, self.instance_slot);
+            timing.finish(&mut encoder);
         }
         let submission = self.queue.submit([encoder.finish()]);
+        if let Some(timing) = &mut self.timing {
+            timing.submitted(&submission);
+        }
         if let Some(shaders) = &mut self.shaders {
             shaders.graph.submitted(&submission);
             shaders.moved = false;

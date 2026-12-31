@@ -198,7 +198,7 @@ impl GpuRaster3d {
         let headroom = projection
             .as_ref()
             .map_or(1.0, |projection| projection.headroom);
-        let queries = self.timings.as_ref().map(Timings::queries);
+        let queries = self.timings.as_mut().and_then(Timings::queries);
         draw(
             encoder,
             &self.pipelines,

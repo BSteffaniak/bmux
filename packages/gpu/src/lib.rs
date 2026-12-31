@@ -18,6 +18,7 @@ mod exit {
         call()
     }
 }
+mod pass_times;
 mod pipeline_cache;
 mod readback;
 mod shared;
@@ -33,6 +34,7 @@ pub use check::check_device;
 pub use context::{
     ContextId, ContextOptions, CreateError, Created, GpuContext, Granted, WindowTarget,
 };
+pub use pass_times::{PassTimes, Span};
 pub use pipeline_cache::PipelineCacheFile;
 pub use readback::{Readback, ReadbackError, ReadbackRing, Ticket};
 pub use shared::{Health, RetryPolicy, SelfCheck, SharedGpu, SharedTexture, Unavailable};

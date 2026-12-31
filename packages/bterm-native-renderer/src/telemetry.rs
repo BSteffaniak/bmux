@@ -18,8 +18,9 @@ macro_rules! measurements {
         /// those of the last frame shown at another row instead of being drawn again.
         /// Atlas resets are frames drawn twice, as a texture atlas was full of other frames'
         /// bitmaps and had to be emptied. `gpu_*_ns` besides wait and validation are the GPU's
-        /// own times, of the frame two before this one, which is the latest known to be done:
-        /// `gpu_timed` is 1 where there are any, else 0 means unknown. `gpu_frame_ns` spans the
+        /// own times, of the frame two before this one, which is the latest known to be done, or
+        /// of one up to two frames older where they come back later (Metal). Each frame's are
+        /// told once: `gpu_timed` is 1 where there are any, else 0 means unknown. `gpu_frame_ns` spans the
         /// frame's first pass to its last, the others are sums of one kind of pass (moved rows,
         /// picture cells, picture mips, the composition, and its copy onto the window).
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

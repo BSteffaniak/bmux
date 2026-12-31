@@ -1,16 +1,13 @@
 //! How long the GPU works on each pass of each effect, and which effects take too long.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
-use bmux_gpu::{GpuContext, ReadbackRing, Ticket};
+use bmux_gpu::{GpuContext, PassTimes};
 
 use crate::EffectKey;
 
 /// Passes beyond these in one frame go untimed.
 const MAX_PASSES: u32 = 128;
-const TICK: u64 = size_of::<u64>() as u64;
-/// Frames whose times may be under way.
-const FRAMES: usize = 3;
 /// Weight of a new time in the average that is shown.
 const FRESH: f32 = 0.1;
 
@@ -25,7 +22,7 @@ pub struct Budget {
 
 #[derive(Debug, Default, Clone, PartialEq)]
 struct Cost {
-    /// Average milliseconds of each pass; 0 for one that never ran.
+    /// Average milliseconds of each pass; 0 for one that never ran, or was not timed yet.
     passes: Vec<f32>,
     /// Frames in a row over the budget.
     over: u32,
@@ -38,19 +35,24 @@ type Timed = Vec<(EffectKey, usize)>;
 pub struct Costs {
     effects: HashMap<EffectKey, Cost>,
     pub budget: Option<Budget>,
-    /// Milliseconds of all passes of the frame taken in last.
-    pub last: f32,
-    /// Whether that is known.
-    pub measured: bool,
+    /// Milliseconds of all passes of the frame taken in last, if all are known.
+    pub last: Option<f32>,
 }
 
 impl Costs {
-    /// Takes in one frame's times.
-    fn add(&mut self, timed: &[(EffectKey, usize)], ms: &[f32]) {
-        self.last = ms.iter().sum();
-        self.measured = true;
-        let mut sums: Vec<(EffectKey, f32)> = Vec::new();
+    /// Takes in one frame's times, as far as they are known.
+    fn add(&mut self, timed: &[(EffectKey, usize)], ms: &[Option<f32>]) {
+        self.last = ms.iter().copied().sum();
+        let mut sums: Vec<(EffectKey, Option<f32>)> = Vec::new();
         for ((key, pass), ms) in timed.iter().zip(ms) {
+            let sum = match sums.iter_mut().find(|(one, _)| one == key) {
+                Some((_, sum)) => sum,
+                None => &mut sums.push_mut((*key, Some(0.0))).1,
+            };
+            *sum = sum.zip(*ms).map(|(sum, ms)| sum + ms);
+            let Some(ms) = ms else {
+                continue;
+            };
             let cost = self.effects.entry(*key).or_default();
             if cost.passes.len() <= *pass {
                 cost.passes.resize(pass + 1, 0.0);
@@ -61,13 +63,12 @@ impl Costs {
             } else {
                 *ms
             };
-            match sums.iter_mut().find(|(one, _)| one == key) {
-                Some((_, sum)) => *sum += ms,
-                None => sums.push((*key, *ms)),
-            }
         }
         for (key, sum) in sums {
-            if let (Some(cost), Some(budget)) = (self.effects.get_mut(&key), self.budget) {
+            // What is not known neither breaks a row of slow frames nor adds to it.
+            if let (Some(cost), Some(budget), Some(sum)) =
+                (self.effects.get_mut(&key), self.budget, sum)
+            {
                 cost.over = if sum > budget.ms { cost.over + 1 } else { 0 };
             }
         }
@@ -95,86 +96,44 @@ impl Costs {
 
 /// Timestamps around passes, read a few frames later without waiting.
 pub struct Timing {
-    queries: wgpu::QuerySet,
-    resolved: wgpu::Buffer,
-    ring: ReadbackRing<FRAMES>,
+    times: PassTimes<Timed>,
     /// The passes of the frame being recorded.
     passes: Timed,
-    /// Its copy, until it is submitted.
-    recorded: Option<(Ticket, Timed)>,
-    under_way: VecDeque<(Ticket, Timed)>,
-    /// Milliseconds per tick.
-    period: f32,
 }
 
 impl Timing {
     /// `None` where the GPU cannot time its work.
     pub fn new(context: &GpuContext) -> Option<Self> {
-        if !context.granted().timestamps {
-            return None;
-        }
-        let device = context.device();
         Some(Self {
-            queries: device.create_query_set(&wgpu::QuerySetDescriptor {
-                label: Some("shader times"),
-                ty: wgpu::QueryType::Timestamp,
-                count: MAX_PASSES * 2,
-            }),
-            resolved: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("shader times"),
-                size: u64::from(MAX_PASSES) * 2 * TICK,
-                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            }),
-            ring: ReadbackRing::new(context, "shader times"),
+            times: PassTimes::new(context, "shader times", MAX_PASSES)?,
             passes: Vec::new(),
-            recorded: None,
-            under_way: VecDeque::new(),
-            period: context.queue().get_timestamp_period() * 1.0e-6,
         })
     }
 
     /// Starts a frame.
     pub fn begin(&mut self, costs: &mut Costs) {
         self.passes.clear();
-        if let Some((ticket, _)) = self.recorded.take() {
-            self.ring.discard(ticket);
-        }
+        self.times.forget_recorded();
         self.collect(costs);
     }
 
     /// Takes in the times that have arrived.
     pub fn collect(&mut self, costs: &mut Costs) {
-        while let Some((ticket, timed)) = self.under_way.pop_front() {
-            let period = self.period;
-            let read = self.ring.take(ticket, |read| {
-                let ticks: Vec<u64> = read
-                    .rows()
-                    .flat_map(|row| row.as_chunks().0)
-                    .map(|bytes| u64::from_ne_bytes(*bytes))
-                    .collect();
-                ticks
-                    .as_chunks()
-                    .0
-                    .iter()
-                    .map(|[from, to]| milliseconds(*from, *to, period))
-                    .collect::<Vec<_>>()
+        self.times.poll();
+        let period = self.times.period() * 1.0e-6;
+        while let Some((timed, spans)) = self.times.take(|_| true) {
+            let ms = spans.into_iter().map(|span| {
+                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+                // Frames are far shorter than 2^53 ticks.
+                span.map(|span| (span.ticks() as f64 * period) as f32)
             });
-            match read {
-                Ok(Ok(ms)) => costs.add(&timed, &ms),
-                Ok(Err(ticket)) => {
-                    self.under_way.push_front((ticket, timed));
-                    return;
-                }
-                // Lost with the device.
-                Err(_) => {}
-            }
+            costs.add(&timed, &ms.collect::<Vec<_>>());
         }
     }
 
     /// Whether times are still to come.
     pub fn waits(&self) -> bool {
-        !self.under_way.is_empty()
+        self.times.waits()
     }
 
     /// Times the next render pass.
@@ -187,9 +146,10 @@ impl Timing {
         if start >= MAX_PASSES * 2 {
             return None;
         }
+        let queries = self.times.queries()?;
         self.passes.push((key, pass));
         Some(wgpu::RenderPassTimestampWrites {
-            query_set: &self.queries,
+            query_set: queries,
             beginning_of_pass_write_index: Some(start),
             end_of_pass_write_index: Some(start + 1),
         })
@@ -197,32 +157,15 @@ impl Timing {
 
     /// Records bringing the frame's times back, after its last pass.
     pub fn finish(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        let Ok(count) = u32::try_from(self.passes.len() * 2) else {
-            return;
-        };
-        if count == 0 {
-            return;
+        if let Ok(count) = u32::try_from(self.passes.len()) {
+            let passes = std::mem::take(&mut self.passes);
+            self.times.finish(encoder, count, passes);
         }
-        encoder.resolve_query_set(&self.queries, 0..count, &self.resolved, 0);
-        let copy = self
-            .ring
-            .copy_buffer(encoder, &self.resolved, 0, u64::from(count) * TICK);
-        // With every buffer under way, this frame's times are not known.
-        self.recorded = copy.map(|ticket| (ticket, std::mem::take(&mut self.passes)));
     }
 
     pub fn submitted(&mut self, submission: &wgpu::SubmissionIndex) {
-        if let Some((ticket, timed)) = self.recorded.take() {
-            self.ring.submitted(&ticket, submission.clone());
-            self.under_way.push_back((ticket, timed));
-        }
+        self.times.submitted(submission);
     }
-}
-
-/// Some drivers' clocks run backwards at times: no time, not a huge one.
-#[allow(clippy::cast_precision_loss)] // Frames are far shorter than 2^24 ticks matter for.
-fn milliseconds(from: u64, to: u64, period: f32) -> f32 {
-    to.saturating_sub(from) as f32 * period
 }
 
 #[cfg(test)]
@@ -241,21 +184,19 @@ mod tests {
             ..Costs::default()
         };
         for ms in [[3.0, 3.0], [3.0, 3.0], [1.0, 1.0], [3.0, 3.0], [3.0, 3.0]] {
-            costs.add(&timed, &ms);
+            costs.add(&timed, &ms.map(Some));
             assert_eq!(costs.exceeded().count(), 0);
         }
-        costs.add(&timed, &[3.0, 3.0]);
+        // One that is not known is no quick one.
+        costs.add(&timed, &[Some(1.0), None]);
+        assert_eq!((costs.last, costs.exceeded().count()), (None, 0));
+        costs.add(&timed, &[Some(3.0), Some(3.0)]);
+        assert_eq!(costs.last, Some(6.0));
         assert_eq!(costs.exceeded().collect::<Vec<_>>(), [key]);
         let passes = costs.of(key).unwrap();
         assert!(passes[0] > 2.0 && passes[0] < 3.0, "{passes:?}");
         assert!(passes[1].abs() < f32::EPSILON, "the pass that never ran");
         costs.retain(|_| false);
         assert_eq!(costs.exceeded().count(), 0);
-    }
-
-    #[test]
-    fn a_clock_that_runs_backwards_gives_no_time() {
-        assert!(milliseconds(10, 5, 1.0).abs() < f32::EPSILON);
-        assert!((milliseconds(5, 10, 0.5) - 2.5).abs() < f32::EPSILON);
     }
 }

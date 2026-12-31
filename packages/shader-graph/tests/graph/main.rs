@@ -493,3 +493,35 @@ fn costs_are_known_after_some_frames_and_budgets_kept() {
         scene.graph.exceeded().any(|one| one == key)
     });
 }
+
+/// Waited for or not, a frame's times are its own, or not known.
+#[test]
+fn the_times_of_a_frame_can_be_waited_for() {
+    let context = context();
+    let mut scene = Scene::new(&context, SIZE, &pattern(SIZE));
+    let longest = Duration::from_secs(30);
+    if !scene.graph.measures() {
+        assert_eq!(scene.graph.wait_for_times(longest), None);
+        return;
+    }
+    let slow = package(&[(
+        "slow.wgsl",
+        "fn effect(pixel: FxPixel) -> vec4<f32> {
+            var value = pixel.position.x;
+            for (var round = 0; round < 500; round++) {
+                value = sin(value + pixel.position.y);
+            }
+            return vec4<f32>(value);
+        }",
+    )]);
+    let effects = [Layered::new(&context, 7, &slow)];
+    let all = Region::from(Rect::of_size(SIZE));
+    for frame in 0..12 {
+        scene.frame(&[(window(SIZE), &effects)], &FrameUniforms::default(), &all);
+        let ms = scene.graph.wait_for_times(longest);
+        assert!(ms.is_some_and(|ms| ms > 0.0), "frame {frame}: {ms:?}");
+    }
+    // One without passes takes no time.
+    scene.frame(&[], &FrameUniforms::default(), &all);
+    assert_eq!(scene.graph.wait_for_times(longest), Some(0.0));
+}
