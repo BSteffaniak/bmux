@@ -1292,11 +1292,32 @@ pub struct Stylist {
 }
 
 /// The sheets that [`CascadeData`] was collected from, and how to go on with others.
+#[derive(Default)]
 struct Collected {
     /// In the order of the cascade.
     sheets: Vec<Arc<Stylesheet>>,
+    /// The order that the first rule of each sheet has, or would have.
+    starts: Vec<u32>,
     order: u32,
     anonymous_layers: u32,
+}
+
+impl Collected {
+    /// Where all there is in `sheets` and not in these is, when the rest is the same and what
+    /// was collected of it holds.
+    fn place_of_others(&self, sheets: &[Arc<Stylesheet>]) -> Option<usize> {
+        let had = &self.sheets;
+        let others = sheets.len().checked_sub(had.len())?;
+        let is_same = |(a, b): &(&Arc<Stylesheet>, &Arc<Stylesheet>)| Arc::ptr_eq(a, b);
+        let at = had.iter().zip(sheets).take_while(is_same).count();
+        let (new, after) = sheets[at..].split_at(others);
+        let is_known = |sheet| had.iter().any(|other| Arc::ptr_eq(other, sheet));
+        (had[at..].iter().zip(after).all(|pair| is_same(&pair))
+            && !new.iter().any(is_known)
+            // (Of what is not a style rule, the last or the first one counts.)
+            && (after.is_empty() || new.iter().all(|sheet| has_only_styles(&sheet.rules))))
+        .then_some(at)
+    }
 }
 
 /// What the rules of all shadow trees have in common, which is asked for beside the document's.
@@ -1455,7 +1476,7 @@ impl Stylist {
         self.data.entries.len()
     }
 
-    /// Collects the rules of all sheets. Those of before are kept where others only follow.
+    /// Collects the rules of all sheets. Those of before are kept where others only come.
     fn rebuild(&mut self) {
         let quirks = self.quirks_mode == QuirksMode::Quirks;
         let mut sheets = self.sheets.clone();
@@ -1463,11 +1484,9 @@ impl Stylist {
         let is_among = |sheet: &Arc<Stylesheet>, among: &[Arc<Stylesheet>]| {
             among.iter().any(|other| Arc::ptr_eq(other, sheet))
         };
-        let kept = self.collected.take().filter(|before| {
-            let had = &before.sheets;
-            had.len() <= sheets.len()
-                && had.iter().zip(&sheets).all(|(a, b)| Arc::ptr_eq(a, b))
-                && !sheets[had.len()..].iter().any(|new| is_among(new, had))
+        let kept = self.collected.take().and_then(|before| {
+            let at = before.place_of_others(&sheets)?;
+            Some((before, at))
         });
         let is_kept = kept.is_some();
         let mut data = if is_kept {
@@ -1475,20 +1494,24 @@ impl Stylist {
         } else {
             CascadeData::default()
         };
-        let first = kept.as_ref().map_or(0, |before| before.sheets.len());
+        let had_entries = data.entries.len();
+        let (before, first) = kept.unwrap_or_else(|| (Collected::default(), 0));
+        let others = sheets.len() - before.sheets.len();
         let mut collector = Collector {
             data: &mut data,
             is_host: false,
             device: &self.device,
             quirks,
-            order: kept.as_ref().map_or(0, |before| before.order),
-            anonymous_layers: kept.as_ref().map_or(0, |before| before.anonymous_layers),
+            order: before.order,
+            anonymous_layers: before.anonymous_layers,
         };
         if self.include_user_agent && !is_kept {
             let ua = crate::ua::user_agent_stylesheet();
             collector.rules(&ua.rules, Origin::UserAgent, None, None);
         }
-        for (index, sheet) in sheets.iter().enumerate().skip(first) {
+        let mut starts = Vec::with_capacity(sheets.len());
+        for (index, sheet) in sheets.iter().enumerate().skip(first).take(others) {
+            starts.push(collector.order);
             // A sheet that appears again later (the same parsed sheet, as hosts share them for
             // identical `<style>` text) contributes nothing at its earlier position: every rule
             // it has is repeated later with the same selector and declarations, so it always
@@ -1501,10 +1524,28 @@ impl Stylist {
             collector.rules(&sheet.rules, sheet.origin, None, None);
         }
         collector.finish_layers();
+        let (order, anonymous_layers) = (collector.order, collector.anonymous_layers);
+        if let Some(&place) = before.starts.get(first) {
+            // Sheets between others: the rules after them come later by as many as they have.
+            let (count, back) = (order - before.order, before.order - place);
+            let (had, new) = data.entries.split_at_mut(had_entries);
+            for entry in had.iter_mut().filter(|entry| entry.order >= place) {
+                entry.order += count;
+            }
+            for order in new.iter_mut().map(|entry| &mut entry.order) {
+                *order -= back;
+            }
+            for start in &mut starts {
+                *start -= back;
+            }
+            starts.extend(before.starts[first..].iter().map(|start| start + count));
+        }
+        starts.splice(0..0, before.starts[..first].iter().copied());
         self.collected = Some(Collected {
-            order: collector.order,
-            anonymous_layers: collector.anonymous_layers,
             sheets,
+            starts,
+            order,
+            anonymous_layers,
         });
         self.data = data;
         // (Rules that are kept have their places still: what is known of them holds.)
@@ -1797,7 +1838,7 @@ impl Stylist {
             matches_selector(&entry.selector, element, context)
                 && (entry.containers.is_none() || containers(entry))
         });
-        candidates.sort_unstable();
+        candidates.sort_unstable_by_key(|&index| data.entries[index as usize].order);
         candidates.dedup();
         candidates
     }
@@ -2583,6 +2624,18 @@ impl Stylist {
             false
         })
     }
+}
+
+/// Whether there are only style rules, and conditions for such.
+fn has_only_styles(rules: &[CssRule]) -> bool {
+    rules.iter().all(|rule| match rule {
+        CssRule::Style(style) => has_only_styles(&style.rules),
+        CssRule::Media(_, rules)
+        | CssRule::Supports(_, rules)
+        | CssRule::Container(_, _, rules) => has_only_styles(rules),
+        CssRule::StartingStyle(_) => true,
+        _ => false,
+    })
 }
 
 /// Whether rules (or rules they nest or import) name cascade layers.

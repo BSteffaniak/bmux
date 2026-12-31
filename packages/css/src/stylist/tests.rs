@@ -878,6 +878,40 @@ fn a_late_sheet_reaches_only_its_elements() {
     assert_eq!(s.elements_reached(&tree.node(0), &rules), [span]);
 }
 
+/// A sheet that comes between others leaves the rules that are known, and its rules win and lose
+/// by its place.
+#[test]
+fn a_sheet_between_others_takes_its_place_among_the_rules() {
+    let tree = Tree::parse(DOC);
+    let author = |css: &str| sheet(css, Origin::Author);
+    let (first, last) = (
+        author("p { color: rgb(1, 1, 1); padding-top: 1px; margin-top: 1px }"),
+        author("p { color: rgb(9, 9, 9) }"),
+    );
+    let between = author("p { color: rgb(5, 5, 5); padding-top: 5px }");
+    let earlier = author("p { padding-top: 3px; margin-top: 3px; height: 3px }");
+    let mut s = Stylist::new(Device::with_viewport(800.0, 600.0));
+    s.set_stylesheets(vec![first.clone(), last.clone()]);
+    let rules = s.rules_id;
+    s.set_stylesheets(vec![first.clone(), between.clone(), last.clone()]);
+    s.set_stylesheets(vec![
+        first.clone(),
+        earlier.clone(),
+        between.clone(),
+        last.clone(),
+    ]);
+    assert_eq!(s.rules_id, rules);
+    let p = style(&s, &tree, "p");
+    assert_eq!(rgb(&p)[..3], [9, 9, 9]);
+    let mut fresh = Stylist::new(Device::with_viewport(800.0, 600.0));
+    fresh.set_stylesheets(vec![first.clone(), earlier, between, last.clone()]);
+    assert_eq!(p, style(&fresh, &tree, "p"));
+    // Layers are in the order that they are first named in.
+    let layers = author("@layer a { p { color: red } }");
+    s.set_stylesheets(vec![first, layers, last]);
+    assert_ne!(s.rules_id, rules);
+}
+
 /// An element that is styled again keeps its style when nothing of it changed, and has another
 /// one when only a pseudo-element changed.
 #[test]
