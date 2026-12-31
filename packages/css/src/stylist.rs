@@ -276,6 +276,8 @@ pub struct RestyleHint(pub u8);
 impl RestyleHint {
     /// Nothing.
     pub const NONE: Self = Self(0);
+    /// Other elements than itself, below it or after it.
+    const BEYOND: Self = Self(Self::DESCENDANTS.0 | Self::LATER_SIBLINGS.0);
     /// The element itself.
     pub const SELF: Self = Self(1);
     /// The element's descendants.
@@ -338,18 +340,190 @@ impl SiblingReach {
     }
 }
 
+/// What depends on an id, a class, an attribute or a state.
+#[derive(Debug, Clone, Default)]
+struct Dependents {
+    hint: RestyleHint,
+    /// The rules (by index) whose subject is another element than the one that has it: below
+    /// it, or after it.
+    beyond: Vec<u32>,
+}
+
+impl Dependents {
+    fn add(&mut self, hint: RestyleHint, rule: u32) {
+        self.hint = self.hint.union(hint);
+        if hint.intersects(RestyleHint::BEYOND) && self.beyond.last() != Some(&rule) {
+            self.beyond.push(rule);
+        }
+    }
+}
+
+/// What changed of an element, for [`Stylist::rules_beyond`].
+#[derive(Debug, Clone, Copy)]
+pub enum Change<'a> {
+    /// Its classes, from these to those.
+    Class(&'a [&'a str], &'a [&'a str]),
+    /// It got or lost this id.
+    Id(&'a str),
+    /// The attribute with this local name.
+    Attribute(&'a str),
+    /// These states.
+    State(ElementState),
+    /// What is beside it.
+    Siblings,
+    /// It got its first child or lost its last.
+    Emptied,
+}
+
+/// What elements have to be like for some rules to be about them ([`Stylist::subjects`]).
+#[derive(Debug, Default)]
+pub struct Subjects {
+    itself: Names,
+    /// What the parent, the element before or one that it is in has to be like, for rules that
+    /// do not say it of the element (`.list > *`).
+    parent: Names,
+    before: Names,
+    around: Names,
+    /// Names that the element that changed had until then.
+    lost: Names,
+}
+
+/// How far up it is looked for what an element is in. (Beyond, it counts as found.)
+const LEVELS_LOOKED_AT: usize = 64;
+
+/// Names of which an element has at least one: the id, a class, the type or an attribute.
+#[derive(Debug, Default)]
+struct Names {
+    ids: BTreeSet<Arc<str>>,
+    classes: BTreeSet<Arc<str>>,
+    types: BTreeSet<Arc<str>>,
+    attributes: BTreeSet<Arc<str>>,
+}
+
+impl Names {
+    /// Adds one that all elements have that match `compound`. Whether there is one.
+    fn add(&mut self, compound: &[SimpleSelector], quirks: bool) -> bool {
+        let key = |name: &Arc<str>| {
+            if quirks {
+                name.to_ascii_lowercase().into()
+            } else {
+                Arc::clone(name)
+            }
+        };
+        let is_other = |simple: &SimpleSelector| {
+            // The compound is for the slot or the host, not for the element.
+            matches!(simple, SimpleSelector::Slotted(_) | SimpleSelector::Part(_))
+        };
+        if compound.iter().any(is_other) {
+            return false;
+        }
+        for simple in compound {
+            match simple {
+                SimpleSelector::Id(id) => self.ids.insert(key(id)),
+                SimpleSelector::Class(class) => self.classes.insert(key(class)),
+                _ => continue,
+            };
+            return true;
+        }
+        for simple in compound {
+            match simple {
+                SimpleSelector::Type { lower_name, .. } => {
+                    self.types.insert(lower_name.clone());
+                }
+                SimpleSelector::Attribute(attribute) => {
+                    let name = attribute.name.to_ascii_lowercase();
+                    self.attributes.insert(name.into());
+                }
+                _ => continue,
+            }
+            return true;
+        }
+        compound.iter().any(|simple| match simple {
+            SimpleSelector::PseudoClass(PseudoClass::Is(list) | PseudoClass::Where(list)) => list
+                .selectors()
+                .iter()
+                .all(|one| self.add(one.subject(), quirks)),
+            _ => false,
+        })
+    }
+
+    fn are_of<E: Element>(&self, element: &E, quirks: bool) -> bool {
+        let is_in = |names: &BTreeSet<Arc<str>>, name: &str, folds: bool| {
+            if folds && name.bytes().any(|b| b.is_ascii_uppercase()) {
+                names.contains(name.to_ascii_lowercase().as_str())
+            } else {
+                names.contains(name)
+            }
+        };
+        let mut found = is_in(&self.types, element.local_name(), true)
+            || element.id().is_some_and(|id| is_in(&self.ids, id, quirks));
+        if !found && !self.classes.is_empty() {
+            element.for_each_class(&mut |class| found |= is_in(&self.classes, class, quirks));
+        }
+        if !found && !self.attributes.is_empty() {
+            element.for_each_attribute_name(&mut |name| {
+                found |= is_in(&self.attributes, name, true);
+            });
+        }
+        found
+    }
+
+    /// Adds what an element had before `change`.
+    fn add_lost(&mut self, change: Change<'_>, quirks: bool) {
+        let key = |name: &str| -> Arc<str> {
+            if quirks {
+                name.to_ascii_lowercase().into()
+            } else {
+                name.into()
+            }
+        };
+        match change {
+            Change::Class(old, new) => {
+                let gone = old.iter().filter(|class| !new.contains(class));
+                self.classes.extend(gone.map(|class| key(class)));
+            }
+            Change::Id(id) => {
+                self.ids.insert(key(id));
+            }
+            Change::Attribute(name) => {
+                self.attributes.insert(name.to_ascii_lowercase().into());
+            }
+            Change::State(_) | Change::Siblings | Change::Emptied => {}
+        }
+    }
+
+    fn has_any_of(&self, other: &Self) -> bool {
+        !self.ids.is_disjoint(&other.ids)
+            || !self.classes.is_disjoint(&other.classes)
+            || !self.attributes.is_disjoint(&other.attributes)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+            && self.classes.is_empty()
+            && self.types.is_empty()
+            && self.attributes.is_empty()
+    }
+}
+
 /// Dependencies of selectors on ids, classes, attributes and states.
 #[derive(Debug, Clone, Default)]
 struct InvalidationMap {
     /// The siblings child list changes reach, for [`Self::structural`]'s `CHILDREN`.
     reach: SiblingReach,
-    ids: BTreeMap<Arc<str>, RestyleHint>,
-    classes: BTreeMap<Arc<str>, RestyleHint>,
-    attributes: BTreeMap<Arc<str>, RestyleHint>,
-    states: Vec<(ElementState, RestyleHint)>,
+    ids: BTreeMap<Arc<str>, Dependents>,
+    classes: BTreeMap<Arc<str>, Dependents>,
+    attributes: BTreeMap<Arc<str>, Dependents>,
+    states: Vec<(ElementState, RestyleHint, u32)>,
+    /// The rules that `deep_structural` is for.
+    structural_beyond: Vec<u32>,
+    /// The rules that `emptied` is for and whose subject is another element.
+    emptied_beyond: Vec<u32>,
     /// Hint for child list changes (structural pseudo-classes, sibling combinators, `:empty`)
     /// that stop at the parent's children.
     structural: RestyleHint,
+    /// Hint for an element that got its first child or lost its last (`:empty`).
+    emptied: RestyleHint,
     /// Child list changes reach the descendants of the parent's children named here (the
     /// ASCII-lowercase type of the compound a sibling combinator or structural pseudo-class
     /// applies to, when the subject lies below it).
@@ -366,12 +540,14 @@ impl InvalidationMap {
             (&mut self.attributes, &other.attributes),
         ] {
             for (key, hint) in source {
+                // (The rules are those of another tree: which they are is not known here.)
                 let entry = target.entry(key.clone()).or_default();
-                *entry = entry.union(*hint);
+                entry.hint = entry.hint.union(hint.hint);
             }
         }
         self.states.extend(other.states.iter().copied());
         self.structural = self.structural.union(other.structural);
+        self.emptied = self.emptied.union(other.emptied);
         self.reach.merge(other.reach);
         self.deep_structural
             .extend(other.deep_structural.iter().cloned());
@@ -383,6 +559,7 @@ impl InvalidationMap {
         let mut structure = Self::default();
         for map in [self, other] {
             structure.structural = structure.structural.union(map.structural);
+            structure.emptied = structure.emptied.union(map.emptied);
             structure.reach.merge(map.reach);
             structure
                 .deep_structural
@@ -395,10 +572,19 @@ impl InvalidationMap {
     /// Records a child list dependency of `compound` (whose dependency hint is `hint`): the
     /// changed parent's children restyle, and when the subject lies below the compound (or
     /// inside a nested selector), the descendants of children the compound may match.
-    fn add_structural(&mut self, hint: RestyleHint, compound: &[SimpleSelector], nested: bool) {
+    fn add_structural(
+        &mut self,
+        hint: RestyleHint,
+        compound: &[SimpleSelector],
+        nested: bool,
+        rule: u32,
+    ) {
         if !hint.intersects(RestyleHint::DESCENDANTS) && !nested {
             self.structural = self.structural.union(RestyleHint::CHILDREN);
             return;
+        }
+        if self.structural_beyond.last() != Some(&rule) {
+            self.structural_beyond.push(rule);
         }
         let name = compound.iter().find_map(|simple| match simple {
             SimpleSelector::Type { lower_name, .. } => Some(lower_name.clone()),
@@ -457,19 +643,20 @@ impl InvalidationMap {
                     .iter()
                     .any(|name| self.deep_structural.contains(*name))
             });
+        let hint = self.structural.union(self.emptied);
         if deep {
-            self.structural.union(RestyleHint::DESCENDANTS)
+            hint.union(RestyleHint::DESCENDANTS)
         } else {
-            self.structural
+            hint
         }
     }
 
-    fn add_selector(&mut self, selector: &Selector, outer: RestyleHint) {
+    fn add_selector(&mut self, selector: &Selector, outer: RestyleHint, rule: u32) {
         if outer.intersects(RestyleHint::HAS) {
             // Whatever it depends on, the same elements are looked at.
             for compound in &selector.compounds {
                 for simple in &compound.simple {
-                    self.add_simple(simple, RestyleHint::HAS, &compound.simple, true);
+                    self.add_simple(simple, RestyleHint::HAS, &compound.simple, true, rule);
                 }
             }
             return;
@@ -496,7 +683,7 @@ impl InvalidationMap {
                 outer.union(position)
             };
             for simple in &compound.simple {
-                self.add_simple(simple, hint, &compound.simple, !outer.is_empty());
+                self.add_simple(simple, hint, &compound.simple, !outer.is_empty(), rule);
             }
             if let Some(combinator) = compound.combinator {
                 let next = if combinator.is_sibling() {
@@ -512,7 +699,7 @@ impl InvalidationMap {
                 if combinator.is_sibling() {
                     // A child list change moves the parent's children past each other: they
                     // restyle, and their descendants when the subject is below them.
-                    self.add_structural(position, &compound.simple, !outer.is_empty());
+                    self.add_structural(position, &compound.simple, !outer.is_empty(), rule);
                 }
             }
         }
@@ -524,10 +711,10 @@ impl InvalidationMap {
         hint: RestyleHint,
         compound: &[SimpleSelector],
         nested: bool,
+        rule: u32,
     ) {
-        let merge = |map: &mut BTreeMap<Arc<str>, RestyleHint>, key: Arc<str>| {
-            let entry = map.entry(key).or_default();
-            *entry = entry.union(hint);
+        let merge = |map: &mut BTreeMap<Arc<str>, Dependents>, key: Arc<str>| {
+            map.entry(key).or_default().add(hint, rule);
         };
         match simple {
             SimpleSelector::Id(id) => merge(&mut self.ids, id.clone()),
@@ -538,18 +725,18 @@ impl InvalidationMap {
             SimpleSelector::PseudoClass(pseudo) => match pseudo {
                 PseudoClass::Is(list) | PseudoClass::Where(list) | PseudoClass::Not(list) => {
                     for selector in list.selectors() {
-                        self.add_selector(selector, hint);
+                        self.add_selector(selector, hint, rule);
                     }
                 }
                 PseudoClass::Has(relatives) => {
                     for relative in relatives.iter() {
-                        self.add_selector(&relative.selector, RestyleHint::HAS);
+                        self.add_selector(&relative.selector, RestyleHint::HAS, rule);
                     }
                     self.structural = self.structural.union(RestyleHint::HAS);
                 }
                 PseudoClass::Nth(nth) if hint.intersects(RestyleHint::HAS) => {
                     for selector in nth.of.iter().flat_map(SelectorList::selectors) {
-                        self.add_selector(selector, hint);
+                        self.add_selector(selector, hint, rule);
                     }
                 }
                 // (In `:has()`, any change of children counts.)
@@ -563,30 +750,37 @@ impl InvalidationMap {
                         NthKind::LastChild | NthKind::LastOfType if edge => self.reach.last = true,
                         NthKind::LastChild | NthKind::LastOfType => self.reach.backward = true,
                     }
-                    self.add_structural(hint, compound, nested);
+                    self.add_structural(hint, compound, nested, rule);
                     if let Some(of) = &nth.of {
                         for selector in of.selectors() {
-                            self.add_selector(selector, hint.union(RestyleHint::LATER_SIBLINGS));
+                            self.add_selector(
+                                selector,
+                                hint.union(RestyleHint::LATER_SIBLINGS),
+                                rule,
+                            );
                         }
                     }
                 }
                 PseudoClass::OnlyChild | PseudoClass::OnlyOfType => {
                     self.reach.first = true;
                     self.reach.last = true;
-                    self.add_structural(hint, compound, nested);
+                    self.add_structural(hint, compound, nested, rule);
                 }
                 PseudoClass::Empty => {
-                    // The parent itself (or, for a subject below it, its descendants).
-                    let reach = if hint.intersects(RestyleHint::DESCENDANTS) || nested {
-                        RestyleHint::DESCENDANTS
+                    // The parent itself, or what the subject is to it.
+                    let reach = if nested {
+                        hint.union(RestyleHint::DESCENDANTS)
                     } else {
-                        RestyleHint::SELF
+                        hint
                     };
-                    self.structural = self.structural.union(reach);
+                    self.emptied = self.emptied.union(reach);
+                    if reach.intersects(RestyleHint::BEYOND) {
+                        self.emptied_beyond.push(rule);
+                    }
                 }
-                PseudoClass::State(state) => self.states.push((*state, hint)),
+                PseudoClass::State(state) => self.states.push((*state, hint, rule)),
                 PseudoClass::Link | PseudoClass::AnyLink => {
-                    self.states.push((ElementState::VISITED, hint));
+                    self.states.push((ElementState::VISITED, hint, rule));
                     merge(&mut self.attributes, Arc::from("href"));
                 }
                 PseudoClass::Lang(_) => merge(&mut self.attributes, Arc::from("lang")),
@@ -797,7 +991,7 @@ impl Collector<'_> {
             let index = u32::try_from(self.data.entries.len()).unwrap_or(u32::MAX);
             self.data
                 .invalidation
-                .add_selector(selector, RestyleHint::NONE);
+                .add_selector(selector, RestyleHint::NONE, index);
             let asks_has = selector.asks_has();
             let shadow = selector.subject().iter().find_map(|simple| match simple {
                 SimpleSelector::Slotted(_) => Some(0),
@@ -1356,6 +1550,113 @@ impl Stylist {
             .fold(RestyleHint::NONE, RestyleHint::union)
     }
 
+    /// The rules that a change of an element can make match others differently, below it or
+    /// after it, which are added to `rules`. Whether these are all.
+    pub fn rules_beyond(&self, change: Change<'_>, rules: &mut Vec<u32>) -> bool {
+        let (document, shadows) = (&self.data.invalidation, &self.shadows.invalidation);
+        let add = |rules: &mut Vec<u32>, get: &dyn Fn(&InvalidationMap) -> Option<&Dependents>| {
+            if let Some(found) = get(document) {
+                rules.extend_from_slice(&found.beyond);
+            }
+            !get(shadows).is_some_and(|found| found.hint.intersects(RestyleHint::BEYOND))
+        };
+        match change {
+            Change::Class(old, new) => {
+                let gone = old.iter().filter(|class| !new.contains(class));
+                let came = new.iter().filter(|class| !old.contains(class));
+                let mut is_all = add(rules, &|map| map.attributes.get("class"));
+                for &class in gone.chain(came) {
+                    is_all &= add(rules, &|map| map.classes.get(class));
+                }
+                is_all
+            }
+            Change::Id(id) => {
+                add(rules, &|map| map.attributes.get("id")) & add(rules, &|map| map.ids.get(id))
+            }
+            Change::Attribute(name) => {
+                let lower = name.to_ascii_lowercase();
+                add(rules, &|map| map.attributes.get(lower.as_str()))
+            }
+            Change::State(changed) => {
+                let is_it = |(state, hint, _): &&(ElementState, RestyleHint, u32)| {
+                    state.intersects(changed) && hint.intersects(RestyleHint::BEYOND)
+                };
+                rules.extend(document.states.iter().filter(is_it).map(|found| found.2));
+                !shadows.states.iter().any(|found| is_it(&found))
+            }
+            Change::Siblings => {
+                rules.extend_from_slice(&document.structural_beyond);
+                !shadows.deep_structural_any && shadows.deep_structural.is_empty()
+            }
+            Change::Emptied => {
+                rules.extend_from_slice(&document.emptied_beyond);
+                !shadows.emptied.intersects(RestyleHint::BEYOND)
+            }
+        }
+    }
+
+    /// What elements have to be like for these rules (of [`Self::rules_beyond`]) to be about
+    /// them. `None` when any element can be.
+    #[must_use]
+    pub fn subjects(&self, rules: &[u32]) -> Option<Subjects> {
+        let quirks = self.quirks_mode == QuirksMode::Quirks;
+        let mut subjects = Subjects::default();
+        for &rule in rules {
+            let compounds = &self.data.entries[rule as usize].selector.compounds;
+            let (subject, left) = compounds.split_first()?;
+            if subjects.itself.add(&subject.simple, quirks) {
+                continue;
+            }
+            let mut combinator = subject.combinator;
+            let is_known = left.iter().enumerate().any(|(index, compound)| {
+                let crossed = std::mem::replace(&mut combinator, compound.combinator);
+                let names = match crossed {
+                    Some(Combinator::Child) if index == 0 => &mut subjects.parent,
+                    Some(Combinator::NextSibling) if index == 0 => &mut subjects.before,
+                    // (Also when siblings are between: they are in the same.)
+                    Some(Combinator::Child | Combinator::Descendant) => &mut subjects.around,
+                    _ => return false,
+                };
+                names.add(&compound.simple, quirks)
+            });
+            if !is_known {
+                return None;
+            }
+        }
+        Some(subjects)
+    }
+
+    /// Notes for `subjects` what the element that changed had before `change`.
+    pub fn note_lost(&self, subjects: &mut Subjects, change: Change<'_>) {
+        (subjects.lost).add_lost(change, self.quirks_mode == QuirksMode::Quirks);
+    }
+
+    /// Whether `element` is like that. The element that changed is the one that `is_changed`.
+    pub fn is_subject<E: Element>(
+        &self,
+        element: &E,
+        subjects: &Subjects,
+        is_changed: &dyn Fn(&E) -> bool,
+    ) -> bool {
+        let quirks = self.quirks_mode == QuirksMode::Quirks;
+        let is_like = |names: &Names, element: Option<E>| {
+            element.is_some_and(|element| {
+                names.are_of(&element, quirks)
+                    || names.has_any_of(&subjects.lost) && is_changed(&element)
+            })
+        };
+        subjects.itself.are_of(element, quirks)
+            || !subjects.parent.is_empty() && is_like(&subjects.parent, element.parent_element())
+            || !subjects.before.is_empty()
+                && is_like(&subjects.before, element.prev_sibling_element())
+            || !subjects.around.is_empty()
+                && std::iter::successors(element.parent_element(), Element::parent_element)
+                    .enumerate()
+                    .any(|(level, around)| {
+                        level == LEVELS_LOOKED_AT || is_like(&subjects.around, Some(around))
+                    })
+    }
+
     /// What is known of child list changes.
     fn structure(&self) -> Cow<'_, InvalidationMap> {
         if self.scoped.is_empty() {
@@ -1368,13 +1669,13 @@ impl Stylist {
     /// The restyle hint for a class added to or removed from an element.
     #[must_use]
     pub fn hint_for_class(&self, class: &str) -> RestyleHint {
-        self.hint_of(|map| map.classes.get(class).copied())
+        self.hint_of(|map| map.classes.get(class).map(|found| found.hint))
     }
 
     /// The restyle hint for an id change.
     #[must_use]
     pub fn hint_for_id(&self, id: &str) -> RestyleHint {
-        self.hint_of(|map| map.ids.get(id).copied())
+        self.hint_of(|map| map.ids.get(id).map(|found| found.hint))
     }
 
     /// The restyle hint for an attribute change (`class` and `id` changes should also use the
@@ -1382,7 +1683,8 @@ impl Stylist {
     #[must_use]
     pub fn hint_for_attribute(&self, local_name: &str) -> RestyleHint {
         let lower = local_name.to_ascii_lowercase();
-        let mut hint = self.hint_of(|map| map.attributes.get(lower.as_str()).copied());
+        let mut hint =
+            self.hint_of(|map| map.attributes.get(lower.as_str()).map(|found| found.hint));
         if lower == "style" {
             hint = hint.union(RestyleHint::SELF);
         }
@@ -1406,8 +1708,8 @@ impl Stylist {
         let (document, shadows) = (&self.data.invalidation, &self.shadows.invalidation);
         (document.states.iter())
             .chain(&shadows.states)
-            .filter(|(state, _)| state.intersects(changed))
-            .fold(RestyleHint::NONE, |hint, (_, h)| hint.union(*h))
+            .filter(|(state, ..)| state.intersects(changed))
+            .fold(RestyleHint::NONE, |hint, (_, h, _)| hint.union(*h))
     }
 
     /// The restyle hint for the parent of a child list change (insertion or removal).
@@ -1436,6 +1738,13 @@ impl Stylist {
         children: &[&str],
     ) -> Option<(RestyleHint, SiblingReach, RestyleHint)> {
         self.structure().children_changed_reach(children)
+    }
+
+    /// The restyle hint for an element that got its first child or lost its last, which
+    /// [`Self::children_changed_reach`] leaves out.
+    #[must_use]
+    pub const fn hint_for_emptied(&self) -> RestyleHint {
+        (self.data.invalidation.emptied).union(self.shadows.invalidation.emptied)
     }
 
     /// Whether [`Self::children_changed_reach`] reads the children's names (when not, any

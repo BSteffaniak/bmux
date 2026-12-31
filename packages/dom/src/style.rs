@@ -6,12 +6,15 @@
 //! [`Dom::flush_invalidations`] turns into dirty bits and restyle hints with the stylist's
 //! invalidation maps.
 
-use std::collections::BTreeMap;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bmux_css::properties::PropertyDeclarationBlock;
 use bmux_css::selectors::{Element, ElementState, QuirksMode as CssQuirks};
-use bmux_css::stylist::{RestyleHint, SiblingReach, StyleMap, StyledElement, Stylist};
+use bmux_css::stylist::{
+    Change, RestyleHint, SiblingReach, StyleMap, StyledElement, Stylist, Subjects,
+};
 
 use crate::dom::Dom;
 use crate::names;
@@ -107,6 +110,37 @@ pub trait InvalidationHints {
         None
     }
 
+    /// The hint for an element that got its first child or lost its last, which
+    /// [`Self::children_changed_reach`] leaves out.
+    fn hint_for_emptied(&self) -> RestyleHint {
+        RestyleHint::NONE
+    }
+
+    /// The rules that a change can make match other elements differently, which are added to
+    /// `rules`. Whether these are all (the default says that they are not known).
+    fn rules_beyond(&self, change: Change<'_>, rules: &mut Vec<u32>) -> bool {
+        let _ = (change, rules);
+        false
+    }
+
+    /// What elements have to be like for these rules to be about them. `None` when any
+    /// element can be.
+    fn subjects(&self, rules: &[u32]) -> Option<Subjects> {
+        let _ = rules;
+        None
+    }
+
+    /// Notes for `subjects` what the element that changed had before `change`.
+    fn note_lost(&self, subjects: &mut Subjects, change: Change<'_>) {
+        let _ = (subjects, change);
+    }
+
+    /// Whether `element` is like that, when `changed` is the element that changed.
+    fn is_subject(&self, element: &ElementRef<'_>, subjects: &Subjects, changed: NodeId) -> bool {
+        let _ = (element, subjects, changed);
+        true
+    }
+
     /// Whether [`Self::children_changed_reach`] and
     /// [`Self::hint_for_children_changed_among`] read the children's names (`false` lets
     /// a child list change of a wide parent skip listing them). The default, `true`.
@@ -116,6 +150,26 @@ pub trait InvalidationHints {
 }
 
 impl InvalidationHints for Stylist {
+    fn rules_beyond(&self, change: Change<'_>, rules: &mut Vec<u32>) -> bool {
+        Self::rules_beyond(self, change, rules)
+    }
+
+    fn subjects(&self, rules: &[u32]) -> Option<Subjects> {
+        Self::subjects(self, rules)
+    }
+
+    fn note_lost(&self, subjects: &mut Subjects, change: Change<'_>) {
+        Self::note_lost(self, subjects, change);
+    }
+
+    fn is_subject(&self, element: &ElementRef<'_>, subjects: &Subjects, changed: NodeId) -> bool {
+        Self::is_subject(self, element, subjects, &|element| element.id() == changed)
+    }
+
+    fn hint_for_emptied(&self) -> RestyleHint {
+        Self::hint_for_emptied(self)
+    }
+
     fn children_changed_reads_names(&self) -> bool {
         Self::children_changed_reads_names(self)
     }
@@ -580,13 +634,37 @@ impl Dom {
             flags.set(NodeFlags::SUBTREE_STYLE_DIRTY, true);
         }
         let mut current = self.shadow_including_parent(node);
+        self.mark_way_to_slot(node);
         while let Some(n) = current {
             let flags = &mut self.node_mut(n).flags;
             if flags.contains(NodeFlags::DESCENDANT_STYLE_DIRTY) {
                 break;
             }
             flags.set(NodeFlags::DESCENDANT_STYLE_DIRTY, true);
+            self.mark_way_to_slot(n);
             current = self.shadow_including_parent(n);
+        }
+    }
+
+    /// Marks what is around the slot of `node`, if it has one: a restyle comes to `node` by it.
+    fn mark_way_to_slot(&mut self, node: NodeId) {
+        if !self.flat_tree_used {
+            return;
+        }
+        let mut slots: Vec<NodeId> = self.assigned_slot_of(node).into_iter().collect();
+        while let Some(slot) = slots.pop() {
+            note_marked(&mut self.style_marked, slot);
+            let mut at = Some(slot);
+            while let Some(n) = at {
+                let flags = &mut self.node_mut(n).flags;
+                if flags.contains(NodeFlags::DESCENDANT_STYLE_DIRTY) {
+                    break;
+                }
+                flags.set(NodeFlags::DESCENDANT_STYLE_DIRTY, true);
+                // (What is around it can be slotted as well.)
+                slots.extend(self.assigned_slot_of(n));
+                at = self.shadow_including_parent(n);
+            }
         }
     }
 
@@ -821,7 +899,10 @@ impl Dom {
     ) -> Vec<(u64, RestyleHint)> {
         let pending = std::mem::take(&mut self.invalidations);
         self.invalidation_bytes = 0;
-        let mut out: Vec<(NodeId, RestyleHint)> = Vec::new();
+        let mut out: BTreeMap<NodeId, Reached> = BTreeMap::new();
+        let mut reach = |node: NodeId, hint: RestyleHint, change: Option<Change<'_>>| {
+            out.entry(node).or_default().add(hints, hint, change);
+        };
         let mut result = Vec::new();
         let child_lists = self.child_changes(&pending);
         for invalidation in pending {
@@ -860,42 +941,145 @@ impl Dom {
                         );
                         match precise {
                             Some((parent, siblings, sibling)) => {
-                                out.push((node, parent));
-                                out.extend(siblings.into_iter().map(|s| (s, sibling)));
+                                reach(node, parent, None);
+                                let list = child_lists.get(&node).map_or(&[][..], Vec::as_slice);
+                                if !self.had_children_throughout(node, list) {
+                                    reach(node, hints.hint_for_emptied(), Some(Change::Emptied));
+                                }
+                                for near in siblings {
+                                    reach(near, sibling, Some(Change::Siblings));
+                                }
                             }
-                            None => out.push((node, hints.hint_for_children_changed_among(&names))),
+                            None => {
+                                reach(node, hints.hint_for_children_changed_among(&names), None);
+                            }
                         }
                     }
                 }
                 Invalidation::Attribute(node, local) => {
-                    let hint = hints.hint_for_attribute(self.atom(local));
-                    out.push((node, hint));
+                    let name = self.atom(local);
+                    let hint = hints.hint_for_attribute(name);
+                    reach(node, hint, Some(Change::Attribute(name)));
                 }
                 Invalidation::Id { node, old, new } => {
-                    let mut hint = hints.hint_for_attribute("id");
+                    let hint = hints.hint_for_attribute("id");
+                    reach(node, hint, Some(Change::Attribute("id")));
                     for id in [old, new].into_iter().flatten() {
-                        hint = hint.union(hints.hint_for_id(&id));
+                        reach(node, hints.hint_for_id(&id), Some(Change::Id(&id)));
                     }
-                    out.push((node, hint));
                 }
                 Invalidation::Class { node, old, new } => {
                     let old: Vec<&str> = names::split_ascii_whitespace(&old).collect();
                     let new: Vec<&str> = names::split_ascii_whitespace(&new).collect();
-                    out.push((node, hints.hint_for_class_change(&old, &new)));
+                    let hint = hints.hint_for_class_change(&old, &new);
+                    reach(node, hint, Some(Change::Class(&old, &new)));
                 }
                 Invalidation::State { node, changed } => {
-                    out.push((node, hints.hint_for_state(changed)));
+                    let hint = hints.hint_for_state(changed);
+                    reach(node, hint, Some(Change::State(changed)));
                 }
             }
         }
-        for (node, hint) in out {
-            if hint.is_empty() || !self.is_alive(node) || !self.is_connected(node) {
+        self.apply_reached(hints, out, &mut result);
+        result
+    }
+
+    /// Marks what changes are about for restyling, and adds it to `result`.
+    fn apply_reached(
+        &mut self,
+        hints: &dyn InvalidationHints,
+        out: BTreeMap<NodeId, Reached>,
+        result: &mut Vec<(u64, RestyleHint)>,
+    ) {
+        let beside = OnceCell::new();
+        let mut budget = SUBJECTS_LOOKED_FOR;
+        for (node, reached) in out {
+            if reached.hint.is_empty() || !self.is_alive(node) || !self.is_connected(node) {
                 continue;
             }
-            self.apply_hint(node, hint);
-            result.push((node.to_bits(), hint));
+            let mut hint = reached.hint;
+            if let Some(subjects) = self.subjects_of(hints, node, &reached, &beside, &mut budget) {
+                hint = RestyleHint(hint.0 & !BEYOND);
+                for subject in subjects {
+                    self.apply_hint(subject, RestyleHint::SELF);
+                    result.push((subject.to_bits(), RestyleHint::SELF));
+                }
+            }
+            if !hint.is_empty() {
+                self.apply_hint(node, hint);
+                result.push((node.to_bits(), hint));
+            }
         }
-        result
+    }
+
+    /// The elements below `node` and after it that what changed of it can be about, or `None`
+    /// when that is not known, or not worth to look for: then it is about all of them.
+    fn subjects_of(
+        &self,
+        hints: &dyn InvalidationHints,
+        node: NodeId,
+        reached: &Reached,
+        beside: &OnceCell<Option<Subjects>>,
+        budget: &mut usize,
+    ) -> Option<Vec<NodeId>> {
+        let is_beyond = |hint: RestyleHint| reached.hint.intersects(hint);
+        if reached.is_unknown
+            || !is_beyond(RestyleHint(BEYOND))
+            || is_beyond(RestyleHint::DOCUMENT.union(RestyleHint::CHILDREN))
+        {
+            return None;
+        }
+        let mut wanted = Vec::new();
+        let mut own;
+        if !reached.rules.is_empty() {
+            own = hints.subjects(&reached.rules)?;
+            let (classes, ids, attributes) = &reached.lost;
+            let classes: Vec<&str> = classes.iter().map(String::as_str).collect();
+            hints.note_lost(&mut own, Change::Class(&classes, &[]));
+            for id in ids {
+                hints.note_lost(&mut own, Change::Id(id));
+            }
+            for name in attributes {
+                hints.note_lost(&mut own, Change::Attribute(name));
+            }
+            wanted.push(&own);
+        }
+        if reached.is_beside {
+            let known = beside.get_or_init(|| {
+                let mut rules = Vec::new();
+                (hints.rules_beyond(Change::Siblings, &mut rules))
+                    .then(|| hints.subjects(&rules))?
+            });
+            wanted.push(known.as_ref()?);
+        }
+        let (this, mut found) = (node, Vec::new());
+        let mut look = |top: NodeId, is_deep: bool| {
+            let mut at = Some(top);
+            while let Some(node) = at {
+                *budget = budget.checked_sub(1)?;
+                if node != this
+                    && let Some(element) = self.element_ref(node)
+                    && wanted
+                        .iter()
+                        .any(|wanted| hints.is_subject(&element, wanted, this))
+                {
+                    found.push(node);
+                }
+                at = is_deep.then(|| self.next_in_tree(node, top)).flatten();
+            }
+            Some(())
+        };
+        if is_beyond(RestyleHint::DESCENDANTS) {
+            look(node, true)?;
+        }
+        if is_beyond(RestyleHint::LATER_SIBLINGS) {
+            let mut next = self.next_element_sibling(node);
+            while let Some(sibling) = next {
+                look(sibling, is_beyond(RestyleHint::DESCENDANTS))?;
+                next = self.next_element_sibling(sibling);
+            }
+        }
+        Some(found)
     }
 
     /// Keep `parent`'s children's names (see `Dom::child_names`), listing them the first
@@ -950,6 +1134,19 @@ impl Dom {
             }
         }
         changes
+    }
+
+    /// Whether `parent` has a child element that it had before `changed`: it was not empty then,
+    /// and is not now.
+    fn had_children_throughout(&self, parent: NodeId, changed: &[ChildChange]) -> bool {
+        let inserted: BTreeSet<NodeId> = (changed.iter())
+            .filter_map(|change| match *change {
+                ChildChange::Inserted(node) => Some(node),
+                ChildChange::Removed(..) => None,
+            })
+            .collect();
+        self.children(parent)
+            .any(|child| self.node(child).is_element() && !inserted.contains(&child))
     }
 
     /// The element children of `parent` that `changed` (its inserted children and the
@@ -1114,6 +1311,56 @@ impl Dom {
     pub fn flush_invalidations_into(&mut self, stylist: &Stylist, map: &mut StyleMap) {
         for (id, hint) in self.flush_invalidations(stylist) {
             map.invalidate(id, hint);
+        }
+    }
+}
+
+/// The bits of hints for other elements, below or after the one that has them.
+const BEYOND: u8 = RestyleHint::DESCENDANTS.0 | RestyleHint::LATER_SIBLINGS.0;
+
+/// How many nodes a flush looks at to find those that changes are about. (Many changes in each
+/// other could look at the same ones over and over.)
+const SUBJECTS_LOOKED_FOR: usize = 1 << 15;
+
+/// What the changes of an element are about.
+#[derive(Default)]
+struct Reached {
+    hint: RestyleHint,
+    /// The rules that can match other elements differently now.
+    rules: Vec<u32>,
+    /// Classes, ids and attributes that it had.
+    lost: (Vec<String>, Vec<String>, Vec<String>),
+    /// Those for what changed beside it are among them.
+    is_beside: bool,
+    /// There are others, which are not known.
+    is_unknown: bool,
+}
+
+impl Reached {
+    fn add(
+        &mut self,
+        hints: &dyn InvalidationHints,
+        hint: RestyleHint,
+        change: Option<Change<'_>>,
+    ) {
+        self.hint = self.hint.union(hint);
+        if !hint.intersects(RestyleHint(BEYOND)) {
+            return;
+        }
+        match change {
+            Some(Change::Siblings) => self.is_beside = true,
+            Some(change) => {
+                self.is_unknown |= !hints.rules_beyond(change, &mut self.rules);
+                match change {
+                    Change::Class(old, _) => {
+                        self.lost.0.extend(old.iter().map(ToString::to_string));
+                    }
+                    Change::Id(id) => self.lost.1.push(id.to_owned()),
+                    Change::Attribute(name) => self.lost.2.push(name.to_owned()),
+                    _ => {}
+                }
+            }
+            None => self.is_unknown = true,
         }
     }
 }

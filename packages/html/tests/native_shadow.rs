@@ -248,6 +248,51 @@ fn templates_in_a_shadow_tree_have_contents() {
     }
 }
 
+/// Rules that name what an element is in, but not the element, are followed when that name goes.
+#[test]
+fn elements_follow_the_names_that_what_they_are_in_had() {
+    let document = HtmlEngine::native()
+        .load(
+            r#"<style>
+              .list > * { padding-top: 1px } .wide * { padding-left: 2px }
+              .mark + * { margin-top: 3px } #one > :first-child > :first-child { margin-left: 4px }
+              [open] > :not(b) { color: rgb(5, 5, 5) } :is(i, u):nth-child(2n) > * { color: red }
+            </style>
+            <div id="top" class="wide"><div id="one" class="list mark" open><p><b>1</b></p></div><p>2</p></div>
+            <script>
+              const told = () => [...document.querySelectorAll("p, b")].map((element) => {
+                const style = getComputedStyle(element);
+                return [style.paddingTop, style.paddingLeft, style.marginTop, style.marginLeft, style.color].join(" ");
+              }).join("|");
+              window.before = told();
+              const one = document.getElementById("one");
+              one.className = "";
+              window.classes = told();
+              one.removeAttribute("open");
+              document.getElementById("top").className = "";
+              one.id = "";
+              window.after = told();
+            </script>"#,
+            None,
+            PagePolicy::default(),
+        )
+        .unwrap();
+    let told = |name| document.evaluate(name).unwrap();
+    let (black, dark) = ("rgb(0, 0, 0)", "rgb(5, 5, 5)");
+    assert_eq!(
+        told("before"),
+        format!("1px 2px 16px 0px {dark}|0px 2px 0px 4px {dark}|0px 2px 3px 0px {black}")
+    );
+    assert_eq!(
+        told("classes"),
+        format!("0px 2px 16px 0px {dark}|0px 2px 0px 4px {dark}|0px 2px 16px 0px {black}")
+    );
+    assert_eq!(
+        told("after"),
+        format!("0px 0px 16px 0px {black}|0px 0px 0px 0px {black}|0px 0px 16px 0px {black}")
+    );
+}
+
 /// Whatever comes and goes of stylesheets and shadow trees, in whichever order, elements have
 /// the styles of a document that was styled once when all of it was there.
 #[test]
@@ -261,6 +306,10 @@ fn styles_do_not_depend_on_when_shadow_trees_and_sheets_came() {
         "x-box::part(label) { color: rgb(4, 4, 4) } .b { margin-top: 7px }",
         "@layer one { .a { padding-left: 4px } } p:first-child { padding-left: 6px }",
         "div:has(.b) { padding-top: 8px } .a ~ .b { margin-left: 2px }",
+        ".b .on p { margin-top: 1px } .on ~ .b i { color: rgb(8, 8, 8) } [part] p { padding-left: 2px } div:first-child i { margin-top: 4px }",
+        "p:not(.on .a) { margin-left: 3px } .a > :is(i, .b) { padding-top: 4px } i:is(.b > *) { padding-left: 5px } .b + * > p { margin-left: 1px }",
+        ".a > * { margin-top: 6px } .on .b :not(i) { padding-left: 7px } .b + * { color: rgb(2, 9, 2) } .on div:last-child > * { margin-left: 5px }",
+        "i:empty + p { margin-left: 8px } div:empty { margin-top: 9px } i:not(:empty) ~ div p { padding-left: 1px }",
       ];
       const inner = [
         ":host { padding-top: 1px } p { color: rgb(5, 5, 5) }",
@@ -274,7 +323,7 @@ fn styles_do_not_depend_on_when_shadow_trees_and_sheets_came() {
         return sheet;
       });
       const main = document.getElementById("main");
-      let seed;
+      let seed, hosts;
       const next = (below) => {
         seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
         return (seed >>> 16) % below;
@@ -300,7 +349,8 @@ fn styles_do_not_depend_on_when_shadow_trees_and_sheets_came() {
       const step = () => {
         const all = every();
         const one = all[next(all.length)];
-        switch (next(8)) {
+        const kind = next(8);
+        switch (hosts || kind < 2 || kind > 4 ? kind : 5) {
           case 0: {
             const style = document.createElement("style");
             style.textContent = sheets[next(sheets.length)];
@@ -340,7 +390,8 @@ fn styles_do_not_depend_on_when_shadow_trees_and_sheets_came() {
             else document.body.classList.toggle("on");
             break;
           default:
-            if (one.localName !== "slot") fill(one.shadowRoot?.firstChild ?? one);
+            if (one.localName === "i") one.textContent = next(2) ? "text" : "";
+            else if (one.localName !== "slot") fill(one.shadowRoot?.firstChild ?? one);
         }
       };
       const styles = () => every().map((element) => {
@@ -348,8 +399,8 @@ fn styles_do_not_depend_on_when_shadow_trees_and_sheets_came() {
         return [element.localName, element.className, style.color, style.paddingTop,
           style.paddingLeft, style.marginTop, style.marginLeft].join(" ");
       }).join("\n");
-      window.play = (from, steps, looks) => {
-        seed = from;
+      window.play = (from, steps, looks, hasHosts) => {
+        [seed, hosts] = [from, hasHosts];
         for (let i = 0; i < steps; i++) {
           step();
           if (looks) styles();
@@ -357,22 +408,23 @@ fn styles_do_not_depend_on_when_shadow_trees_and_sheets_came() {
         return styles();
       };
       </script></body></html>"#;
-    for seed in 1..=5 {
-        for steps in [6, 15, 30, 60] {
+    for seed in 1..=40 {
+        let hosts = seed % 2 == 0;
+        for steps in [4, 8, 15, 30, 60] {
             let [often, once] = [true, false].map(|looks| {
                 let document = HtmlEngine::native()
                     .load(PAGE, None, PagePolicy::default())
                     .unwrap();
                 let _ = document.layout(Viewport::new(60, 30));
                 document
-                    .evaluate(&format!("play({seed}, {steps}, {looks})"))
+                    .evaluate(&format!("play({seed}, {steps}, {looks}, {hosts})"))
                     .unwrap()
             });
             for (often, once) in often.lines().zip(once.lines()) {
                 assert_eq!(often, once, "seed {seed}, {steps} steps");
             }
             assert_eq!(often.lines().count(), once.lines().count());
-            assert!(steps < 60 || once.contains("x-box"), "{once}");
+            assert!(steps < 60 || once.contains("x-box") == hosts, "{once}");
         }
     }
 }
