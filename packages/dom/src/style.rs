@@ -385,6 +385,10 @@ impl Element for ElementRef<'_> {
         self.dom.element_state(self.id)
     }
 
+    fn is_in_state(&self, flags: ElementState) -> bool {
+        self.dom.state_among(self.id, flags).contains(flags)
+    }
+
     fn is_html_element_in_html_document(&self) -> bool {
         self.dom.is_html_namespace(self.id) && self.dom.in_html_document(self.id)
     }
@@ -444,6 +448,19 @@ impl Dom {
     /// link and definition states computed from the DOM.
     #[must_use]
     pub fn element_state(&self, element: NodeId) -> ElementState {
+        self.state_among(element, ElementState(u32::MAX))
+    }
+
+    /// Those of the `wanted` states that an element has (and maybe others): what takes a walk
+    /// over the document is found only if it is wanted.
+    fn state_among(&self, element: NodeId, wanted: ElementState) -> ElementState {
+        const VALIDITY: ElementState = ElementState(
+            ElementState::VALID.0
+                | ElementState::INVALID.0
+                | ElementState::USER_VALID.0
+                | ElementState::USER_INVALID.0,
+        );
+        let wants = |flags: ElementState| wanted.0 & flags.0 != 0;
         let Some(data) = self.element_data(element) else {
             return ElementState::EMPTY;
         };
@@ -474,14 +491,28 @@ impl Dom {
             add(ElementState::READ_ONLY);
         }
         match local {
-            "input" => self.add_input_states(element, &mut state),
+            "input" => {
+                self.add_input_states(element, &wants, &mut state);
+                self.add_requirement(element, &mut state);
+                if wants(VALIDITY) {
+                    self.add_validity_states(element, &mut state);
+                }
+            }
             "textarea" => {
-                self.add_validity_states(element, &mut state);
+                self.add_requirement(element, &mut state);
+                if wants(VALIDITY) {
+                    self.add_validity_states(element, &mut state);
+                }
                 if self.placeholder_shown(element) {
                     state |= ElementState::PLACEHOLDER_SHOWN.0;
                 }
             }
-            "select" => self.add_validity_states(element, &mut state),
+            "select" => {
+                self.add_requirement(element, &mut state);
+                if wants(VALIDITY) {
+                    self.add_validity_states(element, &mut state);
+                }
+            }
             "option" => {
                 if self.selectedness(element) {
                     add(ElementState::CHECKED);
@@ -491,7 +522,7 @@ impl Dom {
                 }
             }
             "button" => {
-                if self.is_default_button(element) {
+                if wants(ElementState::DEFAULT) && self.is_default_button(element) {
                     add(ElementState::DEFAULT);
                 }
             }
@@ -505,7 +536,7 @@ impl Dom {
                     add(ElementState::OPEN);
                 }
             }
-            "form" | "fieldset" => {
+            "form" | "fieldset" if wants(VALIDITY) => {
                 let invalid = self.descendants(element).any(|d| {
                     self.element_data(d).is_some_and(|e| e.form.is_some())
                         && !self.is_html_element(d, "option")
@@ -522,7 +553,12 @@ impl Dom {
         ElementState(state)
     }
 
-    fn add_input_states(&self, element: NodeId, state: &mut u32) {
+    fn add_input_states(
+        &self,
+        element: NodeId,
+        wants: &dyn Fn(ElementState) -> bool,
+        state: &mut u32,
+    ) {
         let mut add = |flag: ElementState| *state |= flag.0;
         let kind = self.input_type(element);
         let checkable = matches!(kind.as_str(), "checkbox" | "radio");
@@ -536,6 +572,7 @@ impl Dom {
             add(ElementState::INDETERMINATE);
         }
         if kind == "radio"
+            && wants(ElementState::INDETERMINATE)
             && !self
                 .radio_group(element)
                 .iter()
@@ -543,7 +580,10 @@ impl Dom {
         {
             add(ElementState::INDETERMINATE);
         }
-        if matches!(kind.as_str(), "submit" | "image") && self.is_default_button(element) {
+        if matches!(kind.as_str(), "submit" | "image")
+            && wants(ElementState::DEFAULT)
+            && self.is_default_button(element)
+        {
             add(ElementState::DEFAULT);
         }
         if self.placeholder_shown(element) {
@@ -556,7 +596,6 @@ impl Dom {
                 ElementState::IN_RANGE
             });
         }
-        self.add_validity_states(element, state);
     }
 
     fn add_validity_states(&self, element: NodeId, state: &mut u32) {
@@ -577,6 +616,9 @@ impl Dom {
                 ElementState::USER_VALID.0
             };
         }
+    }
+
+    fn add_requirement(&self, element: NodeId, state: &mut u32) {
         let required = self.has_attr(element, "required");
         *state |= if required {
             ElementState::REQUIRED.0
@@ -1548,6 +1590,59 @@ mod tests {
         assert!(!dom.element_state(custom).contains(ElementState::DEFINED));
         dom.set_defined(custom, true);
         assert!(dom.element_state(custom).contains(ElementState::DEFINED));
+    }
+
+    /// Asking for one state gives what asking for all gives.
+    #[test]
+    fn single_states_are_those_of_all_states() {
+        let (mut dom, html, _) = styled();
+        let doc = dom.document();
+        let form = dom.create_element(doc, "form").unwrap();
+        dom.append_child(html, form).unwrap();
+        for (tag, attributes) in [
+            ("input", &[("type", "radio"), ("name", "a")][..]),
+            (
+                "input",
+                &[("type", "radio"), ("name", "a"), ("checked", "")],
+            ),
+            ("input", &[("type", "radio"), ("name", "b")]),
+            ("input", &[("type", "checkbox"), ("required", "")]),
+            ("input", &[("type", "number"), ("max", "3"), ("value", "4")]),
+            ("input", &[("placeholder", "x"), ("disabled", "")]),
+            ("input", &[("type", "submit")]),
+            ("button", &[]),
+            ("textarea", &[("required", "")]),
+            ("select", &[]),
+            ("fieldset", &[]),
+            ("details", &[("open", "")]),
+            ("p", &[]),
+        ] {
+            let element = dom.create_element(doc, tag).unwrap();
+            for (name, value) in attributes {
+                dom.set_attribute(element, name, value).unwrap();
+            }
+            dom.append_child(form, element).unwrap();
+        }
+        let mut found = 0;
+        for element in dom.descendants(doc) {
+            let all = dom.element_state(element);
+            for bit in 0..u32::BITS {
+                let flag = ElementState(1 << bit);
+                let has = dom.state_among(element, flag).contains(flag);
+                assert_eq!(has, all.contains(flag), "{element:?} {bit}");
+                found |= u32::from(has) << bit;
+            }
+        }
+        let some = [
+            ElementState::INDETERMINATE,
+            ElementState::DEFAULT,
+            ElementState::INVALID,
+            ElementState::VALID,
+            ElementState::REQUIRED,
+            ElementState::OPTIONAL,
+            ElementState::OUT_OF_RANGE,
+        ];
+        assert!(some.iter().all(|flag| found & flag.0 != 0), "{found:b}");
     }
 
     /// A child list change under `:first-child` rules restyles the parent's children, not

@@ -2221,6 +2221,10 @@ impl Element for Hinted<'_> {
         self.el.state()
     }
 
+    fn is_in_state(&self, flags: ElementState) -> bool {
+        self.el.is_in_state(flags)
+    }
+
     fn is_html_element_in_html_document(&self) -> bool {
         self.el.is_html_element_in_html_document()
     }

@@ -2740,72 +2740,110 @@ impl StyleEngine for NativePage {
     }
 
     fn computed_property(&mut self, node: NodeId, property: &str) -> Option<String> {
+        self.resolved_property(node, property, Layout::ForScripts)
+    }
+
+    fn property_as_laid_out(&mut self, node: NodeId, property: &str) -> Option<String> {
+        self.resolved_property(node, property, Layout::Shown)
+    }
+}
+
+/// A layout to take used sizes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// The one for the geometry that scripts see; it is made if need be.
+    ForScripts,
+    /// The latest one that was made to be shown.
+    Shown,
+}
+
+/// CSSOM resolved values.
+impl NativePage {
+    /// A property with used sizes of elements with boxes, and used margins where the computed
+    /// margin is `auto` or a percentage (as browsers report them; an over-constrained margin
+    /// keeps its computed length).
+    fn resolved_property(
+        &mut self,
+        node: NodeId,
+        property: &str,
+        layout: Layout,
+    ) -> Option<String> {
+        use bmux_css::properties::values::ComputedLengthPercentageOrAuto as Margin;
+        use bmux_css::values::length::ComputedLengthPercentage;
+
         let id = self.id(node)?;
-        let property_lower = property.trim().to_ascii_lowercase();
+        let lower = property.trim().to_ascii_lowercase();
         self.restyle(self.viewport);
         let style = Arc::clone(self.styles.cascaded(&self.native.dom, id)?);
-        // CSSOM resolved values: used sizes of elements with boxes, and used margins where
-        // the computed margin is `auto` or a percentage (as browsers report them; an
-        // over-constrained margin keeps its computed length).
-        let margin = |value: &bmux_css::properties::values::ComputedLengthPercentageOrAuto| {
+        let is_laid = |margin: &Margin| {
             !matches!(
-                value,
-                bmux_css::properties::values::ComputedLengthPercentageOrAuto::LengthPercentage(
-                    bmux_css::values::length::ComputedLengthPercentage::Length(_)
-                )
+                margin,
+                Margin::LengthPercentage(ComputedLengthPercentage::Length(_))
             )
         };
         let r = &style.reset;
-        let resolved = !style.is_display_none()
-            && match property_lower.as_str() {
-                "width" | "height" => true,
-                "margin-top" => margin(&r.margin_top),
-                "margin-right" => margin(&r.margin_right),
-                "margin-bottom" => margin(&r.margin_bottom),
-                "margin-left" => margin(&r.margin_left),
-                _ => false,
+        let is_size = matches!(lower.as_str(), "width" | "height");
+        let is_used = !style.is_display_none()
+            && match lower.as_str() {
+                "margin-top" => is_laid(&r.margin_top),
+                "margin-right" => is_laid(&r.margin_right),
+                "margin-bottom" => is_laid(&r.margin_bottom),
+                "margin-left" => is_laid(&r.margin_left),
+                _ => is_size,
             };
-        let used = if resolved {
-            let sizing = matches!(property_lower.as_str(), "width" | "height");
-            let inline_non_replaced = style.reset.display == Display::INLINE
-                && !self.replaced.contains_key(&id.to_bits());
-            if sizing && inline_non_replaced {
+        let used = if is_used {
+            let is_replaced = self.replaced.contains_key(&id.to_bits());
+            if is_size && r.display == Display::INLINE && !is_replaced {
                 return Some("auto".into());
             }
-            self.ensure_layout();
-            let border_box =
-                style.reset.box_sizing == bmux_css::properties::keywords::BoxSizing::BorderBox;
-            self.with_geometry(|tree| {
-                let index = *tree.fragments_of(NodeKey(id.to_bits())).first()?;
-                let flat = tree.get(index)?;
-                let margin = &flat.fragment.margin;
-                Some(match property_lower.as_str() {
-                    "width" | "height" => {
-                        let rect = if border_box {
-                            tree.local(index)
-                        } else {
-                            tree.local(index)
-                                .deflate(&flat.fragment.border)
-                                .deflate(&flat.fragment.padding)
-                        };
-                        if property_lower == "width" {
-                            rect.width
-                        } else {
-                            rect.height
-                        }
-                    }
-                    "margin-top" => margin.top,
-                    "margin-right" => margin.right,
-                    "margin-bottom" => margin.bottom,
-                    _ => margin.left,
-                })
-            })
-            .flatten()
+            let border_box = r.box_sizing == bmux_css::properties::keywords::BoxSizing::BorderBox;
+            let length = |tree: &FragmentTree| used_length(tree, id, &lower, border_box);
+            match layout {
+                Layout::ForScripts => {
+                    self.ensure_layout();
+                    self.with_geometry(length).flatten()
+                }
+                Layout::Shown => self.laid.as_ref().and_then(|laid| length(&laid.tree)),
+            }
         } else {
             None
         };
         self.styles.property(&style, property, used)
     }
+}
+
+/// `[x, y, width, height]`.
+fn sides(rect: bmux_layout::geom::Rect) -> [f64; 4] {
+    [rect.x, rect.y, rect.width, rect.height].map(f64::from)
+}
+
+/// The used size (of the border box, or of what is in it) or margin of an element in `tree`.
+fn used_length(
+    tree: &FragmentTree,
+    id: bmux_dom::NodeId,
+    property: &str,
+    border_box: bool,
+) -> Option<f32> {
+    let index = *tree.fragments_of(NodeKey(id.to_bits())).first()?;
+    let flat = tree.get(index)?;
+    let margin = &flat.fragment.margin;
+    let size = || {
+        let rect = tree.local(index);
+        if border_box {
+            rect
+        } else {
+            rect.deflate(&flat.fragment.border)
+                .deflate(&flat.fragment.padding)
+        }
+    };
+    Some(match property {
+        "width" => size().width,
+        "height" => size().height,
+        "margin-top" => margin.top,
+        "margin-right" => margin.right,
+        "margin-bottom" => margin.bottom,
+        _ => margin.left,
+    })
 }
 
 impl LayoutEngine for NativePage {
@@ -2842,13 +2880,16 @@ impl LayoutEngine for NativePage {
     }
 
     fn node_rect_px(&self, node: NodeId) -> Option<[f64; 4]> {
-        let rect = self.rect_px(node)?;
-        Some([
-            f64::from(rect.x),
-            f64::from(rect.y),
-            f64::from(rect.width),
-            f64::from(rect.height),
-        ])
+        self.rect_px(node).map(sides)
+    }
+
+    fn node_rect_px_as_laid_out(&self, node: NodeId) -> Option<[f64; 4]> {
+        let key = NodeKey(self.id(node)?.to_bits());
+        self.laid
+            .as_ref()?
+            .tree
+            .bounding_client_rect(key)
+            .map(sides)
     }
 
     fn hit_test(&self, point: CellPoint) -> Option<NodeId> {

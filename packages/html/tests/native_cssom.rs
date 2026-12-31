@@ -38,6 +38,53 @@ fn width_and_height_compute_to_used_pixels() {
     assert_eq!(computed(page, "i", "width").as_deref(), Some("20px"));
 }
 
+/// Sizes that hang neither on the font nor on the body's margin (which is not shown) are the
+/// same in the layout that is shown as in the one for scripts, and reading them there makes no other.
+#[test]
+fn sizes_can_be_read_as_laid_out() {
+    const PAGE: &str = "<body style=margin:0><div id=a style='width:50%;margin-left:10%'></div>\
+        <div id=hidden style='position:absolute;width:1px;height:1px;overflow:hidden'>text</div>\
+        <a id=skip style='position:absolute;left:-999px;top:3px;width:40px;height:9px'>skip</a>\
+        <div id=box style='box-sizing:border-box;width:90px;height:20px;padding:5px'></div>\
+        <p>a <span id=inline>b</span></p><p id=gone style='display:none;width:7px'>c</p>";
+    let document = HtmlEngine::native()
+        .load(PAGE, None, PagePolicy::default())
+        .unwrap();
+    let _ = document.layout(Viewport::new(80, 24));
+    let read = |id: &'static str, as_laid_out: bool| {
+        document
+            .with_page(move |hosted| {
+                let mut page = hosted.page.borrow_mut();
+                let node = page.element_by_id(id).unwrap();
+                let properties = ["width", "height", "margin-left", "color"].map(|name| {
+                    if as_laid_out {
+                        page.property_as_laid_out(node, name).unwrap()
+                    } else {
+                        page.computed_property(node, name).unwrap()
+                    }
+                });
+                let rect = if as_laid_out {
+                    page.node_rect_px_as_laid_out(node)
+                } else {
+                    page.node_rect_px(node)
+                };
+                (properties, rect)
+            })
+            .unwrap()
+    };
+    let (properties, _) = read("a", true);
+    assert_eq!(properties[..3], ["320px", "0px", "64px"]);
+    assert_eq!(read("hidden", true).0[..2], ["1px", "1px"]);
+    assert_eq!(read("skip", true).1, Some([-999.0, 3.0, 40.0, 9.0]));
+    assert_eq!(read("box", true).0[..2], ["90px", "20px"]);
+    assert_eq!(read("inline", true).0[..2], ["auto", "auto"]);
+    assert_eq!(read("gone", true), (read("gone", false).0, None));
+    for id in ["a", "hidden", "skip", "box"] {
+        assert_eq!(read(id, true).0, read(id, false).0, "{id}");
+    }
+    assert_eq!(read("skip", true).1, read("skip", false).1);
+}
+
 #[test]
 fn every_longhand_serializes() {
     let page = "<div id=d style=\"display:flex;left:5px;font-family:monospace;list-style-type:square;\

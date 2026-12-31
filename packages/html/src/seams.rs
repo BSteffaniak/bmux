@@ -460,6 +460,14 @@ pub trait StyleEngine: Dom {
         self.computed_property(node, property)
     }
 
+    /// [`Self::computed_property`] with sizes and margins as in the layout that is shown, for
+    /// those who read a page after it was laid out: it makes no other layout, as those for
+    /// scripts can be. That one is made for cells: text takes whole ones, and margins around
+    /// the page are left out. By default the same.
+    fn property_as_laid_out(&mut self, node: NodeId, property: &str) -> Option<String> {
+        self.computed_property(node, property)
+    }
+
     /// Whether the media query list `query` matches when the document is shown in `viewport`, as
     /// for its stylesheets. `None` (the default) when that is not known.
     fn matches_media(&self, query: &str, viewport: Viewport) -> Option<bool> {
@@ -562,6 +570,12 @@ pub trait LayoutEngine {
     fn node_rect_px(&self, node: NodeId) -> Option<[f64; 4]> {
         let _ = node;
         None
+    }
+
+    /// [`Self::node_rect_px`] in the layout that is shown (see
+    /// [`StyleEngine::property_as_laid_out`]). By default the same.
+    fn node_rect_px_as_laid_out(&self, node: NodeId) -> Option<[f64; 4]> {
+        self.node_rect_px(node)
     }
 
     // ---- scroll containers ----

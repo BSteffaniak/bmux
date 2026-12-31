@@ -62,6 +62,12 @@ pub trait Element: Clone + PartialEq {
     /// State flags for user-action, form and other dynamic pseudo-classes.
     fn state(&self) -> ElementState;
 
+    /// Whether [`Self::state`] has all of `flags`, for those who would find some of the others
+    /// with much work.
+    fn is_in_state(&self, flags: ElementState) -> bool {
+        self.state().contains(flags)
+    }
+
     /// Whether this is an HTML element in an HTML document (type and attribute names then
     /// match ASCII case-insensitively).
     fn is_html_element_in_html_document(&self) -> bool {
@@ -952,7 +958,7 @@ fn match_pseudo_class<E: Element>(
         PseudoClass::Empty => element.is_empty(),
         PseudoClass::Root => element.is_root(),
         PseudoClass::Scope => is_scope(element, context),
-        PseudoClass::Link => element.is_link() && !element.state().contains(ElementState::VISITED),
+        PseudoClass::Link => element.is_link() && !element.is_in_state(ElementState::VISITED),
         PseudoClass::AnyLink => element.is_link(),
         PseudoClass::Lang(ranges) => {
             let lang = element.lang().unwrap_or_default();
@@ -961,9 +967,9 @@ fn match_pseudo_class<E: Element>(
         PseudoClass::Dir(direction) => element.direction() == *direction,
         PseudoClass::State(state) => {
             if *state == ElementState::VISITED {
-                element.is_link() && element.state().contains(ElementState::VISITED)
+                element.is_link() && element.is_in_state(ElementState::VISITED)
             } else {
-                element.state().contains(*state)
+                element.is_in_state(*state)
             }
         }
         PseudoClass::Never => false,
