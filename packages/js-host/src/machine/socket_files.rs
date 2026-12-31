@@ -33,6 +33,13 @@ const NAMED_ONLY: OFlags = OFlags::PATH;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 const NAMED_ONLY: OFlags = OFlags::RDONLY;
 
+/// What the system says to who connects to a file that is no socket.
+const NO_SOCKET: Errno = if cfg!(any(target_os = "linux", target_os = "android")) {
+    Errno::CONNREFUSED
+} else {
+    Errno::NOTSOCK
+};
+
 /// Whether `path` names a file, and not a socket that is only known to Linux (`\0name`).
 pub fn is_file(path: &Path) -> bool {
     path.as_os_str().as_bytes().first() != Some(&0)
@@ -129,7 +136,7 @@ pub fn connect(path: &Path, is_checked: bool) -> io::Result<Option<Socket>> {
         return Ok(None);
     }
     if !is_socket(&rustix::fs::fstat(&file)?) {
-        return Err(Errno::CONNREFUSED.into());
+        return Err(NO_SOCKET.into());
     }
     connect_at(&numbered(&file)).map(Some)
 }
@@ -142,7 +149,7 @@ fn connect_and_look(path: &Path, is_checked: bool) -> io::Result<Option<Socket>>
     }
     let before = rustix::fs::lstat(path)?;
     if !is_socket(&before) {
-        return Err(Errno::CONNREFUSED.into());
+        return Err(NO_SOCKET.into());
     }
     let socket = connect_at(path.as_os_str())?;
     let is_it = is_same(&before, &rustix::fs::lstat(path)?) && is_real(path);
@@ -290,10 +297,21 @@ pub fn listen(
     } else if is_near && (is_checked || bytes.len() >= LONGEST) {
         bind_long(&directory, name)?
     } else {
+        // Linux takes no name that is there. Others make the file where a link leads, if there is
+        // none yet.
+        let flags = AtFlags::SYMLINK_NOFOLLOW;
+        if rustix::fs::statat(&directory, name, flags).is_ok() {
+            return Err(Errno::ADDRINUSE.into());
+        }
         bind(path.as_os_str())?
     };
     let Some(made) = Made::new(directory, name)? else {
-        return Ok(None);
+        // Something else has the name by now.
+        return if is_checked {
+            Ok(None)
+        } else {
+            Err(Errno::ADDRINUSE.into())
+        };
     };
     // (Without that way, it may have been made elsewhere.)
     if is_checked && !is_near && !is_real(above) {
@@ -345,6 +363,18 @@ mod tests {
         let deep = listen(&root.join("in/deep/new"), 5, PLAIN, true);
         assert!(deep.unwrap().is_none());
         assert!(!root.join("out/deep/new").exists());
+    }
+
+    /// Whether or not it was checked, and also if nothing is there yet.
+    #[test]
+    fn a_server_is_not_where_a_link_leads() {
+        let root = fs::canonicalize(bmux_test_tmp::scratch_dir("js")).unwrap();
+        symlink("nothing", root.join("link")).unwrap();
+        for is_checked in [false, true] {
+            let error = listen(&root.join("link"), 5, PLAIN, is_checked).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+        }
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     }
 
     #[cfg(target_os = "linux")]

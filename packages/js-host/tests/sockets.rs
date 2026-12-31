@@ -134,7 +134,33 @@ fn sockets_with_a_path_are_as_in_node() {
 #[cfg(unix)]
 #[test]
 fn files_of_sockets_are_as_in_node() {
-    check_paths(include_str!("socket_files_cases.txt"));
+    let mut cases = include_str!("socket_files_cases.txt").to_string();
+    if !LINUX {
+        // The other systems have a number of their own for a file that is no socket.
+        for name in ["file", "."] {
+            let refused = |code: &str| {
+                format!("Error {code} connect {name} undefined undefined connect {code} {name}\n")
+            };
+            let recorded = refused("ECONNREFUSED");
+            assert!(cases.contains(&recorded));
+            cases = cases.replace(&recorded, &refused("ENOTSOCK"));
+        }
+    }
+    check_paths(&cases);
+}
+
+#[cfg(unix)]
+const LINUX: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+/// What a restricted run is told about `\0abstract`: that it is refused, or where no system knows
+/// such names, that it is no name.
+#[cfg(unix)]
+fn refused_abstract(need: &str) -> String {
+    if LINUX {
+        format!("\0abstract ERR_ACCESS_DENIED {need} \n")
+    } else {
+        "\0abstract EINVAL undefined \n".to_string()
+    }
 }
 
 /// Two directories, the first open to a script. A server is in the second, and links in the first
@@ -305,7 +331,7 @@ fn a_socket_outside_of_the_open_directory_is_not_reached() {
         expected.push_str(&refused(path));
     }
     expected.push_str("open/none ENOENT undefined \n");
-    expected.push_str(&refused("\0abstract"));
+    expected.push_str(&refused_abstract("FileSystemRead"));
     for path in ["closed/s", "open/link"] {
         expected.push_str(&refused(path).repeat(7));
     }
@@ -337,7 +363,7 @@ fn a_server_at_a_path_needs_to_serve_and_to_write() {
     );
     assert_eq!(
         out,
-        "open/new ERR_ACCESS_DENIED Listen \n\0abstract ERR_ACCESS_DENIED Listen \n"
+        "open/new ERR_ACCESS_DENIED Listen \n".to_string() + &refused_abstract("Listen")
     );
     let serves = Permissions {
         read: vec![Place::Everywhere],
@@ -350,7 +376,8 @@ fn a_server_at_a_path_needs_to_serve_and_to_write() {
     );
     assert_eq!(
         out,
-        "open/new ERR_ACCESS_DENIED FileSystemWrite \n\0abstract ERR_ACCESS_DENIED FileSystemWrite \n"
+        "open/new ERR_ACCESS_DENIED FileSystemWrite \n".to_string()
+            + &refused_abstract("FileSystemWrite")
     );
     let writes = Permissions {
         write: site.places(),
@@ -369,7 +396,7 @@ fn a_server_at_a_path_needs_to_serve_and_to_write() {
         expected.push_str(&refused(path).repeat(2));
     }
     expected.push_str(&"open/none/new EACCES undefined \n".repeat(2));
-    expected.push_str(&refused("\0abstract"));
+    expected.push_str(&refused_abstract("FileSystemWrite"));
     assert_eq!(out, expected);
     assert!(!is_heard);
 }
