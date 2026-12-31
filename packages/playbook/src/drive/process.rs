@@ -374,13 +374,18 @@ mod unix {
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
+    #[cfg(not(feature = "simulator"))]
     use std::io::BufRead as _;
+    #[cfg(not(feature = "simulator"))]
     use std::os::unix::process::CommandExt as _;
+    #[cfg(not(feature = "simulator"))]
     use std::process::{Child, Command, Stdio};
 
+    #[cfg(not(feature = "simulator"))]
     const LIMIT: Duration = Duration::from_secs(10);
 
     /// A shell that leads a session of its own, once it said that it runs.
+    #[cfg(not(feature = "simulator"))]
     fn session(script: &str) -> (Child, ProcessIdentity) {
         let mut command = Command::new("sh");
         command.args(["-c", script]).stdout(Stdio::piped());
@@ -401,12 +406,15 @@ mod tests {
     }
 
     /// `identity` as if it had started that much later.
+    #[cfg(not(feature = "simulator"))]
     fn later(identity: &ProcessIdentity) -> ProcessIdentity {
         let mut other = identity.clone();
         other.started.at += 1_000_000;
         other
     }
 
+    // Not in simulator builds: it waits for a real program.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test]
     async fn a_number_used_again_is_another_process() {
         let (mut child, identity) = session("echo up; exec sleep 600");
@@ -423,6 +431,8 @@ mod tests {
         child.wait().unwrap();
     }
 
+    // Not in simulator builds: it waits for a real program.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test]
     async fn a_process_that_ignores_the_request_is_killed_with_its_session() {
         let (mut child, identity) = session("trap '' TERM HUP; sleep 600 & echo up; wait");
@@ -453,6 +463,8 @@ mod tests {
         assert!(!sleeper.alive());
     }
 
+    // Not in simulator builds: it waits for a real program.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test]
     async fn a_stopped_process_hears_the_request() {
         let (mut child, identity) =

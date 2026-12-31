@@ -453,8 +453,9 @@ mod lifecycle_tests {
     }
 
     /// The poller sleeps until a playbook starts, sees it through without
-    /// anybody asking for its status, and sleeps again.
-    #[cfg(unix)]
+    /// anybody asking for its status, and sleeps again. Not in simulator builds: it starts a
+    /// real program, and looks at how much real time the poller lets pass.
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_poller_is_parked_while_no_playbook_runs() {
         use bmux_test_support::wait;

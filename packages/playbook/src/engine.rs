@@ -5366,6 +5366,8 @@ mod tests {
         }
     }
 
+    // Not in simulator builds: the engine's deadlines are on the real clock.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test]
     async fn requested_recording_timeout_is_uncertain_and_never_replayed() {
         let starts = std::sync::atomic::AtomicUsize::new(0);

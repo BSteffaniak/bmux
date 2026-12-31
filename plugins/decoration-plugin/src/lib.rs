@@ -4585,6 +4585,14 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
+    /// A directory of the test's own, also among a simulator build's files, which the
+    /// plugin sees there.
+    fn scratch_dir(prefix: &str) -> std::path::PathBuf {
+        let dir = bmux_test_support::scratch_dir(prefix);
+        switchy_fs::sync::create_dir_all(&dir).expect("scratch directory");
+        dir
+    }
+
     struct TestScriptBackend;
 
     impl ScriptBackend for TestScriptBackend {
@@ -4694,7 +4702,8 @@ mod tests {
         loop {
             match pinned.as_mut().poll(&mut cx) {
                 Poll::Ready(v) => return v,
-                Poll::Pending => {}
+                // The engine, on a thread of its own, has to answer.
+                Poll::Pending => switchy_thread::thread::yield_now(),
             }
         }
     }
@@ -4979,11 +4988,18 @@ mod tests {
             .expect("theme applies");
         assert_eq!(header_texts(&plugin, pane), vec![" CPU 1% MEM 1M P 1 "]);
 
+        // Awaited, so that the subscriber runs, and in a simulator build the engine's thread.
+        let shows = |what, texts: &[&str]| {
+            let pause = || switchy_async::time::sleep(bmux_test_support::wait::POLL_INTERVAL);
+            let ready = || header_texts(&plugin, pane) == texts;
+            runtime.block_on(bmux_test_support::wait::until_async(what, ready, pause));
+        };
         bus.publish_state(&kind, snapshot(42.0, 300, 7))
             .expect("publish metrics");
-        bmux_test_support::wait::until("the header to show the published metrics", || {
-            header_texts(&plugin, pane) == vec![" CPU 42% MEM 300M P 7 "]
-        });
+        shows(
+            "the header to show the published metrics",
+            &[" CPU 42% MEM 300M P 7 "],
+        );
 
         // The published header settings choose the figures, their order and
         // the CPU mode, and can hide the header.
@@ -4995,9 +5011,10 @@ mod tests {
             json!({ "enabled": true, "metrics": ["process_count", "memory"] }),
         )
         .expect("publish header settings");
-        bmux_test_support::wait::until("the header to show the selected metrics", || {
-            header_texts(&plugin, pane) == vec![" P 7 MEM 300M "]
-        });
+        shows(
+            "the header to show the selected metrics",
+            &[" P 7 MEM 300M "],
+        );
         bus.publish_state(
             &header_kind,
             json!({
@@ -5007,17 +5024,13 @@ mod tests {
             }),
         )
         .expect("publish header settings");
-        bmux_test_support::wait::until("the header to show raw core-sum CPU", || {
-            header_texts(&plugin, pane) == vec![" CPU 336% "]
-        });
+        shows("the header to show raw core-sum CPU", &[" CPU 336% "]);
         bus.publish_state(
             &header_kind,
             json!({ "enabled": false, "metrics": ["cpu"] }),
         )
         .expect("publish header settings");
-        bmux_test_support::wait::until("a disabled header to be hidden", || {
-            header_texts(&plugin, pane).is_empty()
-        });
+        shows("a disabled header to be hidden", &[]);
     }
 
     // Seeding geometry and activity directly on the shared state lets
@@ -5959,12 +5972,13 @@ mod tests {
                     .iter()
                     .any(|cmd| matches!(cmd, PaintCommand::BoxBorder { style, .. } if style.bold))
             })
-        });
+        })
+        .await;
         let surface = focused_scene.surfaces.get(&pane).expect("surface present");
         assert_eq!(surface.content_rect, rect(3, 4, 18, 3));
     }
 
-    fn wait_for_scene<F>(
+    async fn wait_for_scene<F>(
         plugin: &DecorationPlugin,
         predicate: F,
     ) -> bmux_scene_protocol::scene_protocol::DecorationScene
@@ -5972,10 +5986,13 @@ mod tests {
         F: Fn(&bmux_scene_protocol::scene_protocol::DecorationScene) -> bool,
     {
         let mut scene = plugin.build_scene();
-        bmux_test_support::wait::until("the retained decoration scene update", || {
+        let ready = || {
             scene = plugin.build_scene();
             predicate(&scene)
-        });
+        };
+        let pause = || switchy_async::time::sleep(bmux_test_support::wait::POLL_INTERVAL);
+        bmux_test_support::wait::until_async("the retained decoration scene update", ready, pause)
+            .await;
         scene
     }
 
@@ -6122,7 +6139,7 @@ exited = ""
     #[cfg(feature = "bundled-decoration-scripts")]
     #[test]
     fn resolve_decoration_script_matches_bundled_name() {
-        let tmp = bmux_test_support::scratch_dir("bmux-script-test");
+        let tmp = scratch_dir("bmux-script-test");
         let resolved = resolve_decoration_script(std::slice::from_ref(&tmp), "pulse")
             .expect("bundled `pulse` script must resolve by bare name");
         assert!(
@@ -6134,11 +6151,11 @@ exited = ""
 
     #[test]
     fn resolve_decoration_script_reads_filesystem_path() {
-        let tmp = bmux_test_support::scratch_dir("bmux-script-test");
-        std::fs::create_dir_all(tmp.join("decorations")).expect("mkdir");
+        let tmp = scratch_dir("bmux-script-test");
+        switchy_fs::sync::create_dir_all(tmp.join("decorations")).expect("mkdir");
         let rel = "decorations/test.lua";
         let body = "function decorate(message) return {} end\n";
-        std::fs::write(tmp.join(rel), body).expect("write script");
+        switchy_fs::sync::write(tmp.join(rel), body).expect("write script");
         let resolved = resolve_decoration_script(std::slice::from_ref(&tmp), rel)
             .expect("filesystem script must resolve against config_dir");
         assert_eq!(resolved.source, body);
@@ -6147,15 +6164,15 @@ exited = ""
 
     #[test]
     fn resolve_decoration_script_refuses_escapes_oversized_and_special_files() {
-        let root = bmux_test_support::scratch_dir("bmux-script-test");
+        let root = scratch_dir("bmux-script-test");
         let config = root.join("config");
-        std::fs::create_dir_all(&config).expect("mkdir");
+        switchy_fs::sync::create_dir_all(&config).expect("mkdir");
         let body = "function decorate(message) return {} end\n";
-        std::fs::write(root.join("outside.lua"), body).expect("write outside");
+        switchy_fs::sync::write(root.join("outside.lua"), body).expect("write outside");
         assert!(
             resolve_decoration_script(std::slice::from_ref(&config), "../outside.lua").is_none()
         );
-        std::fs::write(
+        switchy_fs::sync::write(
             config.join("huge.lua"),
             vec![b'-'; MAX_DECORATION_SCRIPT_BYTES + 1],
         )
@@ -6164,7 +6181,8 @@ exited = ""
         let absolute = config.join("huge.lua");
         assert!(resolve_decoration_script(&[], absolute.to_str().expect("utf-8")).is_none());
         assert!(resolve_decoration_script(&[], &root.display().to_string()).is_none());
-        #[cfg(unix)]
+        // No FIFO can be made among simulated files.
+        #[cfg(all(unix, not(feature = "simulator")))]
         {
             use std::os::unix::ffi::OsStrExt as _;
             let fifo = config.join("fifo.lua");
@@ -6174,12 +6192,12 @@ exited = ""
             // A FIFO with no writer would block a plain read forever.
             assert!(resolve_decoration_script(std::slice::from_ref(&config), "fifo.lua").is_none());
         }
-        let _ = std::fs::remove_dir_all(root);
+        let _ = switchy_fs::sync::remove_dir_all(root);
     }
 
     #[test]
     fn resolve_decoration_script_returns_none_for_unknown_name() {
-        let tmp = bmux_test_support::scratch_dir("bmux-script-test");
+        let tmp = scratch_dir("bmux-script-test");
         assert!(resolve_decoration_script(std::slice::from_ref(&tmp), "no-such-script").is_none());
     }
 
@@ -6799,9 +6817,10 @@ exited = ""
     fn invalid_lua_replacement_keeps_working_backend() {
         let plugin = DecorationPlugin::new();
         let shared = plugin.state.clone();
-        let dir = bmux_test_support::scratch_dir("bmux-script-replace");
+        let dir = scratch_dir("bmux-script-replace");
         let path = dir.join("test.lua");
-        std::fs::write(&path, "function decorate(message) return {} end").expect("write script");
+        switchy_fs::sync::write(&path, "function decorate(message) return {} end")
+            .expect("write script");
         plugin.state.with_state(move |state| {
             let mut value = bmux_toml::to_value(&decoration_extension_from_theme(include_str!(
                 "../../theme-plugin/assets/themes/pulse-border.toml"
@@ -6823,7 +6842,8 @@ exited = ""
             state.script_frame = 41;
             let source_hash = state.script_source_hash;
             let generation = state.script_subscription_generation;
-            std::fs::write(&path, "function !!! invalid lua").expect("write invalid script");
+            switchy_fs::sync::write(&path, "function !!! invalid lua")
+                .expect("write invalid script");
             assert!(
                 apply_theme_extension_toml_direct(
                     &shared,
@@ -7187,8 +7207,9 @@ exited = ""
             script = "decorations/snake.lua"
             "##,
         );
-        let config_dir = bmux_test_support::scratch_dir("bmux-components-test");
-        std::fs::create_dir_all(config_dir.join("decorations")).expect("mkdir decorations");
+        let config_dir = scratch_dir("bmux-components-test");
+        switchy_fs::sync::create_dir_all(config_dir.join("decorations"))
+            .expect("mkdir decorations");
         write_component_test_script(&config_dir, "border", "B");
         write_component_test_script(&config_dir, "snake", "S");
         write_component_test_script(&config_dir, "header", "H");
@@ -7268,8 +7289,9 @@ exited = ""
             script = "decorations/score.lua"
             "##,
         );
-        let config_dir = bmux_test_support::scratch_dir("bmux-components-test");
-        std::fs::create_dir_all(config_dir.join("decorations")).expect("mkdir decorations");
+        let config_dir = scratch_dir("bmux-components-test");
+        switchy_fs::sync::create_dir_all(config_dir.join("decorations"))
+            .expect("mkdir decorations");
         write_component_test_script(&config_dir, "ball", "B");
         write_component_test_script(&config_dir, "score", "S");
         plugin.state.with_state(move |state| {
@@ -7305,7 +7327,7 @@ exited = ""
         feature = "scripting-lua54"
     ))]
     fn write_component_test_script(config_dir: &Path, name: &str, label: &str) {
-        std::fs::write(
+        switchy_fs::sync::write(
             config_dir.join("decorations").join(format!("{name}.lua")),
             format!(
                 r#"
@@ -7513,9 +7535,11 @@ exited = ""
                 hidden: vec![],
             },
         );
-        bmux_test_support::wait::until("the engine to park its animation", || {
-            demand(&plugin) == (true, false)
-        });
+        // Awaited, so that the subscriber runs, and in a simulator build the engine's thread.
+        let pause = || switchy_async::time::sleep(bmux_test_support::wait::POLL_INTERVAL);
+        let parked = || demand(&plugin) == (true, false);
+        bmux_test_support::wait::until_async("the engine to park its animation", parked, pause)
+            .await;
         bus.publish_state(
             &STATE_KIND,
             Views {
@@ -7524,9 +7548,8 @@ exited = ""
             },
         )
         .expect("publish views");
-        bmux_test_support::wait::until("the engine to animate again", || {
-            demand(&plugin) == (false, true)
-        });
+        let animates = || demand(&plugin) == (false, true);
+        bmux_test_support::wait::until_async("the engine to animate again", animates, pause).await;
     }
 
     #[test]
@@ -7616,14 +7639,15 @@ exited = ""
 
     #[test]
     fn resolve_decoration_script_probes_all_candidates_for_filesystem_paths() {
-        let base = bmux_test_support::scratch_dir("bmux-chain-test");
+        let base = scratch_dir("bmux-chain-test");
         let primary = base.join("primary");
         let secondary = base.join("secondary");
-        std::fs::create_dir_all(&primary).expect("mkdir primary");
-        std::fs::create_dir_all(secondary.join("decorations"))
+        switchy_fs::sync::create_dir_all(&primary).expect("mkdir primary");
+        switchy_fs::sync::create_dir_all(secondary.join("decorations"))
             .expect("mkdir secondary decorations");
         let body = "function decorate(message) return {} end\n";
-        std::fs::write(secondary.join("decorations/custom.lua"), body).expect("write script");
+        switchy_fs::sync::write(secondary.join("decorations/custom.lua"), body)
+            .expect("write script");
 
         // Primary dir lacks the script; secondary has it.
         let resolved = resolve_decoration_script(
@@ -7638,8 +7662,8 @@ exited = ""
     #[test]
     fn probe_config_file_falls_back_to_config_dir_when_chain_is_empty() {
         use bmux_plugin_sdk::HostConnectionInfo;
-        let tmp = bmux_test_support::scratch_dir("bmux-probe-test");
-        std::fs::write(tmp.join("bmux.toml"), "").expect("write");
+        let tmp = scratch_dir("bmux-probe-test");
+        switchy_fs::sync::write(tmp.join("bmux.toml"), "").expect("write");
 
         let info = HostConnectionInfo {
             config_dir: tmp.to_string_lossy().into_owned(),
@@ -7657,12 +7681,12 @@ exited = ""
     #[test]
     fn probe_config_file_uses_chain_when_populated() {
         use bmux_plugin_sdk::HostConnectionInfo;
-        let base = bmux_test_support::scratch_dir("bmux-probe-test");
+        let base = scratch_dir("bmux-probe-test");
         let primary = base.join("primary");
         let secondary = base.join("secondary");
-        std::fs::create_dir_all(&primary).expect("mkdir primary");
-        std::fs::create_dir_all(&secondary).expect("mkdir secondary");
-        std::fs::write(secondary.join("bmux.toml"), "").expect("write secondary");
+        switchy_fs::sync::create_dir_all(&primary).expect("mkdir primary");
+        switchy_fs::sync::create_dir_all(&secondary).expect("mkdir secondary");
+        switchy_fs::sync::write(secondary.join("bmux.toml"), "").expect("write secondary");
 
         let info = HostConnectionInfo {
             config_dir: primary.to_string_lossy().into_owned(),

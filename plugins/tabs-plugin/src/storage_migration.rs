@@ -62,27 +62,28 @@ mod tests {
             switchy_uuid::Uuid::new_v4()
         ));
         let old = root.join("plugin-storage/bmux.windows");
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(old.join("windows.order.bin"), b"exact original bytes").unwrap();
-        std::fs::write(old.join("other.bin"), b"other state").unwrap();
+        switchy_fs::sync::create_dir_all(&old).unwrap();
+        switchy_fs::sync::write(old.join("windows.order.bin"), b"exact original bytes").unwrap();
+        switchy_fs::sync::write(old.join("other.bin"), b"other state").unwrap();
         migrate(&root).unwrap();
         let new = root.join("plugin-storage/bmux.tabs");
         assert_eq!(
-            std::fs::read(new.join("tabs.order.bin")).unwrap(),
+            switchy_fs::sync::read(new.join("tabs.order.bin")).unwrap(),
             b"exact original bytes"
         );
         assert_eq!(
-            std::fs::read(new.join("other.bin")).unwrap(),
+            switchy_fs::sync::read(new.join("other.bin")).unwrap(),
             b"other state"
         );
-        std::fs::write(new.join("windows.order.workspace.bin"), b"workspace bytes").unwrap();
+        switchy_fs::sync::write(new.join("windows.order.workspace.bin"), b"workspace bytes")
+            .unwrap();
         migrate(&root).unwrap();
         migrate(&root).unwrap();
         assert_eq!(
-            std::fs::read(new.join("tabs.order.workspace.bin")).unwrap(),
+            switchy_fs::sync::read(new.join("tabs.order.workspace.bin")).unwrap(),
             b"workspace bytes"
         );
-        std::fs::remove_dir_all(root).unwrap();
+        switchy_fs::sync::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -93,15 +94,15 @@ mod tests {
         ));
         migrate(&root).unwrap();
         let new = root.join("plugin-storage/bmux.tabs");
-        std::fs::create_dir_all(&new).unwrap();
-        std::fs::write(new.join("tabs.arrangements.v2.bin"), b"canonical state").unwrap();
+        switchy_fs::sync::create_dir_all(&new).unwrap();
+        switchy_fs::sync::write(new.join("tabs.arrangements.v2.bin"), b"canonical state").unwrap();
         migrate(&root).unwrap();
         migrate(&root).unwrap();
         assert_eq!(
-            std::fs::read(new.join("tabs.arrangements.v2.bin")).unwrap(),
+            switchy_fs::sync::read(new.join("tabs.arrangements.v2.bin")).unwrap(),
             b"canonical state"
         );
-        std::fs::remove_dir_all(root).unwrap();
+        switchy_fs::sync::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -110,9 +111,9 @@ mod tests {
             "bmux-tab-migration-{}",
             switchy_uuid::Uuid::new_v4()
         ));
-        std::fs::create_dir_all(root.join("plugin-storage/bmux.windows")).unwrap();
-        std::fs::create_dir_all(root.join("plugin-storage/bmux.tabs")).unwrap();
+        switchy_fs::sync::create_dir_all(root.join("plugin-storage/bmux.windows")).unwrap();
+        switchy_fs::sync::create_dir_all(root.join("plugin-storage/bmux.tabs")).unwrap();
         assert!(migrate(&root).unwrap_err().contains("both"));
-        std::fs::remove_dir_all(root).unwrap();
+        switchy_fs::sync::remove_dir_all(root).unwrap();
     }
 }

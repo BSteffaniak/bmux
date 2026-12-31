@@ -1500,6 +1500,8 @@ mod tests {
                 .expect("broadcast invoke");
         }
 
+        // Not in simulator builds: their clock stands still while a script computes.
+        #[cfg(not(feature = "simulator"))]
         #[test]
         fn script_that_never_returns_is_stopped_by_its_budget() {
             let backend = make_backend(ScriptHostAccess::default());

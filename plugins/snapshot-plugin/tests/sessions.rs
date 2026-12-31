@@ -1,7 +1,9 @@
 //! Saved sessions, restored by the plugins that own them: one that cannot be
 //! restored does not keep the others from it, and a restore into a running
 //! server brings back what is missing and leaves what runs as it is.
-#![cfg(unix)]
+//!
+//! Not in simulator builds: every session runs a real shell.
+#![cfg(all(unix, not(feature = "simulator")))]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

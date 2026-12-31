@@ -58,12 +58,12 @@ impl contexts_state::v1::ContextsState for NoContexts {
 }
 
 /// A fresh installation data directory, kept across host restarts.
-fn data_dir() -> switchy_fs::standard::temp_dir::TempDir {
+fn data_dir() -> switchy_fs::TempDir {
     std::env::var_os("BMUX_TEST_TMP_ROOT").map_or_else(
-        || switchy_fs::standard::temp_dir::tempdir().unwrap(),
+        || switchy_fs::tempdir().unwrap(),
         |root| {
-            std::fs::create_dir_all(&root).unwrap();
-            switchy_fs::standard::temp_dir::tempdir_in(root).unwrap()
+            switchy_fs::sync::create_dir_all(&root).unwrap();
+            switchy_fs::tempdir_in(root).unwrap()
         },
     )
 }
@@ -93,7 +93,7 @@ async fn host(mode: Mode, data_dir: &Path) -> author::Result<TestHost> {
 
 fn read_envelope(path: &Path) -> CombinedSnapshotEnvelope {
     let envelope: CombinedSnapshotEnvelope =
-        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        serde_json::from_slice(&switchy_fs::sync::read(path).unwrap()).unwrap();
     envelope.validate().unwrap();
     envelope
 }
@@ -217,7 +217,7 @@ async fn save_and_restore(mode: Mode) -> author::Result<()> {
         bytes: b"retained".to_vec(),
     }])
     .unwrap();
-    std::fs::write(&path, serde_json::to_vec(&foreign).unwrap()).unwrap();
+    switchy_fs::sync::write(&path, serde_json::to_vec(&foreign).unwrap()).unwrap();
     let applied = host
         .remote::<snapshot_commands::v2::Client>()
         .restore_apply()
@@ -292,8 +292,8 @@ async fn debounced_save(mode: Mode) -> author::Result<()> {
 async fn unreadable_snapshot_is_never_replaced(mode: Mode) -> author::Result<()> {
     let dir = data_dir();
     let path = snapshot_path(dir.path());
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, b"not a snapshot").unwrap();
+    switchy_fs::sync::create_dir_all(path.parent().unwrap()).unwrap();
+    switchy_fs::sync::write(&path, b"not a snapshot").unwrap();
     let host = host(mode, dir.path()).await?;
     let state = host.remote::<snapshot_state::v1::Client>();
     let commands = host.remote::<snapshot_commands::v2::Client>();
@@ -316,7 +316,7 @@ async fn unreadable_snapshot_is_never_replaced(mode: Mode) -> author::Result<()>
         "{mode:?}: a save may not replace an unread snapshot"
     );
     host.shutdown().await?;
-    assert_eq!(std::fs::read(&path).unwrap(), b"not a snapshot");
+    assert_eq!(switchy_fs::sync::read(&path).unwrap(), b"not a snapshot");
     Ok(())
 }
 
@@ -363,20 +363,20 @@ async fn a_reported_change_is_saved_after_the_debounce_window_in_both_modes() {
 /// saved file could not be kept.
 #[cfg(unix)]
 async fn a_stop_that_loses_changes_fails(mode: Mode) -> author::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = data_dir();
     let path = snapshot_path(dir.path());
     let runtime = path.parent().unwrap();
-    std::fs::create_dir_all(runtime).unwrap();
+    switchy_fs::sync::create_dir_all(runtime).unwrap();
     let unreadable = CombinedSnapshotEnvelope::build(vec![SectionV1 {
         id: "bmux.workspaces/catalog".into(),
         version: 1,
         bytes: b"bad".to_vec(),
     }])
     .unwrap();
-    std::fs::write(&path, serde_json::to_vec(&unreadable).unwrap()).unwrap();
+    switchy_fs::sync::write(&path, serde_json::to_vec(&unreadable).unwrap()).unwrap();
     let rights = |mode| {
-        std::fs::set_permissions(runtime, std::fs::Permissions::from_mode(mode)).unwrap();
+        switchy_fs::sync::set_permissions(runtime, switchy_fs::Permissions::from_mode(mode))
+            .unwrap();
     };
     rights(0o500);
     let stopped = match host(mode, dir.path()).await {
@@ -427,8 +427,8 @@ impl status_items::v1::StatusItems for Shown {
 async fn the_status_bar_says_that_nothing_is_saved(mode: Mode) -> author::Result<()> {
     let dir = data_dir();
     let path = snapshot_path(dir.path());
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, b"not a snapshot").unwrap();
+    switchy_fs::sync::create_dir_all(path.parent().unwrap()).unwrap();
+    switchy_fs::sync::write(&path, b"not a snapshot").unwrap();
     let shown = Shown::default();
     let host = TestHost::in_data_dir(mode, dir.path().to_path_buf())
         .fake::<dyn status_items::v1::StatusItems, _>(shown.clone())?
@@ -447,7 +447,7 @@ async fn the_status_bar_says_that_nothing_is_saved(mode: Mode) -> author::Result
         Ok(())
     };
     shows(&[true]).await?;
-    std::fs::rename(&path, dir.path().join("moved")).unwrap();
+    switchy_fs::sync::rename(&path, dir.path().join("moved")).unwrap();
     host.remote::<snapshot_commands::v2::Client>()
         .save_now()
         .await?

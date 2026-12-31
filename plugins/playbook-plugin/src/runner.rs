@@ -129,7 +129,7 @@ impl Owner {
     }
 
     /// The phase last seen of an attempt, without looking again.
-    #[cfg(all(test, unix))]
+    #[cfg(all(test, unix, not(feature = "simulator")))]
     pub(super) fn phase(&self, generation: u64) -> Option<&str> {
         Some(self.runs.get(&generation)?.snapshot.phase.as_str())
     }
@@ -893,7 +893,7 @@ pub(super) mod tests {
 
     #[test]
     fn application_inputs_reach_only_the_runner_and_never_serialized_evidence() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         fs::write(root.path().join("deck.playbook"), "new-session\n").unwrap();
         let mut owner = Owner::default();
         let attempt = owner.prepare(specification(root.path())).unwrap();
@@ -921,16 +921,16 @@ pub(super) mod tests {
 
     pub(crate) fn specification(root: &Path) -> Preparation {
         // Admission requires canonical paths; macOS TMPDIR may use /var instead of /private/var.
-        let canonical_root = root.canonicalize().unwrap();
+        let canonical_root = switchy_fs::sync::canonicalize(root).unwrap();
         let root = canonical_root.as_path();
+        // It passes preparation, and no test starts it.
+        let program = root.join("program");
+        fs::write(&program, "").unwrap();
         Preparation {
             request_id: switchy_uuid::Uuid::new_v4().to_string(),
             source: root.join("deck.playbook").to_string_lossy().into_owned(),
             allowed_root: root.to_string_lossy().into_owned(),
-            executable: std::env::current_exe()
-                .unwrap()
-                .to_string_lossy()
-                .into_owned(),
+            executable: program.to_string_lossy().into_owned(),
             attempts_root: root.to_string_lossy().into_owned(),
             trusted_executable_input: true,
             playback_speed: "instant".into(),
@@ -944,7 +944,7 @@ pub(super) mod tests {
 
     #[test]
     fn preparation_identity_recovers_original_attempt_without_rereading_changed_source() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         fs::write(
             root.path().join("deck.playbook"),
             "new-session name='approved'\n",
@@ -986,7 +986,7 @@ pub(super) mod tests {
 
     #[test]
     fn lost_preparation_reply_is_recovered_by_lookup_without_repreparing() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         fs::write(
             root.path().join("deck.playbook"),
             "new-session name='approved'\n",
@@ -1015,7 +1015,7 @@ pub(super) mod tests {
 
     #[test]
     fn independent_attempts_do_not_replace_each_other_and_sources_are_pinned() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         fs::write(
             root.path().join("deck.playbook"),
             "new-session name='one'\n",
@@ -1050,7 +1050,7 @@ pub(super) mod tests {
 
     #[test]
     fn deep_attempt_roots_use_a_separately_owned_short_runtime() {
-        let temporary = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let temporary = switchy_fs::tempdir().unwrap();
         let deep = temporary.path().join("retained-state-root-".repeat(10));
         fs::create_dir(&deep).unwrap();
         fs::write(deep.join("deck.playbook"), "new-session name='one'\n").unwrap();
@@ -1079,12 +1079,12 @@ pub(super) mod tests {
             );
         }
         owner.runs[&attempt.generation].cleanup_runtime().unwrap();
-        assert!(!runtime.exists());
+        assert!(!switchy_fs::exists(runtime));
     }
 
     #[test]
     fn playback_speed_is_validated_fenced_retained_and_cannot_revive_stop() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         fs::write(root.path().join("deck.playbook"), "new-session\n").unwrap();
         let mut owner = Owner::default();
         let mut spec = specification(root.path());
@@ -1120,7 +1120,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_restart_that_cannot_start_leaves_no_attempt_behind() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         fs::write(
             root.path().join("deck.playbook"),
             "new-session name='one'\n",
@@ -1135,9 +1135,9 @@ pub(super) mod tests {
         let attempt = owner.prepare(specification).unwrap();
         let runtime_dirs = |root: &Path| {
             let mut dirs = Vec::new();
-            for entry in std::fs::read_dir(root).unwrap() {
-                let manifest = entry.unwrap().path().join("runtime.json");
-                if let Ok(bytes) = std::fs::read(manifest) {
+            for entry in switchy_fs::sync::read_dir_sorted(root).unwrap() {
+                let manifest = entry.path().join("runtime.json");
+                if let Ok(bytes) = switchy_fs::sync::read(manifest) {
                     let owner: RuntimeOwnership = serde_json::from_slice(&bytes).unwrap();
                     dirs.push(PathBuf::from(owner.runtime_dir));
                 }
@@ -1148,14 +1148,14 @@ pub(super) mod tests {
         assert!(owner.restart(attempt.generation).is_err());
 
         assert_eq!(owner.runs.keys().collect::<Vec<_>>(), [&attempt.generation]);
-        let made = runtime_dirs(&root.path().canonicalize().unwrap());
+        let made = runtime_dirs(&switchy_fs::sync::canonicalize(root.path()).unwrap());
         assert_eq!(made.len(), 2, "the restart prepared an attempt: {made:?}");
-        assert!(made.iter().all(|dir| !dir.exists()), "{made:?}");
+        assert!(made.iter().all(|dir| !switchy_fs::exists(dir)), "{made:?}");
     }
 
     #[test]
     fn restart_cannot_bypass_missing_cleanup_acknowledgement() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         fs::write(
             root.path().join("deck.playbook"),
             "new-session name='one'\n",

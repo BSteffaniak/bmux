@@ -738,8 +738,9 @@ mod tests {
         assert_eq!(take(&mut typing, "b", true, true), kept("\x1b[201~b"));
     }
 
-    /// The part of the next test that panics, in a process of its own.
-    #[cfg(unix)]
+    /// The part of the next test that panics, in a process of its own, and not in
+    /// simulator builds either.
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[test]
     fn a_panic_on_a_terminal() {
         if switchy_env::var("BMUX_TEST_PANIC").is_err() {
@@ -754,7 +755,8 @@ mod tests {
         switchy_process::println!("it went on");
     }
 
-    #[cfg(unix)]
+    /// Not in simulator builds: it runs this program under a real shell on a real terminal.
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[test]
     fn a_panic_ends_bmux_and_gives_the_terminal_back() {
         let script = r#"before=$(stty -g)

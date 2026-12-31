@@ -334,14 +334,20 @@ impl Fixture {
     /// Make every write of `plugin` fail until [`Self::unblock`].
     fn block(&self, plugin: &str) -> author::Result<()> {
         let storage = self.storage(plugin);
-        io(std::fs::rename(&storage, storage.with_extension("aside")))?;
-        io(std::fs::write(&storage, b"not a directory"))
+        io(switchy_fs::sync::rename(
+            &storage,
+            storage.with_extension("aside"),
+        ))?;
+        io(switchy_fs::sync::write(&storage, b"not a directory"))
     }
 
     fn unblock(&self, plugin: &str) -> author::Result<()> {
         let storage = self.storage(plugin);
-        io(std::fs::remove_file(&storage))?;
-        io(std::fs::rename(storage.with_extension("aside"), &storage))
+        io(switchy_fs::sync::remove_file(&storage))?;
+        io(switchy_fs::sync::rename(
+            storage.with_extension("aside"),
+            &storage,
+        ))
     }
 
     /// What the workspaces plugin stored under `key`.
@@ -352,7 +358,7 @@ impl Fixture {
 
 fn stored(data: &Path, key: &str) -> author::Result<serde_json::Value> {
     let path = bmux_plugin::host_storage::path(data, "bmux.workspaces", key);
-    ok(serde_json::from_slice(&io(std::fs::read(path))?))
+    ok(serde_json::from_slice(&io(switchy_fs::sync::read(path))?))
 }
 
 const HISTORY: &str = "workspaces.navigation_history.v1";
@@ -578,13 +584,13 @@ async fn a_reattached_client_steps_from_where_it_is(mode: Mode, data: &Path) -> 
 
 async fn old_files_lose_clients_that_are_gone(mode: Mode, data: &Path) -> author::Result<()> {
     let path = bmux_plugin::host_storage::path(data, "bmux.workspaces", HISTORY);
-    io(std::fs::create_dir_all(path.parent().unwrap()))?;
+    io(switchy_fs::sync::create_dir_all(path.parent().unwrap()))?;
     let old = serde_json::json!({
         "version": 1,
         "active_by_client": { GONE.to_string(): Uuid::nil() },
         "previous_by_client": { GONE.to_string(): Uuid::nil() },
     });
-    io(std::fs::write(&path, old.to_string()))?;
+    io(switchy_fs::sync::write(&path, old.to_string()))?;
     let fixture = Fixture::new(mode, data).await?;
     assert_eq!(fixture.stored(HISTORY)?, nobody());
     fixture.host.shutdown().await
@@ -745,10 +751,9 @@ async fn tabs_of_a_closed_workspace_stay_in_its_session(data: &Path) -> author::
 
 /// Run `scenario` on a data directory of its own.
 async fn run<F: Future<Output = author::Result<()>>>(scenario: impl FnOnce(PathBuf) -> F) {
-    let name = format!("workspaces-{}", Uuid::new_v4().simple());
-    let dir = bmux_test_tmp::FixtureDir::create(&name).unwrap();
+    bmux_plugin_test::clock_in_milliseconds();
+    let dir = switchy_fs::tempdir().unwrap();
     scenario(dir.path().to_path_buf()).await.unwrap();
-    dir.remove().unwrap();
 }
 
 macro_rules! scenarios {
@@ -767,13 +772,18 @@ scenarios! {
     close_in_view => shows_the_tabs_of_a_closed_workspace();
     restored_tab => places_a_tab_that_names_a_closed_workspace();
     sessions_bundled => sessions_keep_their_workspaces_apart(Mode::Bundled);
-    sessions_dylib => sessions_keep_their_workspaces_apart(Mode::Dylib);
     close_session_bundled => closing_a_session_ends_only_its_tabs(Mode::Bundled);
-    close_session_dylib => closing_a_session_ends_only_its_tabs(Mode::Dylib);
     close_in_session => tabs_of_a_closed_workspace_stay_in_its_session();
     close_retry => a_failed_close_can_be_tried_again();
     reattach_bundled => a_reattached_client_steps_from_where_it_is(Mode::Bundled);
-    reattach_dylib => a_reattached_client_steps_from_where_it_is(Mode::Dylib);
     old_files_bundled => old_files_lose_clients_that_are_gone(Mode::Bundled);
+}
+
+// Not in simulator builds: a dynamic library is a real build, with the real clock and tasks.
+#[cfg(not(feature = "simulator"))]
+scenarios! {
+    sessions_dylib => sessions_keep_their_workspaces_apart(Mode::Dylib);
+    close_session_dylib => closing_a_session_ends_only_its_tabs(Mode::Dylib);
+    reattach_dylib => a_reattached_client_steps_from_where_it_is(Mode::Dylib);
     old_files_dylib => old_files_lose_clients_that_are_gone(Mode::Dylib);
 }

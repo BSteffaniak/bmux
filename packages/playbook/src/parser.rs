@@ -459,19 +459,19 @@ mod tests {
 
     #[test]
     fn resources_are_approved_frozen_and_resolved_relative_to_declaring_include() {
-        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let dir = switchy_fs::tempdir().unwrap();
         // Resources resolve to canonical paths (a temporary directory may sit behind a symlink,
         // as macOS's /var does), so expect them under the canonical root.
-        let root = dir.path().canonicalize().unwrap();
-        std::fs::create_dir(root.as_path().join("nested")).unwrap();
+        let root = switchy_fs::sync::canonicalize(dir.path()).unwrap();
+        switchy_fs::sync::create_dir(root.as_path().join("nested")).unwrap();
         let source = root.as_path().join("main.dsl");
-        std::fs::write(&source, "@include nested/child.dsl\nnew-session\n").unwrap();
-        std::fs::write(
+        switchy_fs::sync::write(&source, "@include nested/child.dsl\nnew-session\n").unwrap();
+        switchy_fs::sync::write(
             root.as_path().join("nested/child.dsl"),
             "@resource APP=game.py\n@env-from APP_TOKEN\n",
         )
         .unwrap();
-        std::fs::write(root.as_path().join("nested/game.py"), "approved bytes").unwrap();
+        switchy_fs::sync::write(root.as_path().join("nested/game.py"), "approved bytes").unwrap();
         let approved = source_closure_sha256(&source, root.as_path()).unwrap();
         let frozen = freeze_sources_verified(
             &source,
@@ -486,7 +486,7 @@ mod tests {
             root.as_path().join("frozen/nested/game.py")
         );
         assert!(parsed.config.env_from.contains("APP_TOKEN"));
-        std::fs::write(root.as_path().join("nested/game.py"), "changed bytes").unwrap();
+        switchy_fs::sync::write(root.as_path().join("nested/game.py"), "changed bytes").unwrap();
         assert_ne!(
             approved,
             source_closure_sha256(&source, root.as_path()).unwrap()
@@ -501,17 +501,18 @@ mod tests {
             .is_err()
         );
         assert_eq!(
-            std::fs::read_to_string(&parsed.config.resources["APP"]).unwrap(),
+            switchy_fs::sync::read_to_string(&parsed.config.resources["APP"]).unwrap(),
             "approved bytes"
         );
     }
 
     #[test]
     fn resource_paths_and_environment_bindings_are_validated_without_values() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let source = root.path().join("main.dsl");
         for path in ["/tmp/absolute", "../escape", "missing.py"] {
-            std::fs::write(&source, format!("@resource APP={path}\nnew-session\n")).unwrap();
+            switchy_fs::sync::write(&source, format!("@resource APP={path}\nnew-session\n"))
+                .unwrap();
             assert!(source_closure_sha256(&source, root.path()).is_err());
         }
         for input in [
@@ -545,15 +546,15 @@ mod tests {
 
     #[test]
     fn resource_limits_and_script_aliases_are_rejected() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let source = root.path().join("main.dsl");
-        std::fs::write(root.path().join("large.bin"), vec![0; 1024 * 1024 + 1]).unwrap();
-        std::fs::write(&source, "@resource APP=large.bin\nnew-session\n").unwrap();
+        switchy_fs::sync::write(root.path().join("large.bin"), vec![0; 1024 * 1024 + 1]).unwrap();
+        switchy_fs::sync::write(&source, "@resource APP=large.bin\nnew-session\n").unwrap();
         assert!(source_closure_sha256(&source, root.path()).is_err());
-        std::fs::write(&source, "@resource APP=main.dsl\nnew-session\n").unwrap();
+        switchy_fs::sync::write(&source, "@resource APP=main.dsl\nnew-session\n").unwrap();
         assert!(source_closure_sha256(&source, root.path()).is_err());
-        std::fs::write(root.path().join("app.bin"), [0, 255, 1]).unwrap();
-        std::fs::write(
+        switchy_fs::sync::write(root.path().join("app.bin"), [0, 255, 1]).unwrap();
+        switchy_fs::sync::write(
             &source,
             "@resource APP=app.bin OTHER=app.bin\nnew-session\n",
         )
@@ -564,11 +565,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn resource_symlinks_are_not_approved() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        std::fs::write(root.path().join("app.py"), "bytes").unwrap();
-        std::os::unix::fs::symlink("app.py", root.path().join("link.py")).unwrap();
+        let root = switchy_fs::tempdir().unwrap();
+        switchy_fs::sync::write(root.path().join("app.py"), "bytes").unwrap();
+        switchy_fs::sync::symlink("app.py", root.path().join("link.py")).unwrap();
         let source = root.path().join("main.dsl");
-        std::fs::write(&source, "@resource APP=link.py\nnew-session\n").unwrap();
+        switchy_fs::sync::write(&source, "@resource APP=link.py\nnew-session\n").unwrap();
         assert!(source_closure_sha256(&source, root.path()).is_err());
     }
 
@@ -578,11 +579,11 @@ mod tests {
 
     #[test]
     fn approved_closure_rejects_changed_include_and_keeps_verified_bytes() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let main = root.path().join("main.dsl");
         let child = root.path().join("child.dsl");
-        std::fs::write(&main, "@include child.dsl\n").unwrap();
-        std::fs::write(&child, "new-session name='approved'\n").unwrap();
+        switchy_fs::sync::write(&main, "@include child.dsl\n").unwrap();
+        switchy_fs::sync::write(&child, "new-session name='approved'\n").unwrap();
         let approved = source_closure_sha256(&main, root.path()).unwrap();
         let frozen_root = root.path().join("frozen");
         let frozen = freeze_sources_verified(&main, root.path(), &frozen_root, &approved).unwrap();
@@ -590,13 +591,13 @@ mod tests {
             source_closure_sha256(&frozen, &frozen_root).unwrap(),
             approved
         );
-        std::fs::write(&child, "new-session name='changed'\n").unwrap();
+        switchy_fs::sync::write(&child, "new-session name='changed'\n").unwrap();
         assert_ne!(source_closure_sha256(&main, root.path()).unwrap(), approved);
         assert!(
             freeze_sources_verified(&main, root.path(), &root.path().join("rejected"), &approved)
                 .is_err()
         );
-        assert!(!root.path().join("rejected").exists());
+        assert!(!switchy_fs::exists(root.path().join("rejected")));
         assert_eq!(
             source_closure_sha256(&frozen, &frozen_root).unwrap(),
             approved
@@ -605,14 +606,15 @@ mod tests {
 
     #[test]
     fn source_snapshot_pins_includes_and_rejects_escape() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let source = root.path().join("deck");
-        std::fs::create_dir(&source).unwrap();
+        switchy_fs::sync::create_dir(&source).unwrap();
         let main = source.join("main.playbook");
-        std::fs::write(&main, "@include child.playbook\n").unwrap();
-        std::fs::write(source.join("child.playbook"), "new-session name='first'\n").unwrap();
+        switchy_fs::sync::write(&main, "@include child.playbook\n").unwrap();
+        switchy_fs::sync::write(source.join("child.playbook"), "new-session name='first'\n")
+            .unwrap();
         let frozen = freeze_sources(&main, &source, &root.path().join("frozen")).unwrap();
-        std::fs::write(
+        switchy_fs::sync::write(
             source.join("child.playbook"),
             "new-session name='changed'\n",
         )
@@ -625,14 +627,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn source_snapshot_rejects_symlink_include() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let source = root.path().join("deck");
-        std::fs::create_dir(&source).unwrap();
+        switchy_fs::sync::create_dir(&source).unwrap();
         let main = source.join("main.playbook");
-        std::fs::write(&main, "@include child.playbook\n").unwrap();
+        switchy_fs::sync::write(&main, "@include child.playbook\n").unwrap();
         let outside = root.path().join("outside");
-        std::fs::write(&outside, "new-session name='outside'\n").unwrap();
-        std::os::unix::fs::symlink(outside, source.join("child.playbook")).unwrap();
+        switchy_fs::sync::write(&outside, "new-session name='outside'\n").unwrap();
+        switchy_fs::sync::symlink(outside, source.join("child.playbook")).unwrap();
         assert!(freeze_sources(&main, &source, &root.path().join("frozen")).is_err());
     }
 
@@ -793,14 +795,13 @@ mod tests {
 
     #[test]
     fn parse_file_merges_shell_from_include() {
-        let fixtures =
-            switchy_fs::standard::temp_dir::tempdir().expect("create private playbook fixtures");
-        std::fs::write(
+        let fixtures = switchy_fs::tempdir().expect("create private playbook fixtures");
+        switchy_fs::sync::write(
             fixtures.path().join("include_setup.dsl"),
             "@shell sh\nnew-session name='included'\nsleep ms=1\n",
         )
         .expect("write included setup");
-        std::fs::write(
+        switchy_fs::sync::write(
             fixtures.path().join("include_main.dsl"),
             "@include include_setup.dsl\nsleep ms=2\nsleep ms=3\n",
         )

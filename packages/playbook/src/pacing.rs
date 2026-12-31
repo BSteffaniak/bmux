@@ -171,6 +171,8 @@ mod tests {
         assert_eq!(overhead(&credit), Duration::ZERO);
     }
 
+    // Not in simulator builds: their clock cannot be paused.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test(start_paused = true)]
     async fn standalone_instant_has_no_pacing_credit() {
         // Standalone instant never adds artificial latency.
@@ -181,6 +183,8 @@ mod tests {
         assert_eq!(overhead(&credit), Duration::ZERO);
     }
 
+    // Not in simulator builds: their clock cannot be paused.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test(start_paused = true)]
     async fn virtual_clock_delay() {
         let start = switchy_async::time::Instant::now();

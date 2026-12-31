@@ -1499,9 +1499,9 @@ fn epoch_millis_now() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        BmuxSnapshotOrchestrator, DEFAULT_SNAPSHOT_FILENAME, NOTHING_IS_SAVED, UNFINISHED,
-    };
+    #[cfg(not(feature = "simulator"))]
+    use super::NOTHING_IS_SAVED;
+    use super::{BmuxSnapshotOrchestrator, DEFAULT_SNAPSHOT_FILENAME, UNFINISHED};
     use bmux_plugin_sdk::{
         PluginEventKind, StatefulPlugin, StatefulPluginError, StatefulPluginHandle,
         StatefulPluginResult, StatefulPluginSnapshot,
@@ -1661,7 +1661,7 @@ mod tests {
 
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn managed_restore_keeps_shared_durable_layout_authority() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let temp = switchy_fs::tempdir().unwrap();
         let restored = Arc::new(Mutex::new(Vec::new()));
         let workspace = PluginEventKind::from_static("bmux.workspaces/catalog");
         let tabs = PluginEventKind::from_static("bmux.tabs/arrangements");
@@ -1816,7 +1816,7 @@ mod tests {
             (true, &[DEPENDENT], None),
         ];
         for (registered, saved, expected) in cases {
-            let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let tmp = switchy_fs::tempdir().unwrap();
             let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
             let sections = saved
                 .iter()
@@ -1829,7 +1829,7 @@ mod tests {
             let source =
                 bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope::build(sections)
                     .unwrap();
-            std::fs::write(&path, serde_json::to_vec(&source).unwrap()).unwrap();
+            switchy_fs::sync::write(&path, serde_json::to_vec(&source).unwrap()).unwrap();
             let restored = Arc::new(Mutex::new(Vec::new()));
             let mut registry = StatefulPluginRegistry::new();
             registry.push(StatefulPluginHandle::new(OrderedParticipant {
@@ -1941,7 +1941,7 @@ mod tests {
 
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn save_and_restore_round_trip() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let (registry, counter) = new_registry_with_counter(7);
         let dirty = Arc::new(SnapshotDirtyFlag::new());
@@ -1962,7 +1962,7 @@ mod tests {
 
         let saved = orchestrator.save_now().await.expect("save");
         assert_eq!(saved.as_deref(), Some(path.as_path()));
-        assert!(path.exists());
+        assert!(switchy_fs::exists(&path));
 
         // Mutate, then simulate a new server instance restoring the saved file.
         *counter.value.lock().unwrap() = 999;
@@ -1980,14 +1980,14 @@ mod tests {
 
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn final_snapshot_survives_dirty_teardown_and_restart() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let (registry, counter) = new_registry_with_counter(33);
         let dirty = Arc::new(SnapshotDirtyFlag::new());
         let orchestrator = orchestrator_over(Some(path.clone()), Arc::clone(&dirty), registry);
         orchestrator.restore_if_present().await.unwrap();
         orchestrator.finalize().await.unwrap();
-        let saved = std::fs::read(&path).unwrap();
+        let saved = switchy_fs::sync::read(&path).unwrap();
 
         // Teardown mutations must not reach disk, whether a debounced save,
         // explicit save, or duplicate finalization follows them.
@@ -1996,7 +1996,7 @@ mod tests {
         assert!(orchestrator.save_now().await.unwrap().is_none());
         assert!(orchestrator.save_now().await.unwrap().is_none());
         assert!(orchestrator.finalize().await.unwrap().is_none());
-        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert_eq!(switchy_fs::sync::read(&path).unwrap(), saved);
 
         let (registry, restored) = new_registry_with_counter(0);
         let restarted = orchestrator_over(Some(path), dirty, registry);
@@ -2004,6 +2004,9 @@ mod tests {
         assert_eq!(*restored.value.lock().unwrap(), 33);
     }
 
+    /// Not in simulator builds: a participant holds a thread while the test goes on, and there
+    /// is one thread for all tasks.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn finalization_waits_for_in_flight_collection() {
         struct BlockingParticipant {
@@ -2026,7 +2029,7 @@ mod tests {
                 Ok(())
             }
         }
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let mut registry = StatefulPluginRegistry::new();
@@ -2059,7 +2062,7 @@ mod tests {
 
     #[switchy_async::test]
     async fn failed_final_snapshot_still_seals_writes() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let (registry, _) = new_registry_with_counter(33);
         let orchestrator = orchestrator_over(
@@ -2069,7 +2072,7 @@ mod tests {
         );
         orchestrator.restore_if_present().await.unwrap();
         // A directory at the destination makes atomic replacement fail.
-        std::fs::create_dir(&path).unwrap();
+        switchy_fs::sync::create_dir(&path).unwrap();
         assert!(orchestrator.finalize().await.is_err());
         assert!(orchestrator.save_now().await.unwrap().is_none());
         assert!(orchestrator.finalize().await.unwrap().is_none());
@@ -2103,7 +2106,7 @@ mod tests {
             }
         }
         for fail in [false, true] {
-            let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let tmp = switchy_fs::tempdir().unwrap();
             let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
             let frozen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let mut registry = StatefulPluginRegistry::new();
@@ -2120,10 +2123,13 @@ mod tests {
                 Arc::new(RwLock::new(registry)),
             );
             orchestrator.restore_if_present().await.unwrap();
-            std::fs::write(&path, b"last good snapshot").unwrap();
+            switchy_fs::sync::write(&path, b"last good snapshot").unwrap();
             assert_eq!(orchestrator.finalize().await.is_err(), fail);
             if fail {
-                assert_eq!(std::fs::read(&path).unwrap(), b"last good snapshot");
+                assert_eq!(
+                    switchy_fs::sync::read(&path).unwrap(),
+                    b"last good snapshot"
+                );
             }
             assert!(orchestrator.finalize().await.unwrap().is_none());
             assert_eq!(frozen.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -2151,7 +2157,7 @@ mod tests {
 
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn save_clears_dirty_flag() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let (registry, _) = new_registry_with_counter(0);
         let dirty = Arc::new(SnapshotDirtyFlag::new());
@@ -2172,6 +2178,10 @@ mod tests {
 
     /// A change made while a slow save collects what it was before is saved by
     /// the debounce loop next, with nobody marking anything again.
+    ///
+    /// Not in simulator builds: a participant holds a thread while the test goes on, and there
+    /// is one thread for all tasks.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_change_during_a_slow_save_is_saved_by_a_second_one() {
         struct Slow {
@@ -2190,7 +2200,7 @@ mod tests {
                 Ok(StatefulPluginSnapshot::new(TEST_ID, 1, vec![value]))
             }
         }
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let (entered_tx, mut entered_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -2232,7 +2242,7 @@ mod tests {
         }
         orchestrator.stop_debounce().await.unwrap();
         let saved: bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            serde_json::from_slice(&switchy_fs::sync::read(&path).unwrap()).unwrap();
         assert_eq!(saved.sections[0].bytes, [2]);
         assert!(!dirty.is_dirty());
     }
@@ -2241,7 +2251,7 @@ mod tests {
     /// that is gone.
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unchanged_save_leaves_the_file_as_it_is() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let (registry, counter) = new_registry_with_counter(1);
         let dirty = Arc::new(SnapshotDirtyFlag::new());
@@ -2252,19 +2262,19 @@ mod tests {
         assert_eq!(value(), 1);
 
         // A write would replace this mark.
-        std::fs::write(&path, "mark").unwrap();
+        switchy_fs::sync::write(&path, "mark").unwrap();
         dirty.mark_dirty();
         assert_eq!(
             orchestrator.save_now().await.unwrap().as_deref(),
             Some(path.as_path())
         );
         assert!(!dirty.is_dirty(), "the change counts as saved");
-        assert_eq!(std::fs::read(&path).unwrap(), b"mark");
+        assert_eq!(switchy_fs::sync::read(&path).unwrap(), b"mark");
 
         *counter.value.lock().unwrap() = 2;
         orchestrator.save_now().await.unwrap();
         assert_eq!(value(), 2);
-        std::fs::remove_file(&path).unwrap();
+        switchy_fs::sync::remove_file(&path).unwrap();
         orchestrator.save_now().await.unwrap();
         assert_eq!(value(), 2);
 
@@ -2280,7 +2290,8 @@ mod tests {
     /// finding it due again and again.
     #[switchy_async::test]
     async fn the_debounce_loop_ends_at_a_change_after_the_final_save() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        bmux_plugin_test::clock_in_milliseconds();
+        let tmp = switchy_fs::tempdir().unwrap();
         let dirty = Arc::new(SnapshotDirtyFlag::new());
         let orchestrator = Arc::new(
             orchestrator_over(
@@ -2307,7 +2318,7 @@ mod tests {
     /// loop goes on: the change is saved once the restore ended.
     #[switchy_async::test]
     async fn the_debounce_loop_outlasts_a_restore_that_blocked_its_save() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let dirty = Arc::new(SnapshotDirtyFlag::new());
         let orchestrator = Arc::new(
@@ -2328,10 +2339,13 @@ mod tests {
         orchestrator.block_writes().unwrap();
         drop(restoring);
         switchy_async::time::sleep(std::time::Duration::from_millis(100)).await;
-        assert!(!path.exists(), "saved while writes were blocked");
+        assert!(
+            !switchy_fs::exists(&path),
+            "saved while writes were blocked"
+        );
         orchestrator.allow_writes(None).unwrap();
         switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
-            while !path.exists() {
+            while !switchy_fs::exists(&path) {
                 switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         })
@@ -2341,10 +2355,12 @@ mod tests {
     }
 
     /// Restores once it is released, as it is told to.
+    #[cfg(not(feature = "simulator"))]
     struct Restoring {
         entered: std::sync::mpsc::Sender<()>,
         release: Mutex<std::sync::mpsc::Receiver<bool>>,
     }
+    #[cfg(not(feature = "simulator"))]
     impl StatefulPlugin for Restoring {
         fn id(&self) -> PluginEventKind {
             TEST_ID
@@ -2366,10 +2382,14 @@ mod tests {
 
     /// What a restore has changed so far is never saved over the file it
     /// restores from. After a failed one, a copy of that file is kept first.
+    ///
+    /// Not in simulator builds: a participant holds a thread while the test goes on, and there
+    /// is one thread for all tasks.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_save_waits_for_a_restore_and_follows_a_copy_after_one_that_failed() {
         for succeeds in [true, false] {
-            let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let tmp = switchy_fs::tempdir().unwrap();
             let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
             let (entered_tx, entered_rx) = std::sync::mpsc::channel();
             let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -2385,7 +2405,7 @@ mod tests {
             ));
             orchestrator.restore_if_present().await.unwrap();
             orchestrator.save_now().await.unwrap();
-            let source = std::fs::read(&path).unwrap();
+            let source = switchy_fs::sync::read(&path).unwrap();
 
             let restoring = Arc::clone(&orchestrator);
             let restore =
@@ -2444,10 +2464,10 @@ mod tests {
             }
         }
 
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let original = b"complete previous snapshot";
-        std::fs::write(&path, original).unwrap();
+        switchy_fs::sync::write(&path, original).unwrap();
         let mut registry = StatefulPluginRegistry::new();
         registry.push(StatefulPluginHandle::new(FailingSnapshotter));
         let orchestrator = orchestrator_over(
@@ -2459,7 +2479,7 @@ mod tests {
         orchestrator.dirty_flag().mark_dirty();
 
         assert!(orchestrator.save_now().await.is_err());
-        assert_eq!(std::fs::read(path).unwrap(), original);
+        assert_eq!(switchy_fs::sync::read(path).unwrap(), original);
         assert!(
             orchestrator.dirty_flag().is_dirty(),
             "the changes are still to be saved"
@@ -2510,7 +2530,7 @@ mod tests {
             }
         }
 
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let (registry, counter) = new_registry_with_counter(5);
         let dirty = Arc::new(SnapshotDirtyFlag::new());
@@ -2550,15 +2570,15 @@ mod tests {
         // orchestrator's atomic save so we fully control the file
         // contents).
         let bytes = serde_json::to_vec_pretty(&envelope).expect("encode");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut file = std::fs::File::create(&path).unwrap();
+        switchy_fs::sync::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = switchy_fs::sync::File::create(&path).unwrap();
         file.write_all(&bytes).unwrap();
         file.sync_all().unwrap();
 
         let original: CombinedSnapshotEnvelope = envelope;
         // Restoring it again keeps no second copy.
         for _ in 0..2 {
-            std::fs::write(&path, &bytes).unwrap();
+            switchy_fs::sync::write(&path, &bytes).unwrap();
             let orchestrator = orchestrator_over(
                 Some(path.clone()),
                 Arc::clone(&dirty),
@@ -2587,18 +2607,19 @@ mod tests {
             // Saving goes on, and the copy stays.
             assert!(dirty.is_dirty());
             orchestrator.save_now().await.unwrap();
-            assert_ne!(std::fs::read(&path).unwrap(), bytes);
+            assert_ne!(switchy_fs::sync::read(&path).unwrap(), bytes);
             let copy: CombinedSnapshotEnvelope =
-                serde_json::from_slice(&std::fs::read(&kept[0]).unwrap()).unwrap();
+                serde_json::from_slice(&switchy_fs::sync::read(&kept[0]).unwrap()).unwrap();
             assert_eq!(copy, original);
         }
     }
 
     /// The files kept beside the snapshot file.
     fn files_beside(path: &std::path::Path) -> Vec<std::path::PathBuf> {
-        std::fs::read_dir(path.parent().unwrap())
+        switchy_fs::sync::read_dir_sorted(path.parent().unwrap())
             .unwrap()
-            .map(|entry| entry.unwrap().path())
+            .into_iter()
+            .map(|entry| entry.path())
             .filter(|entry| entry != path)
             .collect()
     }
@@ -2612,7 +2633,7 @@ mod tests {
     fn envelope_at(
         path: &std::path::Path,
     ) -> bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope {
-        envelope_at_bytes(&std::fs::read(path).unwrap())
+        envelope_at_bytes(&switchy_fs::sync::read(path).unwrap())
     }
 
     /// Write a snapshot of `sections` (id, payload) to `path`.
@@ -2629,14 +2650,17 @@ mod tests {
             .collect();
         let envelope =
             bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope::build(sections).unwrap();
-        std::fs::write(path, serde_json::to_vec_pretty(&envelope).unwrap()).unwrap();
+        switchy_fs::sync::write(path, serde_json::to_vec_pretty(&envelope).unwrap()).unwrap();
     }
 
     /// Without the copy, the source file is the only place that has what was
     /// not restored: nothing replaces it, and the status says so.
+    ///
+    /// Not in simulator builds: simulated files have names of any length.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_source_that_cannot_be_kept_is_not_replaced() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         // A copy's longer name is more than a file name may have.
         let path = tmp.path().join(format!("{}.json", "s".repeat(240)));
         for (sections, reason) in [
@@ -2667,11 +2691,11 @@ mod tests {
                     registry,
                 );
                 if live {
-                    std::fs::remove_file(&path).ok();
+                    switchy_fs::sync::remove_file(&path).ok();
                     orchestrator.restore_if_present().await.unwrap();
                 }
                 write_sections(&path, &sections);
-                let source = std::fs::read(&path).unwrap();
+                let source = switchy_fs::sync::read(&path).unwrap();
                 let error = if live {
                     orchestrator.restore_apply().await.unwrap_err()
                 } else {
@@ -2690,7 +2714,7 @@ mod tests {
                 let status = orchestrator.status().last_restore_error.unwrap();
                 assert!(status.contains(NOTHING_IS_SAVED), "{status}");
                 assert!(orchestrator.finalize().await.is_err());
-                assert_eq!(std::fs::read(&path).unwrap(), source);
+                assert_eq!(switchy_fs::sync::read(&path).unwrap(), source);
                 assert_eq!(files_beside(&path), Vec::<std::path::PathBuf>::new());
             }
         }
@@ -2703,7 +2727,7 @@ mod tests {
             registry,
         );
         assert!(orchestrator.restore_if_present().await.is_err());
-        std::fs::rename(&path, tmp.path().join("moved")).unwrap();
+        switchy_fs::sync::rename(&path, tmp.path().join("moved")).unwrap();
         orchestrator.save_now().await.unwrap();
         assert_eq!(envelope_at(&path).sections[0].bytes, 5u32.to_le_bytes());
         assert_eq!(orchestrator.status().last_restore_error, None);
@@ -2715,13 +2739,16 @@ mod tests {
     #[cfg(unix)]
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn saving_goes_on_once_the_directory_can_be_written_to_again() {
-        use std::os::unix::fs::PermissionsExt as _;
+        bmux_plugin_test::clock_in_milliseconds();
         for refused in [true, false] {
-            let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let tmp = switchy_fs::tempdir().unwrap();
             let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
             let rights = |mode| {
-                std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(mode))
-                    .unwrap();
+                switchy_fs::sync::set_permissions(
+                    tmp.path(),
+                    switchy_fs::Permissions::from_mode(mode),
+                )
+                .unwrap();
             };
             let (registry, counter) = new_registry_with_counter(5);
             let dirty = Arc::new(SnapshotDirtyFlag::new());
@@ -2739,7 +2766,7 @@ mod tests {
                 orchestrator.save_now().await.unwrap();
                 rights(0o500);
             }
-            let before = std::fs::read(&path).unwrap();
+            let before = switchy_fs::sync::read(&path).unwrap();
             let mut not_saved = orchestrator.not_saved();
             let mut told = async |wanted: bool| {
                 switchy_async::time::timeout(
@@ -2754,13 +2781,13 @@ mod tests {
             *counter.value.lock().unwrap() = 6;
             dirty.mark_dirty();
             told(true).await;
-            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(switchy_fs::sync::read(&path).unwrap(), before);
             let reason = orchestrator.status().last_restore_error.unwrap();
             assert!(reason.contains("Permission denied"), "{reason}");
 
             rights(0o700);
             switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, async {
-                while std::fs::read(&path).unwrap() == before {
+                while switchy_fs::sync::read(&path).unwrap() == before {
                     switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
                 }
             })
@@ -2771,7 +2798,7 @@ mod tests {
             assert_eq!(envelope_at(&path).sections[0].bytes, 6u32.to_le_bytes());
             let kept: Vec<_> = files_beside(&path)
                 .iter()
-                .map(|file| std::fs::read(file).unwrap())
+                .map(|file| switchy_fs::sync::read(file).unwrap())
                 .collect();
             assert_eq!(kept.len(), usize::from(refused));
             if refused {
@@ -2785,9 +2812,9 @@ mod tests {
     /// run since can be saved once it is out of the way.
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn saving_starts_once_the_unreadable_file_is_moved_away() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
-        std::fs::write(&path, b"not a snapshot").unwrap();
+        switchy_fs::sync::write(&path, b"not a snapshot").unwrap();
         let (registry, _) = new_registry_with_counter(5);
         let orchestrator = orchestrator_over(
             Some(path.clone()),
@@ -2801,17 +2828,17 @@ mod tests {
         let refused = orchestrator.save_now().await.unwrap_err().to_string();
         assert!(refused.contains("is moved away"), "{refused}");
         assert!(orchestrator.restore_apply().await.is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), b"not a snapshot");
+        assert_eq!(switchy_fs::sync::read(&path).unwrap(), b"not a snapshot");
         assert_eq!(files_beside(&path), Vec::<std::path::PathBuf>::new());
 
-        std::fs::rename(&path, tmp.path().join("moved")).unwrap();
+        switchy_fs::sync::rename(&path, tmp.path().join("moved")).unwrap();
         orchestrator.save_now().await.unwrap();
         assert_eq!(envelope_at(&path).sections[0].bytes, 5u32.to_le_bytes());
         assert_eq!(orchestrator.status().last_restore_error, None);
     }
 
     /// Restores that never end, as when the server's caller goes away.
-    struct Stalls(Handle, std::sync::mpsc::Sender<()>);
+    struct Stalls(Handle, switchy_thread::sync::mpsc::Sender<()>);
 
     impl bmux_plugin::ExtensionInvoker for Stalls {
         fn invoke(
@@ -2832,10 +2859,14 @@ mod tests {
 
     /// Whoever asked for a restore leaves: it goes on to its end all the same,
     /// and saving after it. One that hangs is given up, and people are told.
+    ///
+    /// Not in simulator builds: a participant holds a thread while the test goes on, and there
+    /// is one thread for all tasks.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_restore_ends_though_whoever_asked_for_it_leaves() {
         for hangs in [false, true] {
-            let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let tmp = switchy_fs::tempdir().unwrap();
             let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
             let (entered_tx, entered_rx) = std::sync::mpsc::channel();
             let (release, released) = std::sync::mpsc::channel();
@@ -2914,11 +2945,11 @@ mod tests {
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn after_an_abandoned_restore_only_a_save_that_is_asked_for_replaces_the_file() {
         for asked in [true, false] {
-            let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let tmp = switchy_fs::tempdir().unwrap();
             let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
             let (registry, _) = new_registry_with_counter(5);
             let handle = registry.read().unwrap().0[0].clone();
-            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (entered_tx, entered_rx) = switchy_thread::sync::mpsc::channel();
             let points = Arc::new(bmux_plugin::ExtensionPoints::new());
             points.adopt_owner("bmux.snapshot");
             contribute(
@@ -2981,7 +3012,7 @@ mod tests {
     /// keeps it; the restore did not fail.
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sections_without_their_plugin_are_kept() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         write_sections(
             &path,
@@ -3084,10 +3115,10 @@ mod tests {
     /// has back is not, however many come after it.
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_copies_without_lost_sessions_are_limited() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let other = tmp.path().join("bmux-other.leftover-1.json");
-        std::fs::write(&other, b"another snapshot's").unwrap();
+        switchy_fs::sync::write(&other, b"another snapshot's").unwrap();
         let orchestrator = orchestrator_of(&path, &running(&[1, 2]));
         // Each kept in a millisecond of its own, as their names tell.
         let keep = async |source| {
@@ -3098,7 +3129,9 @@ mod tests {
         let mut copies = Vec::new();
         for value in 0..10 {
             let copy = keep(sessions_source(&[1], value)).await;
-            // The time of a file says nothing: one that was moved keeps its own.
+            // The time of a file says nothing: one that was moved keeps its own. A simulated
+            // file's cannot be set.
+            #[cfg(not(feature = "simulator"))]
             std::fs::File::options()
                 .write(true)
                 .open(&copy)
@@ -3114,7 +3147,7 @@ mod tests {
         }
         let exist = |copies: &[std::path::PathBuf]| -> Vec<usize> {
             (0..copies.len())
-                .filter(|at| copies[*at].exists())
+                .filter(|at| switchy_fs::exists(&copies[*at]))
                 .collect()
         };
         assert_eq!(exist(&copies), [2, 5, 6, 7, 8, 9]);
@@ -3125,21 +3158,23 @@ mod tests {
         assert_eq!(exist(&copies), [2, 7, 8, 9, 10, 11]);
 
         for value in 1..10 {
-            assert!(keep(sessions_source(&[3], value)).await.exists());
+            assert!(switchy_fs::exists(
+                &keep(sessions_source(&[3], value)).await
+            ));
         }
         let unrestored = files_beside(&path)
             .iter()
             .filter(|file| file.to_str().unwrap().contains(".unrestored-"))
             .count();
         assert_eq!(unrestored, 10);
-        assert!(lost.exists() && other.exists());
+        assert!(switchy_fs::exists(&lost) && switchy_fs::exists(&other));
     }
 
     /// A restore that ended early leaves records without panes, and the next
     /// save leaves those sessions out: the copy is the only place that has them.
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_without_panes_or_that_is_not_known_to_run_is_not_recovered() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let source = sessions_source(&[1, 2], 0);
         let label = |kept: &std::path::Path| kept.to_str().unwrap().contains(".unrestored-");
@@ -3178,23 +3213,23 @@ mod tests {
             // Someone took it away: there is nothing to keep.
             (&[1][..], None),
         ] {
-            let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let tmp = switchy_fs::tempdir().unwrap();
             let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
-            std::fs::write(&path, b"?").unwrap();
+            switchy_fs::sync::write(&path, b"?").unwrap();
             let orchestrator = orchestrator_of(&path, &running(ids));
             assert!(orchestrator.restore_if_present().await.is_err());
             match at_the_end {
-                Some(bytes) => std::fs::write(&path, bytes).unwrap(),
-                None => std::fs::remove_file(&path).unwrap(),
+                Some(bytes) => switchy_fs::sync::write(&path, bytes).unwrap(),
+                None => switchy_fs::sync::remove_file(&path).unwrap(),
             }
             let written = orchestrator.finalize().await.unwrap();
             let beside = files_beside(&path);
             let Some(bytes) = at_the_end else {
                 assert_eq!((written.as_ref(), beside.len()), (Some(&path), 0));
-                assert!(path.exists());
+                assert!(switchy_fs::exists(&path));
                 continue;
             };
-            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(switchy_fs::sync::read(&path).unwrap(), bytes);
             assert_eq!(beside.len(), ids.len(), "{beside:?}");
             assert_eq!(written, beside.first().cloned());
             if let Some(beside) = &written {
@@ -3213,19 +3248,19 @@ mod tests {
     /// for takes it, and saving goes on.
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_file_that_can_be_read_again_is_restored_into_the_running_server() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
-        std::fs::write(&path, b"?").unwrap();
+        switchy_fs::sync::write(&path, b"?").unwrap();
         let orchestrator = orchestrator_of(&path, &running(&[1]));
         assert!(orchestrator.restore_if_present().await.is_err());
         assert!(orchestrator.restore_apply().await.is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), b"?");
+        assert_eq!(switchy_fs::sync::read(&path).unwrap(), b"?");
         let mut source = sessions_source(&[3], 0);
         source.sections.pop();
         let source =
             bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope::build(source.sections)
                 .unwrap();
-        std::fs::write(&path, serde_json::to_vec(&source).unwrap()).unwrap();
+        switchy_fs::sync::write(&path, serde_json::to_vec(&source).unwrap()).unwrap();
         let restored = orchestrator.restore_apply().await.unwrap();
         assert_eq!(restored.summary.failed_plugins, 0);
         // The fake participants bring nothing back.
@@ -3243,7 +3278,7 @@ mod tests {
     /// more, so it was not left as it was.
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_closed_during_a_restore_is_not_listed_as_left() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let sessions = running(&[1, 2]);
         let orchestrator = orchestrator_of(&path, &sessions);
@@ -3263,13 +3298,13 @@ mod tests {
     /// Someone who asks for a save gets one; what it replaces is in a copy.
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_save_that_is_asked_for_replaces_a_file_that_was_never_restored() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
-        std::fs::write(&path, b"?").unwrap();
+        switchy_fs::sync::write(&path, b"?").unwrap();
         let orchestrator = orchestrator_of(&path, &running(&[1]));
         assert!(orchestrator.restore_if_present().await.is_err());
         let source = sessions_source(&[3], 0);
-        std::fs::write(&path, serde_json::to_vec(&source).unwrap()).unwrap();
+        switchy_fs::sync::write(&path, serde_json::to_vec(&source).unwrap()).unwrap();
         orchestrator.save_now().await.unwrap();
         let kept = files_beside(&path);
         assert_eq!(kept.len(), 1, "{kept:?}");
@@ -3283,7 +3318,7 @@ mod tests {
     /// What another build's server saved joins what runs here, and stays saved there.
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_adopted_layout_joins_what_runs_and_stays_saved() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let catalog = |target: &str| {
             crate::managed_catalog::ManagedCatalog::new(
@@ -3314,7 +3349,7 @@ mod tests {
     /// neither putting it back nor a restore touches the others.
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_managed_copy_holds_this_target_and_can_be_put_back() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let catalog = |target: &str| {
             crate::managed_catalog::ManagedCatalog::new(
                 &tmp.path().join("legacy.json"),
@@ -3353,26 +3388,26 @@ mod tests {
         // Put back as the README says: this target's entry from the copy, the
         // others as they are.
         let read = |path: &std::path::Path| -> serde_json::Value {
-            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+            serde_json::from_slice(&switchy_fs::sync::read(path).unwrap()).unwrap()
         };
         let copy = read(&kept);
         assert_eq!(copy["targets"].as_object().unwrap().len(), 1);
         let mut whole = read(catalog("a").path());
         let target = "a".repeat(64);
         whole["targets"][&target] = copy["targets"][&target].clone();
-        std::fs::write(catalog("a").path(), serde_json::to_vec(&whole).unwrap()).unwrap();
+        switchy_fs::sync::write(catalog("a").path(), serde_json::to_vec(&whole).unwrap()).unwrap();
         assert_eq!(catalog("a").load().unwrap().unwrap(), ours);
         assert_eq!(catalog("b").load().unwrap().unwrap(), theirs);
 
         // One that cannot be read holds the other targets' layouts too.
-        std::fs::write(catalog("a").path(), b"not a catalog").unwrap();
+        switchy_fs::sync::write(catalog("a").path(), b"not a catalog").unwrap();
         let error = orchestrator.restore_apply().await.unwrap_err().to_string();
         assert!(error.contains("other targets"), "{error}");
         assert!(!orchestrator.writes_allowed().unwrap());
         // Nor does the final save touch it; no session runs that it could save.
         assert_eq!(orchestrator.finalize().await.unwrap(), None);
         assert_eq!(
-            std::fs::read(catalog("a").path()).unwrap(),
+            switchy_fs::sync::read(catalog("a").path()).unwrap(),
             b"not a catalog"
         );
     }
@@ -3448,7 +3483,7 @@ mod tests {
         sessions: &Arc<Mutex<FakeSessions>>,
         dirty: &Arc<SnapshotDirtyFlag>,
     ) -> (Vec<switchy_uuid::Uuid>, bool) {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let mut registry = StatefulPluginRegistry::new();
         for id in [
@@ -3475,7 +3510,7 @@ mod tests {
             "a session that stays torn is not saved forever"
         );
         let saved: bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            serde_json::from_slice(&switchy_fs::sync::read(&path).unwrap()).unwrap();
         saved.validate().unwrap();
         assert!(sections::Torn::between(&saved.sections).is_empty());
         let ids = sections::saved_sessions(&saved.sections)
@@ -3568,7 +3603,7 @@ mod tests {
 
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn contributed_participants_save_and_restore_beside_registered_ones() {
-        let tmp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let tmp = switchy_fs::tempdir().unwrap();
         let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
         let contributed = Arc::new(Mutex::new(41));
         let (registry, counter) = new_registry_with_counter(7);
@@ -3577,7 +3612,7 @@ mod tests {
         orchestrator.restore_if_present().await.unwrap();
         orchestrator.save_now().await.unwrap();
         let saved: bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            serde_json::from_slice(&switchy_fs::sync::read(&path).unwrap()).unwrap();
         assert_eq!(
             saved
                 .sections

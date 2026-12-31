@@ -269,7 +269,7 @@ mod tests {
         drop(first);
         let next = acquire(&root, Duration::ZERO).unwrap();
         drop(next);
-        std::fs::remove_dir_all(root).unwrap();
+        switchy_fs::sync::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -278,21 +278,24 @@ mod tests {
             "bmux-tabs-writers-{}",
             switchy_uuid::Uuid::new_v4()
         ));
-        std::fs::create_dir(&root).unwrap();
+        switchy_fs::sync::create_dir_all(&root).unwrap();
         let state = root.join("counter");
-        std::fs::write(&state, "0").unwrap();
+        switchy_fs::sync::write(&state, "0").unwrap();
         let workers: Vec<_> = (0..4)
             .map(|_| {
                 let root = root.clone();
                 let state = state.clone();
-                std::thread::spawn(move || {
+                switchy_thread::thread::spawn(move || {
                     for _ in 0..20 {
                         // Polling try_lock is unfair: on a loaded machine one
                         // writer can lose many rounds in a row. This checks
                         // exclusion, not latency, so the bound is generous.
                         let _transaction = acquire(&root, Duration::from_secs(60)).unwrap();
-                        let value: u32 = std::fs::read_to_string(&state).unwrap().parse().unwrap();
-                        std::fs::write(&state, (value + 1).to_string()).unwrap();
+                        let value: u32 = switchy_fs::sync::read_to_string(&state)
+                            .unwrap()
+                            .parse()
+                            .unwrap();
+                        switchy_fs::sync::write(&state, (value + 1).to_string()).unwrap();
                     }
                 })
             })
@@ -300,8 +303,8 @@ mod tests {
         for worker in workers {
             worker.join().unwrap();
         }
-        assert_eq!(std::fs::read_to_string(state).unwrap(), "80");
-        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(switchy_fs::sync::read_to_string(state).unwrap(), "80");
+        switchy_fs::sync::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -318,13 +321,16 @@ mod tests {
         assert!(acquire_named(&root, personal.name, &personal.contract, Duration::ZERO).is_err());
         drop(held);
         assert_eq!(
-            std::fs::read(root.join(PERSONAL_VIEWS_CONTRACT_FILE)).unwrap(),
+            switchy_fs::sync::read(root.join(PERSONAL_VIEWS_CONTRACT_FILE)).unwrap(),
             PERSONAL_VIEWS_CONTRACT
         );
-        assert_eq!(std::fs::read(root.join(CONTRACT_FILE)).unwrap(), CONTRACT);
-        std::fs::write(root.join(PERSONAL_VIEWS_CONTRACT_FILE), b"future").unwrap();
+        assert_eq!(
+            switchy_fs::sync::read(root.join(CONTRACT_FILE)).unwrap(),
+            CONTRACT
+        );
+        switchy_fs::sync::write(root.join(PERSONAL_VIEWS_CONTRACT_FILE), b"future").unwrap();
         assert!(acquire_named(&root, personal.name, &personal.contract, Duration::ZERO).is_err());
-        std::fs::remove_dir_all(root).unwrap();
+        switchy_fs::sync::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -333,11 +339,11 @@ mod tests {
             "bmux-tabs-contract-{}",
             switchy_uuid::Uuid::new_v4()
         ));
-        std::fs::create_dir(&root).unwrap();
+        switchy_fs::sync::create_dir_all(&root).unwrap();
         let contract = root.join("bmux.tabs.arrangements.writer");
-        std::fs::write(&contract, b"future-writer").unwrap();
+        switchy_fs::sync::write(&contract, b"future-writer").unwrap();
         assert!(acquire(&root, Duration::ZERO).is_err());
-        assert_eq!(std::fs::read(contract).unwrap(), b"future-writer");
-        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(switchy_fs::sync::read(contract).unwrap(), b"future-writer");
+        switchy_fs::sync::remove_dir_all(root).unwrap();
     }
 }

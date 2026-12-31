@@ -324,11 +324,15 @@ fn view_limit_is_explicit_not_live_state_eviction() {
     feature = "scripting-luau",
     feature = "scripting-lua54"
 ))]
+// Not in simulator builds: every new generator there begins with the run's seed, so the hooks of
+// both views are named alike.
+#[cfg(not(feature = "simulator"))]
 #[test]
 fn two_valid_versioned_input_scripts_have_independent_vm_and_hooks() {
     use bmux_decoration_plugin_api::decoration_input_hooks::{self as wire, client};
-    let path = std::env::temp_dir().join(format!("bmux-view-input-{}.lua", std::process::id()));
-    std::fs::write(
+    let dir = switchy_fs::tempdir().unwrap();
+    let path = dir.path().join("view-input.lua");
+    switchy_fs::sync::write(
         &path,
         r"
         local count = 0
@@ -414,7 +418,6 @@ fn two_valid_versioned_input_scripts_have_independent_vm_and_hooks() {
         let result: wire::InputResult = decode_service_message(&response.payload).unwrap();
         assert_eq!(result.consumed, expected);
     }
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

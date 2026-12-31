@@ -299,9 +299,9 @@ mod tests {
     use super::*;
     #[test]
     fn entries_merge_without_cross_target_restore_or_legacy_replacement() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let temp = switchy_fs::tempdir().unwrap();
         let legacy = temp.path().join("bmux-snapshot-v1.json");
-        std::fs::write(&legacy, b"retained legacy bytes").unwrap();
+        switchy_fs::sync::write(&legacy, b"retained legacy bytes").unwrap();
         let first = ManagedCatalog::new(&legacy, "a".repeat(64), r#"{"build":"one"}"#).unwrap();
         let second = ManagedCatalog::new(&legacy, "b".repeat(64), r#"{"build":"two"}"#).unwrap();
         let envelope = CombinedSnapshotEnvelope::build(Vec::new()).unwrap();
@@ -311,7 +311,10 @@ mod tests {
         second.save(&envelope).unwrap();
         assert!(first.load().unwrap().is_some());
         assert!(second.load().unwrap().is_some());
-        assert_eq!(std::fs::read(&legacy).unwrap(), b"retained legacy bytes");
+        assert_eq!(
+            switchy_fs::sync::read(&legacy).unwrap(),
+            b"retained legacy bytes"
+        );
         let wrong = ManagedCatalog::new(&legacy, "a".repeat(64), r#"{"build":"other"}"#).unwrap();
         assert!(wrong.load().is_err());
         assert!(wrong.save(&envelope).is_err());
@@ -319,7 +322,7 @@ mod tests {
     #[test]
     fn an_adopted_layout_is_this_targets_and_the_saved_one_stays() {
         use bmux_snapshot_plugin_api::envelope::SectionV1;
-        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let temp = switchy_fs::tempdir().unwrap();
         let legacy = temp.path().join("legacy.json");
         // As the environment has it: not how it would be written again.
         let (one, two) = (r#"{ "build": "one" }"#, r#"{ "build": "two" }"#);
@@ -340,7 +343,7 @@ mod tests {
         ])
         .unwrap();
         old.save(&saved).unwrap();
-        let before = std::fs::read(old.path()).unwrap();
+        let before = switchy_fs::sync::read(old.path()).unwrap();
         let adopted = new.adopt(&"a".repeat(64)).unwrap();
         adopted.validate().unwrap();
         let payload =
@@ -351,7 +354,7 @@ mod tests {
         );
         assert_eq!(payload(1), json!({"managed_target_identity": "whose?"}));
         assert_eq!(payload(2), json!(["work"]));
-        assert_eq!(std::fs::read(old.path()).unwrap(), before);
+        assert_eq!(switchy_fs::sync::read(old.path()).unwrap(), before);
         assert!(new.adopt(&"b".repeat(64)).is_err(), "its own");
         assert!(new.adopt(&"c".repeat(64)).is_err(), "never saved");
         assert!(new.adopt("../a").is_err());
@@ -361,7 +364,7 @@ mod tests {
     /// slow, must not hold them up.
     #[test]
     fn reading_does_not_wait_for_a_writer() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let temp = switchy_fs::tempdir().unwrap();
         let legacy = temp.path().join("legacy.json");
         let catalog = ManagedCatalog::new(&legacy, "a".repeat(64), "{}").unwrap();
         let envelope = CombinedSnapshotEnvelope::build(Vec::new()).unwrap();
@@ -377,12 +380,12 @@ mod tests {
 
     #[test]
     fn independent_target_writers_merge_all_layouts() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let temp = switchy_fs::tempdir().unwrap();
         let legacy = temp.path().join("legacy.json");
         let workers: Vec<_> = (0..4)
             .map(|index| {
                 let legacy = legacy.clone();
-                std::thread::spawn(move || {
+                switchy_thread::thread::spawn(move || {
                     let target = format!("{index:064x}");
                     let catalog = ManagedCatalog::new(&legacy, target, "{}").unwrap();
                     for _ in 0..10 {
@@ -408,16 +411,16 @@ mod tests {
 
     #[test]
     fn unknown_catalog_is_not_overwritten() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let temp = switchy_fs::tempdir().unwrap();
         let catalog =
             ManagedCatalog::new(&temp.path().join("legacy"), "a".repeat(64), "{}").unwrap();
-        std::fs::write(catalog.path(), br#"{"version":2,"targets":{}}"#).unwrap();
-        let before = std::fs::read(catalog.path()).unwrap();
+        switchy_fs::sync::write(catalog.path(), br#"{"version":2,"targets":{}}"#).unwrap();
+        let before = switchy_fs::sync::read(catalog.path()).unwrap();
         assert!(
             catalog
                 .save(&CombinedSnapshotEnvelope::build(Vec::new()).unwrap())
                 .is_err()
         );
-        assert_eq!(std::fs::read(catalog.path()).unwrap(), before);
+        assert_eq!(switchy_fs::sync::read(catalog.path()).unwrap(), before);
     }
 }

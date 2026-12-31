@@ -2856,6 +2856,8 @@ async fn until_session_timeout<T>(
 mod tests {
     use super::*;
 
+    // Not in simulator builds: their clock cannot be paused.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test(start_paused = true)]
     async fn only_a_session_timeout_gives_a_step_up() {
         const HOUR: Duration = Duration::from_hours(1);

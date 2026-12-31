@@ -367,6 +367,7 @@ pub fn validate_environment(playbook: &super::types::Playbook) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(feature = "simulator"))]
     use crate::pacing;
 
     #[test]
@@ -381,8 +382,8 @@ mod tests {
         assert!(validate_environment(&config).is_err());
     }
 
-    fn fixture() -> (switchy_fs::standard::temp_dir::TempDir, ManagedRun) {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    fn fixture() -> (switchy_fs::TempDir, ManagedRun) {
+        let root = switchy_fs::tempdir().unwrap();
         let run = ManagedRun {
             root: root.path().into(),
             runtime: None,
@@ -412,13 +413,15 @@ mod tests {
             "generation": generation, "paused": paused, "permits": permits,
             "stop": stop, "finish": false, "playback_speed": speed,
         });
-        std::fs::write(
+        switchy_fs::sync::write(
             run.root.join("control.json"),
             serde_json::to_vec(&value).unwrap(),
         )
         .unwrap();
     }
 
+    // Not in simulator builds: their clock cannot be paused.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test(start_paused = true)]
     async fn a_run_whose_owner_is_gone_stops_and_removes_its_runtime_directory() {
         let (root, mut run) = fixture();
@@ -451,7 +454,8 @@ mod tests {
             .unwrap();
         run.typing_progress(3, 10).unwrap();
         let value: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(run.root.join("runner.json")).unwrap()).unwrap();
+            serde_json::from_slice(&switchy_fs::sync::read(run.root.join("runner.json")).unwrap())
+                .unwrap();
         assert_eq!(value["typing_done"], 3);
         assert_eq!(value["typing_total"], 10);
         assert_eq!(value["step"], 2);
@@ -459,6 +463,8 @@ mod tests {
         run.action("wait-for", 5);
         assert_eq!(run.typing_done.load(Ordering::Relaxed), 0);
     }
+    // Not in simulator builds: their clock cannot be paused.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test(start_paused = true)]
     async fn partial_typing_pause_resume_never_replays_or_enters_early() {
         let (_root, mut run) = fixture();
@@ -488,6 +494,8 @@ mod tests {
         assert_eq!(sent, payload);
     }
 
+    // Not in simulator builds: their clock cannot be paused.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test(start_paused = true)]
     async fn step_permit_covers_whole_action_not_each_chunk() {
         let (_root, mut run) = fixture();
@@ -509,6 +517,8 @@ mod tests {
         }
     }
 
+    // Not in simulator builds: their clock cannot be paused.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test(start_paused = true)]
     async fn stop_and_generation_change_cancel_retained_partial_action() {
         let (_root, run) = fixture();

@@ -8133,6 +8133,7 @@ mod tests {
 
     #[test]
     fn service_switch_publication_reaches_installed_strip() {
+        bmux_plugin_test::clock_in_milliseconds();
         let runtime = switchy_async::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
@@ -8207,12 +8208,11 @@ mod tests {
                     )
                     .unwrap();
                 let expected = format!("({target})");
-                for _ in 0..20 {
-                    switchy_async::task::yield_now().await;
-                    if installed_strip_ops(&resources).iter().any(|op| matches!(op, bmux_plugin::RenderOp::TextRun { text, .. } if text == &expected)) {
-                        break;
-                    }
-                }
+                let shown = || {
+                    installed_strip_ops(&resources).iter().any(|op| matches!(op, bmux_plugin::RenderOp::TextRun { text, .. } if text == &expected))
+                };
+                let pause = || switchy_async::time::sleep(bmux_test_support::wait::POLL_INTERVAL);
+                bmux_test_support::wait::until_async("the strip to show the selected tab", shown, pause).await;
                 let ops = installed_strip_ops(&resources);
                 assert!(ops.iter().any(|op| matches!(op, bmux_plugin::RenderOp::TextRun { text, .. } if text == &expected)), "missing selected tab {expected}: {ops:?}");
                 let inactive = if target == "alpha" { "(beta)" } else { "(alpha)" };

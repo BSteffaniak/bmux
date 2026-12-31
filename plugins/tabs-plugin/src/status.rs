@@ -2044,22 +2044,23 @@ mod tests {
 
     #[test]
     fn git_is_asked_only_where_it_may_find_a_repository() {
-        let root = switchy_fs::standard::temp_dir::tempdir().expect("temporary directory");
+        let root = switchy_fs::tempdir().expect("temporary directory");
         let inside = root.path().join("repository/some/where");
         let outside = root.path().join("elsewhere");
         for directory in [&inside, &outside] {
-            std::fs::create_dir_all(directory).expect("create directories");
+            switchy_fs::sync::create_dir_all(directory).expect("create directories");
         }
         let asked = |path: &std::path::Path| may_be_in_repository(path.to_str().expect("UTF-8"));
         assert!(!asked(&inside) && !asked(&outside));
         // A linked worktree's is a file.
-        std::fs::write(root.path().join("repository/.git"), "gitdir: x").expect("write .git");
+        switchy_fs::sync::write(root.path().join("repository/.git"), "gitdir: x")
+            .expect("write .git");
         assert!(asked(&inside) && !asked(&outside));
         assert!(asked(&root.path().join("gone")), "git tells");
         #[cfg(unix)]
         {
             let link = outside.join("link");
-            std::os::unix::fs::symlink(&inside, &link).expect("link");
+            switchy_fs::sync::symlink(&inside, &link).expect("link");
             assert!(asked(&link), "from where it really is");
         }
     }
