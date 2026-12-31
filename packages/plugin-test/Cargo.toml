@@ -31,6 +31,7 @@ switchy_async = { workspace = true, features = [
     "util",
 ] }
 switchy_thread = { workspace = true, features = ["std"] }
+switchy_time = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true }
 
 [features]
@@ -47,6 +48,7 @@ simulator = [
     "bmux_plugin/simulator",
     "bmux_plugin_runtime/simulator",
     "bmux_plugin_sdk/simulator",
+    "switchy_time/simulator",
 ]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native

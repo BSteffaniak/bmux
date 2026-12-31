@@ -101,6 +101,7 @@ simulator = [
     "bmux_config_composition/simulator",
     "bmux_plugin/simulator",
     "bmux_plugin_sdk/simulator",
+    "bmux_plugin_test/simulator",
     "switchy_fs/simulator",
     "switchy_random/simulator",
     "switchy_thread/simulator",

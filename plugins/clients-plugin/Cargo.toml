@@ -71,6 +71,7 @@ simulator = [
     "bmux_ipc/simulator",
     "bmux_plugin/simulator",
     "bmux_plugin_sdk/simulator",
+    "bmux_plugin_test/simulator",
     "switchy_process/simulator",
     "switchy_time/simulator",
 ]

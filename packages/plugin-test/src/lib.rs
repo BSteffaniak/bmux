@@ -97,8 +97,24 @@ impl Mode {
     pub const BOTH: [Self; 2] = [Self::Bundled, Self::Dylib];
 }
 
+/// Let the simulated clock of a test outside a simulation move a millisecond at a time.
+///
+/// Its steps are otherwise as long as the seed says, often longer than any time a test waits, so
+/// that whatever is to happen in time comes too late. Call it before anything takes the time:
+/// what was taken before is of no use after. It does nothing unless this is a simulator build.
+#[cfg_attr(not(feature = "simulator"), allow(clippy::missing_const_for_fn))]
+pub fn clock_in_milliseconds() {
+    #[cfg(feature = "simulator")]
+    if switchy_time::simulator::step_multiplier() != 1 {
+        switchy_time::simulator::set_step_multiplier(1);
+    }
+}
+
 /// Run `test` once per [`Mode`], bundled first; the first failure names
 /// its mode.
+///
+/// A simulator build runs the bundled mode only: a dynamic library is built with the real
+/// clock, tasks and files, which a simulated host cannot share.
 ///
 /// # Errors
 /// The first mode whose run failed, with that mode in the message.
@@ -107,7 +123,11 @@ where
     F: Fn(Mode) -> Fut,
     Fut: Future<Output = Result<()>>,
 {
+    clock_in_milliseconds();
     for mode in Mode::BOTH {
+        if cfg!(feature = "simulator") && mode == Mode::Dylib {
+            continue;
+        }
         test(mode)
             .await
             .map_err(|error| fail(format!("{mode:?}: {error}")))?;

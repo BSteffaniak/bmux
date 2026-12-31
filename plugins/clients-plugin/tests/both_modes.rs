@@ -85,6 +85,8 @@ async fn clients_contract_bundled() {
     contract(Mode::Bundled).await.unwrap();
 }
 
+// Not in simulator builds: a dynamic library is a real build, with the real clock and tasks.
+#[cfg(not(feature = "simulator"))]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clients_contract_dylib() {
     contract(Mode::Dylib).await.unwrap();
@@ -411,6 +413,8 @@ async fn detach_and_reattach_within_one_connection_bundled() {
         .unwrap();
 }
 
+// Not in simulator builds: a dynamic library is a real build, with the real clock and tasks.
+#[cfg(not(feature = "simulator"))]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn selection_changes_reach_contexts_and_sessions_dylib() {
     reconciliation::selection_changes_reach_contexts_and_sessions(Mode::Dylib)
@@ -418,6 +422,8 @@ async fn selection_changes_reach_contexts_and_sessions_dylib() {
         .unwrap();
 }
 
+// Not in simulator builds: a dynamic library is a real build, with the real clock and tasks.
+#[cfg(not(feature = "simulator"))]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn detach_and_reattach_within_one_connection_dylib() {
     reconciliation::detach_and_reattach_within_one_connection(Mode::Dylib)
