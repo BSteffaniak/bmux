@@ -813,11 +813,13 @@ jobs:
         package: ${{ fromJson(needs.determine-affected-packages.outputs.matrix) }}
     # Each job builds its package's tests once per feature set into one target
     # directory (bmux_cli's ran a hosted runner's disk out by the fourth): no incremental
-    # caches, and line tables only, which keep panics' backtraces readable.
+    # caches, and line tables only, which keep panics' backtraces readable. Not even those for
+    # bmux_cli on Linux: with every bundled plugin in each of its hundred test programs they
+    # filled the disk within one feature set. Panics still say where they are.
     env:
       CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
-      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
+      CARGO_PROFILE_DEV_DEBUG: "${{ matrix.package.name == 'cli' && startsWith(matrix.package.os, 'ubuntu') && '0' || 'line-tables-only' }}"
+      CARGO_PROFILE_TEST_DEBUG: "${{ matrix.package.name == 'cli' && startsWith(matrix.package.os, 'ubuntu') && '0' || 'line-tables-only' }}"
       # Minutes long, and the same with each feature set: Remote Access Acceptance runs it once.
       BMUX_FIVE_VOTERS: "skip"
 
