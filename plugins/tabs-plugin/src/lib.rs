@@ -6683,7 +6683,7 @@ mod tests {
             let source = sessions[0].id;
             let failed = super::pane_moves::break_pane(
                 &host,
-                &Arc::new(Mutex::new(TabRuntimeState::default())),
+                &runtime_state(),
                 source,
                 None,
                 None,

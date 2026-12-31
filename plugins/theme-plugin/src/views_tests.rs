@@ -84,7 +84,7 @@ fn invoke<T: serde::Serialize, R: serde::de::DeserializeOwned>(
 async fn serve(plugin: &ThemePlugin, context: NativeServiceContext) -> ServiceResponse {
     plugin.bind_roots_for_test(context.settings.clone(), context.connection.clone());
     // The call's host services end with the call, as the host's do.
-    let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let open = Arc::new(switchy_thread::sync::atomic::AtomicBool::new(true));
     let services = crate::tests::routed_services_while(
         bmux_plugin::test_support::test_service_router(),
         Some(Arc::clone(&open)),
