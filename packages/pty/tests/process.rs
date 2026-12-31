@@ -72,15 +72,12 @@ fn a_signal_reaches_a_shells_job_in_a_group_of_its_own() {
         .spawn(PtySize::new(80, 24))
         .unwrap();
     let writer = process.writer().unwrap();
-    // The job survives its shell unless it is signalled too: it ignores the hangup.
-    // Its line has "woke" in two pieces: some shells print the line of a job that was killed.
-    let line = "sh -c 'trap \"\" HUP; echo \"job=$$\"; sleep 1000; echo wo\"\"ke; exit 5'\r";
-    writer.write(line).unwrap();
+    // The job survives its shell unless it is signalled too: it ignores the hangup. It is one
+    // process, so its shell has seen it end before it reads on.
+    writer.write("(trap '' HUP; exec cat -n)\ralive\r").unwrap();
+    // A numbered line is not the terminal's echo: the job itself runs and has the terminal.
     let mut output = Vec::new();
-    while !text(&output)
-        .split("job=")
-        .any(|rest| rest.starts_with(|digit: char| digit.is_ascii_digit()))
-    {
+    while !text(&output).contains("1\talive") {
         match process.next_event_timeout(Duration::from_secs(30)) {
             Some(PtyEvent::Output(bytes)) => output.extend(bytes),
             other => panic!("{other:?}: {}", text(&output)),
@@ -92,7 +89,7 @@ fn a_signal_reaches_a_shells_job_in_a_group_of_its_own() {
     control.signal(bmux_pty::Signal::Terminate).unwrap();
     writer.write("exit 6\r").unwrap();
     let (said, exit) = rest(&mut process);
-    assert!(!said.contains("woke"), "{said}");
+    assert!(!said.contains("2\texit"), "{said}");
     assert_eq!(exit.code(), Some(6));
     assert!(!control.is_held());
 }
