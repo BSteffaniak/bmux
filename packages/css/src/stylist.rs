@@ -2250,7 +2250,7 @@ impl Stylist {
                     None
                 };
                 let of = cacheable.then(|| (parent_style.clone(), root_style.clone()));
-                let primary = if let Some(style) = cached {
+                let mut primary = if let Some(style) = cached {
                     stats.shared += 1;
                     style
                 } else {
@@ -2313,6 +2313,14 @@ impl Stylist {
                     if let Some(style) = style {
                         pseudos.insert(pseudo.clone(), style);
                     }
+                }
+                // An element with the style it had is one that nothing changed of, for who uses the
+                // styles: when a pseudo-element has another, it gets one that only equals it.
+                if let Some(had) = map.styles.get(&id)
+                    && Arc::ptr_eq(&had.primary, &primary)
+                    && had.pseudos != pseudos
+                {
+                    primary = Arc::new((*primary).clone());
                 }
                 // Children must recompute when anything they inherit changed.
                 // (Not asked when they do already: large maps may have to be compared.)

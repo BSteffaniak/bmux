@@ -877,3 +877,27 @@ fn a_late_sheet_reaches_only_its_elements() {
     let span = tree.by_id("s").index as u64;
     assert_eq!(s.elements_reached(&tree.node(0), &rules), [span]);
 }
+
+/// An element that is styled again keeps its style when nothing of it changed, and has another
+/// one when only a pseudo-element changed.
+#[test]
+fn a_style_is_the_same_one_only_when_its_pseudo_elements_are_too() {
+    let tree = Tree::parse(DOC);
+    let id = tree.by_id("p").index as u64;
+    let author = |css: &str| sheet(css, Origin::Author);
+    let first = author("p { color: green } p::before { content: 'a'; color: red }");
+    let mut s = Stylist::new(Device::with_viewport(800.0, 600.0));
+    s.set_stylesheets(vec![first.clone()]);
+    let mut map = StyleMap::new();
+    s.restyle(&tree.node(0), &mut map, &NoContainers);
+    let had = Arc::clone(map.primary(id).unwrap());
+    map.invalidate(id, RestyleHint::SELF);
+    s.restyle(&tree.node(0), &mut map, &NoContainers);
+    assert!(Arc::ptr_eq(&had, map.primary(id).unwrap()));
+    s.set_stylesheets(vec![first, author("p::before { color: blue }")]);
+    map.invalidate(id, RestyleHint::SELF);
+    s.restyle(&tree.node(0), &mut map, &NoContainers);
+    let has = map.primary(id).unwrap();
+    assert!(!Arc::ptr_eq(&had, has));
+    assert_eq!(had, *has);
+}
