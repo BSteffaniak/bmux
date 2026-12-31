@@ -1,8 +1,10 @@
 //! Queries: `querySelector(All)`, `matches`, `closest` with `bmux_css` selectors, and
 //! `getElementsByTagName(NS)` / `getElementsByClassName` with live collections.
 
+use std::cell::OnceCell;
+
 use bmux_css::selectors::{
-    MatchMemo, MatchingContext, Namespaces, SelectorList, matches_selector, parse_selectors,
+    MatchMemo, MatchingContext, Names, Namespaces, SelectorList, matches_selector, parse_selectors,
 };
 
 use crate::dom::Dom;
@@ -10,6 +12,11 @@ use crate::error::{DomError, DomResult};
 use crate::names;
 use crate::node::{NodeId, Ns};
 use crate::style::ElementRef;
+
+/// From how many selectors on their names are looked at first.
+const MANY_SELECTORS: usize = 4;
+/// How many elements are matched before that: gathering the names is as much work.
+const FEW_ELEMENTS: usize = 16;
 
 /// What a live collection selects.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,9 +162,25 @@ impl Dom {
         let list = self.selectors.parse(selectors)?;
         let scope = self.scope_for(root);
         let memo = MatchMemo::default();
+        // Elements that have nothing of what a long list names are told apart at once.
+        let names = OnceCell::new();
+        let is_long = list.selectors().len() >= MANY_SELECTORS;
+        let may_match = |index: usize, element: NodeId| {
+            if !is_long || index < FEW_ELEMENTS {
+                return true;
+            }
+            let mode = self.css_quirks_mode(element);
+            let names: &Option<Names> = names.get_or_init(|| Names::of(&list, mode));
+            let Some((names, element)) = names.as_ref().zip(self.element_ref(element)) else {
+                return true;
+            };
+            names.are_of(&element, mode)
+        };
         Ok(self
             .descendants(root)
-            .filter(|&d| self.matches_list(&list, d, scope, &memo))
+            .enumerate()
+            .filter(|&(index, d)| may_match(index, d) && self.matches_list(&list, d, scope, &memo))
+            .map(|(_, d)| d)
             .collect())
     }
 
@@ -386,5 +409,37 @@ mod tests {
         assert_eq!(live.named_item(&dom, "named"), Some(extra));
         let mut children = LiveCollection::new(html, CollectionFilter::Children);
         assert_eq!(children.len(&dom), 5);
+    }
+
+    /// A list of many selectors finds what each of them finds alone, whatever of an element
+    /// they name.
+    #[test]
+    fn long_lists_find_what_their_selectors_find() {
+        let body = r#"<div class="Card one" id="Top"><p data-x="1">a</p><P CLASS="Two">b</P>
+            <svg viewBox="0 0 1 1"><linearGradient id="g"/><path d=""/></svg><i></i></div>"#
+            .repeat(8);
+        for doctype in ["<!DOCTYPE html>", ""] {
+            let mut dom = Dom::new();
+            let doc = dom.parse_html_text(&format!("{doctype}{body}"), false);
+            let lists = [
+                &[".card", "#top", "path", "[data-x]", ".two"][..],
+                &[".Card > p", "lineargradient", "[viewbox]", "i:last-child"],
+                &["nope", ".nope", "#nope", "[nope]"],
+                &[":is(.one, svg) > *", "nope", ":where(p.Two, i)", "div p"],
+                &["nope", ".nope", ":not(p)", "[nope]"],
+                &["p::before", ":empty", "nope", "I"],
+            ];
+            for list in lists {
+                let mut each: Vec<NodeId> = Vec::new();
+                for selector in list {
+                    each.extend(dom.query_selector_all(doc, selector).unwrap());
+                }
+                let expected: Vec<NodeId> = (dom.descendants(doc))
+                    .filter(|element| each.contains(element))
+                    .collect();
+                let found = dom.query_selector_all(doc, &list.join(", ")).unwrap();
+                assert_eq!(found, expected, "{doctype} {list:?}");
+            }
+        }
     }
 }

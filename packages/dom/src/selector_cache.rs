@@ -14,7 +14,7 @@ const PLACES: usize = SETS * WAYS;
 const SETS: usize = 16;
 const WAYS: usize = 4;
 /// Longer texts are parsed each time, so that the cache stays small.
-const LONGEST: usize = 256;
+const LONGEST: usize = 4096;
 
 /// A text and what it parses to (`None` when it does not parse).
 type Entry = Option<(Box<str>, Option<SelectorList>)>;

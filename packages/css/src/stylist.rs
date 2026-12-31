@@ -17,8 +17,8 @@ use crate::properties::{ComputedValues, LonghandId, PropertyDeclarationBlock};
 use crate::selectors::bloom::{class_hash, id_hash, type_hash};
 use crate::selectors::parser::{Combinator, NthKind};
 use crate::selectors::{
-    BloomFilter, Element, ElementState, MatchMemo, MatchingContext, PseudoClass, PseudoElement,
-    QuirksMode, Selector, SelectorList, SimpleSelector, matches_selector,
+    BloomFilter, Element, ElementState, MatchMemo, MatchingContext, Names, PseudoClass,
+    PseudoElement, QuirksMode, Selector, SelectorList, SimpleSelector, matches_selector,
 };
 use crate::stylesheet::{
     CssRule, FontFaceRule, KeyframesRule, LayerName, Origin, PropertyRule, Stylesheet,
@@ -388,123 +388,32 @@ pub struct Subjects {
     lost: Names,
 }
 
+/// Adds to `names` what an element had before `change`.
+fn add_lost(names: &mut Names, change: Change<'_>, quirks: bool) {
+    let key = |name: &str| -> Arc<str> {
+        if quirks {
+            name.to_ascii_lowercase().into()
+        } else {
+            name.into()
+        }
+    };
+    match change {
+        Change::Class(old, new) => {
+            let gone = old.iter().filter(|class| !new.contains(class));
+            names.classes.extend(gone.map(|class| key(class)));
+        }
+        Change::Id(id) => {
+            names.ids.insert(key(id));
+        }
+        Change::Attribute(name) => {
+            names.attributes.insert(name.to_ascii_lowercase().into());
+        }
+        Change::State(_) | Change::Siblings | Change::Emptied => {}
+    }
+}
+
 /// How far up it is looked for what an element is in. (Beyond, it counts as found.)
 const LEVELS_LOOKED_AT: usize = 64;
-
-/// Names of which an element has at least one: the id, a class, the type or an attribute.
-#[derive(Debug, Default)]
-struct Names {
-    ids: BTreeSet<Arc<str>>,
-    classes: BTreeSet<Arc<str>>,
-    types: BTreeSet<Arc<str>>,
-    attributes: BTreeSet<Arc<str>>,
-}
-
-impl Names {
-    /// Adds one that all elements have that match `compound`. Whether there is one.
-    fn add(&mut self, compound: &[SimpleSelector], quirks: bool) -> bool {
-        let key = |name: &Arc<str>| {
-            if quirks {
-                name.to_ascii_lowercase().into()
-            } else {
-                Arc::clone(name)
-            }
-        };
-        let is_other = |simple: &SimpleSelector| {
-            // The compound is for the slot or the host, not for the element.
-            matches!(simple, SimpleSelector::Slotted(_) | SimpleSelector::Part(_))
-        };
-        if compound.iter().any(is_other) {
-            return false;
-        }
-        for simple in compound {
-            match simple {
-                SimpleSelector::Id(id) => self.ids.insert(key(id)),
-                SimpleSelector::Class(class) => self.classes.insert(key(class)),
-                _ => continue,
-            };
-            return true;
-        }
-        for simple in compound {
-            match simple {
-                SimpleSelector::Type { lower_name, .. } => {
-                    self.types.insert(lower_name.clone());
-                }
-                SimpleSelector::Attribute(attribute) => {
-                    let name = attribute.name.to_ascii_lowercase();
-                    self.attributes.insert(name.into());
-                }
-                _ => continue,
-            }
-            return true;
-        }
-        compound.iter().any(|simple| match simple {
-            SimpleSelector::PseudoClass(PseudoClass::Is(list) | PseudoClass::Where(list)) => list
-                .selectors()
-                .iter()
-                .all(|one| self.add(one.subject(), quirks)),
-            _ => false,
-        })
-    }
-
-    fn are_of<E: Element>(&self, element: &E, quirks: bool) -> bool {
-        let is_in = |names: &BTreeSet<Arc<str>>, name: &str, folds: bool| {
-            if folds && name.bytes().any(|b| b.is_ascii_uppercase()) {
-                names.contains(name.to_ascii_lowercase().as_str())
-            } else {
-                names.contains(name)
-            }
-        };
-        let mut found = is_in(&self.types, element.local_name(), true)
-            || element.id().is_some_and(|id| is_in(&self.ids, id, quirks));
-        if !found && !self.classes.is_empty() {
-            element.for_each_class(&mut |class| found |= is_in(&self.classes, class, quirks));
-        }
-        if !found && !self.attributes.is_empty() {
-            element.for_each_attribute_name(&mut |name| {
-                found |= is_in(&self.attributes, name, true);
-            });
-        }
-        found
-    }
-
-    /// Adds what an element had before `change`.
-    fn add_lost(&mut self, change: Change<'_>, quirks: bool) {
-        let key = |name: &str| -> Arc<str> {
-            if quirks {
-                name.to_ascii_lowercase().into()
-            } else {
-                name.into()
-            }
-        };
-        match change {
-            Change::Class(old, new) => {
-                let gone = old.iter().filter(|class| !new.contains(class));
-                self.classes.extend(gone.map(|class| key(class)));
-            }
-            Change::Id(id) => {
-                self.ids.insert(key(id));
-            }
-            Change::Attribute(name) => {
-                self.attributes.insert(name.to_ascii_lowercase().into());
-            }
-            Change::State(_) | Change::Siblings | Change::Emptied => {}
-        }
-    }
-
-    fn has_any_of(&self, other: &Self) -> bool {
-        !self.ids.is_disjoint(&other.ids)
-            || !self.classes.is_disjoint(&other.classes)
-            || !self.attributes.is_disjoint(&other.attributes)
-    }
-
-    fn is_empty(&self) -> bool {
-        self.ids.is_empty()
-            && self.classes.is_empty()
-            && self.types.is_empty()
-            && self.attributes.is_empty()
-    }
-}
 
 /// Dependencies of selectors on ids, classes, attributes and states.
 #[derive(Debug, Clone, Default)]
@@ -1716,7 +1625,11 @@ impl Stylist {
 
     /// Notes for `subjects` what the element that changed had before `change`.
     pub fn note_lost(&self, subjects: &mut Subjects, change: Change<'_>) {
-        (subjects.lost).add_lost(change, self.quirks_mode == QuirksMode::Quirks);
+        add_lost(
+            &mut subjects.lost,
+            change,
+            self.quirks_mode == QuirksMode::Quirks,
+        );
     }
 
     /// Whether `element` is like that. The element that changed is the one that `is_changed`.
@@ -1729,11 +1642,11 @@ impl Stylist {
         let quirks = self.quirks_mode == QuirksMode::Quirks;
         let is_like = |names: &Names, element: Option<E>| {
             element.is_some_and(|element| {
-                names.are_of(&element, quirks)
+                names.are_of_quirks(&element, quirks)
                     || names.has_any_of(&subjects.lost) && is_changed(&element)
             })
         };
-        subjects.itself.are_of(element, quirks)
+        subjects.itself.are_of_quirks(element, quirks)
             || !subjects.parent.is_empty() && is_like(&subjects.parent, element.parent_element())
             || !subjects.before.is_empty()
                 && is_like(&subjects.before, element.prev_sibling_element())
