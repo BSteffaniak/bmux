@@ -2,6 +2,7 @@
 //! trees, invalidates on DOM changes, and shares styles between elements with identical
 //! inputs.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -375,6 +376,20 @@ impl InvalidationMap {
         self.deep_structural
             .extend(other.deep_structural.iter().cloned());
         self.deep_structural_any |= other.deep_structural_any;
+    }
+
+    /// What it says of child list changes, with what `other` does.
+    fn structure_with(&self, other: &Self) -> Self {
+        let mut structure = Self::default();
+        for map in [self, other] {
+            structure.structural = structure.structural.union(map.structural);
+            structure.reach.merge(map.reach);
+            structure
+                .deep_structural
+                .extend(map.deep_structural.iter().cloned());
+            structure.deep_structural_any |= map.deep_structural_any;
+        }
+        structure
     }
 
     /// Records a child list dependency of `compound` (whose dependency hint is `hint`): the
@@ -1057,7 +1072,9 @@ pub struct Stylist {
     /// Author stylesheets of shadow trees, by shadow root opaque id.
     scoped_sheets: BTreeMap<u64, Vec<Arc<Stylesheet>>>,
     /// Cascade data of each shadow tree's stylesheets.
-    scoped: BTreeMap<u64, CascadeData>,
+    scoped: BTreeMap<u64, Arc<CascadeData>>,
+    /// What changes of the document can reach by the rules of shadow trees.
+    shadows: Shadows,
     font_metrics: Option<Arc<dyn FontMetricsProvider + Send + Sync>>,
     /// What tells these rules from those of before, and of other stylists.
     rules_id: u64,
@@ -1071,6 +1088,15 @@ struct Collected {
     sheets: Vec<Arc<Stylesheet>>,
     order: u32,
     anonymous_layers: u32,
+}
+
+/// What the rules of all shadow trees have in common, which is asked for beside the document's.
+#[derive(Default)]
+struct Shadows {
+    invalidation: InvalidationMap,
+    has_container_rules: bool,
+    /// Whether there are rules with `:has()`.
+    has_rules_beyond: bool,
 }
 
 fn next_rules_id() -> u64 {
@@ -1100,6 +1126,7 @@ impl Stylist {
             data: CascadeData::default(),
             scoped_sheets: BTreeMap::new(),
             scoped: BTreeMap::new(),
+            shadows: Shadows::default(),
             font_metrics: None,
             rules_id: 0,
             collected: None,
@@ -1133,6 +1160,7 @@ impl Stylist {
         self.device = device;
         self.collected = None;
         self.rebuild();
+        self.rebuild_scoped(|_| true);
         true
     }
 
@@ -1142,6 +1170,7 @@ impl Stylist {
             self.quirks_mode = mode;
             self.collected = None;
             self.rebuild();
+            self.rebuild_scoped(|_| true);
         }
     }
 
@@ -1223,15 +1252,12 @@ impl Stylist {
         let is_among = |sheet: &Arc<Stylesheet>, among: &[Arc<Stylesheet>]| {
             among.iter().any(|other| Arc::ptr_eq(other, sheet))
         };
-        // (Shadow trees put their part into what all have in common.)
-        let kept = (self.collected.take())
-            .filter(|_| self.scoped.is_empty() && self.scoped_sheets.is_empty())
-            .filter(|before| {
-                let had = &before.sheets;
-                had.len() <= sheets.len()
-                    && had.iter().zip(&sheets).all(|(a, b)| Arc::ptr_eq(a, b))
-                    && !sheets[had.len()..].iter().any(|new| is_among(new, had))
-            });
+        let kept = self.collected.take().filter(|before| {
+            let had = &before.sheets;
+            had.len() <= sheets.len()
+                && had.iter().zip(&sheets).all(|(a, b)| Arc::ptr_eq(a, b))
+                && !sheets[had.len()..].iter().any(|new| is_among(new, had))
+        });
         let is_kept = kept.is_some();
         let mut data = if is_kept {
             std::mem::take(&mut self.data)
@@ -1269,54 +1295,86 @@ impl Stylist {
             anonymous_layers: collector.anonymous_layers,
             sheets,
         });
-        let mut scoped = BTreeMap::new();
-        for (&scope, sheets) in &self.scoped_sheets {
-            let mut tree = CascadeData::default();
-            let mut collector = Collector {
-                data: &mut tree,
-                is_host: false,
-                device: &self.device,
-                quirks,
-                order: 0,
-                anonymous_layers: 0,
-            };
-            for sheet in sheets {
-                collector.rules(&sheet.rules, Origin::Author, None, None);
-            }
-            collector.finish_layers();
-            data.invalidation.merge(&tree.invalidation);
-            data.has_container_rules |= tree.has_container_rules;
-            data.has_rules_beyond |= tree.has_rules_beyond || !tree.has_rules.is_empty();
-            scoped.insert(scope, tree);
-        }
         self.data = data;
-        self.scoped = scoped;
         // (Rules that are kept have their places still: what is known of them holds.)
         if !is_kept {
             self.rules_id = next_rules_id();
         }
     }
 
+    /// Collects the rules of the shadow trees that `is_changed` says, and of those that have none
+    /// yet. Trees with the same sheets share theirs.
+    fn rebuild_scoped(&mut self, is_changed: impl Fn(u64) -> bool) {
+        let mut before = std::mem::take(&mut self.scoped);
+        let mut shared: BTreeMap<Vec<*const Stylesheet>, Arc<CascadeData>> = BTreeMap::new();
+        self.shadows = Shadows::default();
+        for (&scope, sheets) in &self.scoped_sheets {
+            let key: Vec<_> = sheets.iter().map(Arc::as_ptr).collect();
+            let known = shared.get(&key).cloned();
+            let is_known = known.is_some();
+            let tree = known
+                .or_else(|| before.remove(&scope).filter(|_| !is_changed(scope)))
+                .unwrap_or_else(|| Arc::new(self.scoped_data(sheets)));
+            if !is_known {
+                let shadows = &mut self.shadows;
+                shadows.invalidation.merge(&tree.invalidation);
+                shadows.has_container_rules |= tree.has_container_rules;
+                shadows.has_rules_beyond |= tree.has_rules_beyond || !tree.has_rules.is_empty();
+                shared.insert(key, Arc::clone(&tree));
+            }
+            self.scoped.insert(scope, tree);
+        }
+        self.rules_id = next_rules_id();
+    }
+
+    fn scoped_data(&self, sheets: &[Arc<Stylesheet>]) -> CascadeData {
+        let mut data = CascadeData::default();
+        let mut collector = Collector {
+            data: &mut data,
+            is_host: false,
+            device: &self.device,
+            quirks: self.quirks_mode == QuirksMode::Quirks,
+            order: 0,
+            anonymous_layers: 0,
+        };
+        for sheet in sheets {
+            collector.rules(&sheet.rules, Origin::Author, None, None);
+        }
+        collector.finish_layers();
+        data
+    }
+
+    const fn has_container_rules(&self) -> bool {
+        self.data.has_container_rules || self.shadows.has_container_rules
+    }
+
+    /// The hint that `get` finds in what is known of the document's rules and of shadow trees'.
+    fn hint_of(&self, get: impl Fn(&InvalidationMap) -> Option<RestyleHint>) -> RestyleHint {
+        [&self.data.invalidation, &self.shadows.invalidation]
+            .into_iter()
+            .filter_map(get)
+            .fold(RestyleHint::NONE, RestyleHint::union)
+    }
+
+    /// What is known of child list changes.
+    fn structure(&self) -> Cow<'_, InvalidationMap> {
+        if self.scoped.is_empty() {
+            Cow::Borrowed(&self.data.invalidation)
+        } else {
+            Cow::Owned((self.data.invalidation).structure_with(&self.shadows.invalidation))
+        }
+    }
+
     /// The restyle hint for a class added to or removed from an element.
     #[must_use]
     pub fn hint_for_class(&self, class: &str) -> RestyleHint {
-        self.data
-            .invalidation
-            .classes
-            .get(class)
-            .copied()
-            .unwrap_or_default()
+        self.hint_of(|map| map.classes.get(class).copied())
     }
 
     /// The restyle hint for an id change.
     #[must_use]
     pub fn hint_for_id(&self, id: &str) -> RestyleHint {
-        self.data
-            .invalidation
-            .ids
-            .get(id)
-            .copied()
-            .unwrap_or_default()
+        self.hint_of(|map| map.ids.get(id).copied())
     }
 
     /// The restyle hint for an attribute change (`class` and `id` changes should also use the
@@ -1324,13 +1382,7 @@ impl Stylist {
     #[must_use]
     pub fn hint_for_attribute(&self, local_name: &str) -> RestyleHint {
         let lower = local_name.to_ascii_lowercase();
-        let mut hint = self
-            .data
-            .invalidation
-            .attributes
-            .get(lower.as_str())
-            .copied()
-            .unwrap_or_default();
+        let mut hint = self.hint_of(|map| map.attributes.get(lower.as_str()).copied());
         if lower == "style" {
             hint = hint.union(RestyleHint::SELF);
         }
@@ -1351,10 +1403,9 @@ impl Stylist {
     /// The restyle hint for a state change (`changed` holds the flags that flipped).
     #[must_use]
     pub fn hint_for_state(&self, changed: ElementState) -> RestyleHint {
-        self.data
-            .invalidation
-            .states
-            .iter()
+        let (document, shadows) = (&self.data.invalidation, &self.shadows.invalidation);
+        (document.states.iter())
+            .chain(&shadows.states)
             .filter(|(state, _)| state.intersects(changed))
             .fold(RestyleHint::NONE, |hint, (_, h)| hint.union(*h))
     }
@@ -1362,7 +1413,7 @@ impl Stylist {
     /// The restyle hint for the parent of a child list change (insertion or removal).
     #[must_use]
     pub fn hint_for_children_changed(&self) -> RestyleHint {
-        self.data.invalidation.children_changed(None)
+        self.structure().children_changed(None)
     }
 
     /// The hint for the parent of a child list change whose element children (after the
@@ -1371,7 +1422,7 @@ impl Stylist {
     /// descendants of children of other types only.
     #[must_use]
     pub fn hint_for_children_changed_among(&self, children: &[&str]) -> RestyleHint {
-        self.data.invalidation.children_changed(Some(children))
+        self.structure().children_changed(Some(children))
     }
 
     /// The precise invalidation for a child list change of a parent whose element children
@@ -1384,14 +1435,14 @@ impl Stylist {
         &self,
         children: &[&str],
     ) -> Option<(RestyleHint, SiblingReach, RestyleHint)> {
-        self.data.invalidation.children_changed_reach(children)
+        self.structure().children_changed_reach(children)
     }
 
     /// Whether [`Self::children_changed_reach`] reads the children's names (when not, any
     /// names, none included, give the same answer).
     #[must_use]
     pub fn children_changed_reads_names(&self) -> bool {
-        self.data.invalidation.needs_child_names()
+        self.structure().needs_child_names()
     }
 
     fn matched_entries<E: StyledElement>(
@@ -1846,11 +1897,11 @@ impl Stylist {
                     hints.as_ref().map_or(0, |s| Arc::as_ptr(s) as usize),
                     is_root,
                 );
+                let has_sized_containers = containers.any() && self.has_container_rules();
                 // (Which container rules hold is in the key, but not the size of the container
                 // that lengths may be relative to.)
-                let cacheable = style_attribute.is_none()
-                    && hints.is_none()
-                    && !(self.data.has_container_rules && containers.any());
+                let cacheable =
+                    style_attribute.is_none() && hints.is_none() && !has_sized_containers;
                 let cached = if cacheable {
                     cache.get(&key).map(|(style, ..)| style.clone())
                 } else {
@@ -1932,7 +1983,7 @@ impl Stylist {
                     && old.as_ref().is_none_or(|old| {
                         let (old_text, text) = (&old.inherited, &primary.inherited);
                         old.reset.container_type != primary.reset.container_type
-                            || self.data.has_container_rules
+                            || self.has_container_rules()
                                 && (old.reset.container_name != primary.reset.container_name
                                     || old.custom != primary.custom)
                             // Units everywhere depend on the root's font (`rem`, `rlh`).
@@ -1990,21 +2041,22 @@ impl Stylist {
     /// of these reach.
     fn shadow_inputs<E: StyledElement>(&self, element: &E) -> Option<ShadowInputs<'_>> {
         let scope = element.shadow_scope();
-        let tree = scope.and_then(|scope| self.scoped.get(&scope));
+        let tree = scope.and_then(|scope| self.scoped.get(&scope).map(Arc::as_ref));
         let host = element
             .own_shadow_scope()
-            .and_then(|scope| self.scoped.get(&scope))
+            .and_then(|scope| self.scoped.get(&scope).map(Arc::as_ref))
             .filter(|data| !data.host_rules.is_empty());
         let slotted = element
             .assigned_slot()
             .and_then(|slot| slot.shadow_scope())
-            .and_then(|scope| self.scoped.get(&scope))
+            .and_then(|scope| self.scoped.get(&scope).map(Arc::as_ref))
             .filter(|data| !data.slotted_rules.is_empty());
         let parts = scope
             .and_then(|_| element.containing_shadow_host())
             .and_then(|host| {
-                host.shadow_scope()
-                    .map_or(Some(&self.data), |outer| self.scoped.get(&outer))
+                host.shadow_scope().map_or(Some(&self.data), |outer| {
+                    self.scoped.get(&outer).map(Arc::as_ref)
+                })
             })
             .filter(|data| !data.part_rules.is_empty());
         (scope.is_some() || host.is_some() || slotted.is_some() || parts.is_some()).then_some(

@@ -71,7 +71,7 @@ impl Stylist {
     /// change, whichever change it was. `None` when that may be any element.
     #[must_use]
     pub fn elements_of_has<E: StyledElement>(&self, root: &E) -> Option<Vec<u64>> {
-        (!self.data.has_rules_beyond)
+        (!self.data.has_rules_beyond && !self.shadows.has_rules_beyond)
             .then(|| self.elements_matching(root, &self.data, &[&self.data.has_rules], true))
     }
 
@@ -97,7 +97,7 @@ impl Stylist {
             .collect();
         if !changed.is_empty() {
             self.scoped_sheets = sheets;
-            self.rebuild();
+            self.rebuild_scoped(|scope| changed.contains(&scope));
         }
         changed.into_iter().collect()
     }
