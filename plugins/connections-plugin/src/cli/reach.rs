@@ -2,22 +2,26 @@
 //! there ([`bmux_remote_transport::command`]).
 //!
 //! A paired host is asked through the local server when one runs: its
-//! connection stays, so only the first command waits for one. Any other host
-//! is reached by its source's program, which runs bmux there.
+//! connection stays, so only the first command waits for one. A server of an
+//! older bmux may not know how, and one that hangs says nothing; this process
+//! then dials the host itself, as without a server. Any other host is reached by its source's program, which
+//! runs bmux there.
 use super::status::running_server;
 use crate::commands::{self, Facts};
 use crate::connector::SavedHostConnector;
 use crate::hosts::SAVED;
 use crate::known_hosts::KnownHost;
 use crate::tunnels;
-use bmux_connections_plugin_api::forward_tunnels::{self, TunnelError};
+use bmux_connections_plugin_api::forward_tunnels::{self, Tunnel, TunnelError};
 use bmux_connections_plugin_api::host_types::{HostError, HostProgram, HostReach};
 use bmux_connections_plugin_api::{hosts_state, pinned_tunnels};
+use bmux_plugin_sdk::TypedDispatchClient;
 use bmux_plugin_sdk::rt;
 use bmux_plugin_sdk::rt::io::Duplex;
 use bmux_plugin_sdk::rt::process::{ChildStderr, Command, Stdio};
 use bmux_remote_transport::command::{self, About, records::Caller};
 use std::io;
+use std::time::Duration;
 use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// The other end answers one request on it.
@@ -259,35 +263,57 @@ async fn open_saved(
     alias: &str,
     key: Option<&str>,
 ) -> Result<Stream, TunnelError> {
-    let Some(mut client) = running_server(paths).await else {
+    let offered = match rt::time::timeout(SERVER_WAIT, running_server(paths)).await {
+        Ok(Some(mut client)) => offered(&mut client, alias, key).await?,
+        Ok(None) | Err(_) => None,
+    };
+    let Some(tunnel) = offered else {
         let forwarded = tunnels::forwarded(paths, alias, key, command::TARGET).await?;
         return Ok(Box::new(forwarded.stream));
     };
-    let unreachable = |error: String| TunnelError::Unreachable { reason: error };
-    let (host, target) = (alias.to_owned(), command::TARGET.to_owned());
-    // The server looks the name up again, so it has to know the key too.
-    let tunnel = if let Some(key) = key {
-        pinned_tunnels::client::open(&mut client, host, key.to_owned(), target)
-            .await
-            .map_err(|error| {
-                unreachable(format!(
-                    "the bmux server on this machine can't open a host by its key ({error}); \
-                     restart it if it is older than this bmux"
-                ))
-            })??
-    } else {
-        forward_tunnels::client::open(&mut client, host, target)
-            .await
-            .map_err(|error| unreachable(error.to_string()))??
-    };
     let stream = connect(&tunnel)
         .await
-        .map_err(|error| unreachable(error.to_string()))?;
+        .map_err(|error| TunnelError::Unreachable {
+            reason: error.to_string(),
+        })?;
     Ok(Box::new(stream))
 }
 
+/// How long a local server has to say that it is there. One that hangs is passed
+/// over: it would only save the time to connect.
+const SERVER_WAIT: Duration = Duration::from_secs(2);
+
+/// Ask the local server for a stream to `alias`. Nothing when it is of a bmux
+/// that does not know the question: servers outlive updates, and this process
+/// can dial the host itself. With a `key` it does so by that key as well, so the
+/// server is never asked for the name alone instead. Whatever the server does
+/// answer counts, a refusal too.
+async fn offered(
+    client: &mut impl TypedDispatchClient,
+    alias: &str,
+    key: Option<&str>,
+) -> Result<Option<Tunnel>, TunnelError> {
+    let (host, target) = (alias.to_owned(), command::TARGET.to_owned());
+    // The server looks the name up again, so it has to know the key too.
+    let answer = if let Some(key) = key {
+        pinned_tunnels::client::open(client, host, key.to_owned(), target).await
+    } else {
+        forward_tunnels::client::open(client, host, target).await
+    };
+    match answer {
+        Ok(tunnel) => tunnel.map(Some),
+        Err(error) if error.is_service_absent() => {
+            switchy_log::debug!(error = %error, "connections.reach.older_server");
+            Ok(None)
+        }
+        Err(error) => Err(TunnelError::Unreachable {
+            reason: error.to_string(),
+        }),
+    }
+}
+
 /// Take the stream the local server offers.
-async fn connect(tunnel: &forward_tunnels::Tunnel) -> io::Result<rt::net::TcpStream> {
+async fn connect(tunnel: &Tunnel) -> io::Result<rt::net::TcpStream> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid tunnel offer");
     let address: std::net::SocketAddr = tunnel.address.parse().map_err(|_| invalid())?;
     let token = (0..tunnel.token.len())
@@ -466,6 +492,63 @@ mod tests {
         ensure_saved_host(&paths.state_dir, peer).unwrap();
         let refused = found.open(&paths).await.err().unwrap();
         assert_eq!(refused.why, OTHER, "{}", refused.message);
+    }
+
+    /// What a local server says to every question.
+    struct Server(Result<Result<Tunnel, TunnelError>, (bmux_ipc::ErrorCode, &'static str)>);
+
+    impl TypedDispatchClient for Server {
+        fn invoke_service_raw(
+            &mut self,
+            _capability: &str,
+            _kind: bmux_ipc::InvokeServiceKind,
+            interface: &str,
+            operation: &str,
+            _payload: Vec<u8>,
+        ) -> impl Future<Output = bmux_plugin_sdk::TypedDispatchClientResult<Vec<u8>>> {
+            assert_eq!(interface, "pinned-tunnels", "asked without the key");
+            std::future::ready(match &self.0 {
+                Ok(answer) => Ok(bmux_plugin_sdk::encode_service_message(answer).unwrap()),
+                Err((code, said)) => Err(bmux_plugin_sdk::TypedDispatchClientError::server_code(
+                    interface, operation, *code, *said,
+                )),
+            })
+        }
+    }
+
+    #[switchy_async::test]
+    async fn only_a_server_that_does_not_know_the_question_is_passed_over() {
+        use bmux_ipc::ErrorCode;
+        let ask = async |said| offered(&mut Server(said), "desk", Some(&key(1))).await;
+        let older = "no provider for service capability='bmux.connections.invoke' \
+                     kind='Command' interface='pinned-tunnels' operation='open'";
+        assert_eq!(ask(Err((ErrorCode::NotFound, older))).await, Ok(None));
+
+        // It knows the question, and its answer is no.
+        for refusal in [
+            TunnelError::HostNotFound,
+            TunnelError::Forbidden,
+            TunnelError::NotFound,
+        ] {
+            assert_eq!(ask(Ok(Err(refusal.clone()))).await, Err(refusal));
+        }
+        for (code, said) in [
+            (ErrorCode::PermissionDenied, "only this account may"),
+            (ErrorCode::NotFound, "no such host"),
+            (ErrorCode::Internal, "it broke"),
+        ] {
+            let failed = ask(Err((code, said))).await;
+            assert!(
+                matches!(failed, Err(TunnelError::Unreachable { .. })),
+                "{failed:?}"
+            );
+        }
+        let tunnel = Tunnel {
+            address: "127.0.0.1:9".to_owned(),
+            token: "00".to_owned(),
+            datagrams: false,
+        };
+        assert_eq!(ask(Ok(Ok(tunnel.clone()))).await, Ok(Some(tunnel)));
     }
 
     #[test]

@@ -486,6 +486,9 @@ mode = "auto"             # iroh's public relays (n0), moving to bmux's relay
 - Device key: `<state dir>/connections/devices/<profile>.key`.
 - Paired devices and the audit log (host): `<state dir>/connections/trust.redb`.
 - Saved hosts (device): `<state dir>/connections/known-hosts/<profile>.json`.
+- Whose device key and saved hosts to use, if not its own:
+  `<state dir>/connections/pairings.json`. Bterm writes it (see
+  [its configuration](bterm-configuration.md#paired-computers)).
 
 All of these are owner-only. Keys and link secrets never appear in listings,
 logs or errors.

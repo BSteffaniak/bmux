@@ -9,10 +9,10 @@ use bmux_error::{Context, Result};
 use bmux_ipc::compression_policy::ConnectionLocality;
 use bmux_remote_transport::identity::{DeviceKey, HostKey};
 use bmux_remote_transport::known_hosts::{KnownHost, KnownHosts, host_key_changed};
+use bmux_remote_transport::pairings;
 use bmux_remote_transport::transport::manager::{
     ClientTransport, ConnectionManager, HostRoute, Refused, refused,
 };
-use std::path::PathBuf;
 use std::time::Duration;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -37,18 +37,14 @@ impl SavedHostConnector {
         Self { paths }
     }
 
-    fn known_hosts_file(&self) -> PathBuf {
-        self.paths
-            .state_dir
-            .join("connections")
-            .join("known-hosts")
-            .join(format!("{CLIENT_PROFILE}.json"))
-    }
-
     /// Whether this client has a known-hosts record at all.
     #[must_use]
     pub fn has_saved_hosts(&self) -> bool {
-        bmux_remote_transport::storage::exists(&self.known_hosts_file())
+        // When nobody can tell whose they are, reading them says why.
+        pairings::directory(&self.paths.state_dir).map_or(true, |state_dir| {
+            let known = state_dir.join("connections").join("known-hosts");
+            bmux_remote_transport::storage::exists(&known.join(format!("{CLIENT_PROFILE}.json")))
+        })
     }
 
     pub fn saved(&self, alias: &str) -> Result<Option<KnownHost>> {
@@ -256,5 +252,25 @@ impl TransportConnector for SavedHostConnector {
                 ))
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use switchy_fs::standard::temp_dir::tempdir;
+
+    #[test]
+    fn a_broken_record_of_whose_pairings_to_use_is_no_missing_host() {
+        let root = tempdir().expect("a directory");
+        let at = |name: &str| root.path().join(name);
+        let paths =
+            bmux_config::ConfigPaths::new(at("config"), at("runtime"), at("data"), at("state"));
+        let connector = SavedHostConnector::new(paths);
+        assert!(connector.saved("desk").expect("told").is_none());
+        assert!(!at("state").exists(), "asking made something");
+        bmux_remote_transport::storage::connections_dir(&at("state")).expect("a directory");
+        std::fs::write(at("state/connections/pairings.json"), "{").expect("written");
+        assert!(connector.saved("desk").is_err());
     }
 }

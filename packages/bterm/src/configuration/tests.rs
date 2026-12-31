@@ -260,6 +260,7 @@ fn companion_policy_serializes_and_round_trips_as_u64() {
         companion: CompanionConfiguration {
             idle_after_seconds: u64::MAX,
             remote_access: false,
+            pairings: Pairings::Import,
         },
         ..NativeConfiguration::default()
     };
@@ -911,4 +912,38 @@ fn a_window_notices_shaders_that_are_installed_changed_and_removed() {
     std::fs::remove_dir_all(&plugin).unwrap();
     until("that it is removed", gone);
     assert!(catalog.find("packed").is_none());
+}
+
+#[test]
+fn only_the_usual_companion_has_the_users_pairings() {
+    let capture = |environment: &[(&str, &str)], options: ConfigOptions, root: Option<&Path>| {
+        let mut all: BTreeMap<String, OsString> =
+            BTreeMap::from([("HOME".to_owned(), "/home/me".into())]);
+        for (name, value) in environment {
+            all.insert((*name).to_owned(), (*value).into());
+        }
+        let inputs = options
+            .capture_with_environment("/".into(), all, root)
+            .unwrap();
+        inputs.usual_pairings().is_some()
+    };
+    let options = ConfigOptions::default;
+    assert!(capture(&[], options(), None));
+    // What a pane has in its environment does not change that.
+    assert!(capture(
+        &[("BMUX_STATE_DIR", "/tmp/other")],
+        options(),
+        None
+    ));
+    assert!(!capture(&[], options(), Some(Path::new("/tmp/root"))));
+    assert!(!capture(
+        &[("BTERM_STATE_DIR", "/tmp/state")],
+        options(),
+        None
+    ));
+    let alone = ConfigOptions {
+        policy: SourcePolicy::BtermOnly,
+        ..options()
+    };
+    assert!(!capture(&[], alone, None));
 }

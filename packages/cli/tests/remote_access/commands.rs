@@ -315,6 +315,29 @@ fn gate14_a_key_means_one_computer() {
     client.ok(&["server", "stop"], "stop the local server");
 }
 
+/// A server that hangs takes connections, as the system does that for it, and says nothing.
+#[cfg(unix)]
+#[test]
+fn gate14_a_server_that_hangs_is_passed_over() {
+    let Pair { host, client } = pair("hung", Role::Full);
+    let hosts = client.ok(&["remote", "hosts", "--json"], "list the hosts");
+    let hosts: Value = serde_json::from_str(&hosts).expect("the hosts are JSON");
+    let key = hosts["hosts"][0]["host_key"].as_str().expect("a key");
+    let runtime = client.root().join("runtime");
+    std::fs::create_dir_all(&runtime).expect("make its directory");
+    let silent = std::os::unix::net::UnixListener::bind(runtime.join("server.sock"))
+        .expect("listen as a server");
+    let run = client.run(&exec(&["--key", key, ALIAS, "echo", "here"]));
+    assert_eq!(run.stdout, b"here\n", "{}", combined_output(&run));
+    silent.set_nonblocking(true).expect("do not wait");
+    assert!(silent.accept().is_ok(), "the server was not asked");
+    // The key still means one computer.
+    let other = "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29";
+    let run = client.run(&exec(&["--key", other, ALIAS, "touch", "made"]));
+    assert_eq!(run.status.code(), Some(255), "{}", combined_output(&run));
+    assert!(!host.env.root().join("home/made").exists());
+}
+
 #[test]
 fn gate14_a_command_that_ends_before_its_input_is_heard_to_the_end() {
     let Pair {

@@ -656,3 +656,27 @@ This attaches only; it never starts a server. A managed companion inheriting
 the host's `bmux.toml` does not start remote access (`bmux.connections`
 `remote.auto_start`), whose address the host's own server holds, unless
 `[bterm.companion] remote_access = true`.
+
+### Paired computers
+
+A computer that is paired with your bmux is there in Bterm's panes too, and one
+that you pair in Bterm is there in every bmux: `bmux connect`, `bmux remote` and
+`bcode machine` have the same ones everywhere. To them, Bterm and bmux are one
+device: `bmux remote revoke` there refuses both.
+
+```toml
+[bterm.companion]
+pairings = "auto"
+```
+
+- `auto`: those of your bmux, unless Bterm has paired computers of its own already.
+- `shared`: those of your bmux. Bterm's own are kept, but not used.
+- `import`: begin with a copy of them, which then changes by itself. It is made
+  once, and only if Bterm has none yet.
+- `separate`: only Bterm's own.
+
+It takes effect when a window opens. A companion with a `--managed-root` or
+another state directory, or one that does not inherit bmux's configuration,
+always has only its own, as sandboxes and slots do. What connects *to* this
+machine is no part of this: each server has its own host key and trusted
+devices.

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use bmux_config::{BmuxConfig, ConfigFamily, ConfigScopeTarget, ConfigSource};
 use bmux_error::{Context as _, Result, ensure};
+use bmux_remote_transport::pairings::Choice as Pairings;
 use bmux_start_sessions::OnLaunch;
 use serde::{Deserialize, Serialize};
 use switchy_digest::Sha256;
@@ -343,6 +344,10 @@ pub struct CompanionConfiguration {
     /// inheriting the host's `bmux.toml` would otherwise listen on the address the
     /// host's own server already holds.
     pub remote_access: bool,
+    /// Whose paired computers `bmux connect`, `bmux remote` and `bcode machine` have in its panes:
+    /// `auto`, `shared`, `import` or `separate`. Only the companion with the default root has a
+    /// choice; any other has only its own.
+    pub pairings: Pairings,
 }
 
 impl Default for CompanionConfiguration {
@@ -350,6 +355,7 @@ impl Default for CompanionConfiguration {
         Self {
             idle_after_seconds: 900,
             remote_access: false,
+            pairings: Pairings::Auto,
         }
     }
 }
@@ -645,6 +651,25 @@ pub struct ConfigInputs {
 }
 
 impl ConfigInputs {
+    /// The state directory of the user's own bmux, if this window's companion may use what is
+    /// paired there: only one that takes over the user's bmux settings, and has the root that
+    /// Bterm has by default. Any other root is one of its own on purpose, such as a test's.
+    #[must_use]
+    pub fn usual_pairings(&self) -> Option<PathBuf> {
+        let base = self
+            .environment
+            .get("XDG_STATE_HOME")
+            .filter(|_| !cfg!(any(target_os = "macos", windows)))
+            .map(PathBuf::from)
+            .or_else(|| {
+                let home = self.environment.get("HOME")?;
+                Some(PathBuf::from(home).join(".local/state"))
+            })?;
+        let is_usual = self.options.policy == SourcePolicy::Inherit
+            && self.paths.state_dir == base.join("bterm");
+        is_usual.then(bmux_config::paths::usual_state_dir)
+    }
+
     /// Where the user keeps shaders: with bmux's configuration, where `bmux shaders` looks,
     /// or with this window's own where that is not read.
     #[must_use]

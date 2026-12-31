@@ -167,7 +167,9 @@ impl std::fmt::Debug for DeviceKey {
 }
 
 impl DeviceKey {
-    /// Load the device key of client `profile`, creating it on first use.
+    /// Load the device key of client `profile`, creating it on first use: that
+    /// of the state directory whose pairings `state_dir` uses
+    /// ([`crate::pairings`]).
     ///
     /// # Errors
     ///
@@ -179,8 +181,27 @@ impl DeviceKey {
         if !storage::valid_component(profile) {
             bail!("invalid client profile name");
         }
-        let (_, directory) = storage::private_subdirectory(state_dir, "devices")?;
+        let state_dir = crate::pairings::directory(state_dir)?;
+        let (_, directory) = storage::private_subdirectory(&state_dir, "devices")?;
         load_or_create(&directory, &format!("{profile}.key"), DEVICE_PURPOSE).map(Self)
+    }
+
+    /// Whether `state_dir` itself has a device key of client `profile`.
+    pub(crate) fn exists(state_dir: &Path, profile: &str) -> bool {
+        let devices = state_dir.join("connections").join("devices");
+        storage::exists(&devices.join(format!("{profile}.key")))
+    }
+
+    /// Give `to` the device key of `from`, unless it has one.
+    pub(crate) fn copy(from: &Path, to: &Path, profile: &str) -> Result<()> {
+        let name = CString::new(format!("{profile}.key"))?;
+        let (_, source) = storage::private_subdirectory(from, "devices")?;
+        let bytes = source
+            .read_record(&name, KEY_LIMIT)?
+            .context("there is no device key to copy")?;
+        let (_, directory) = storage::private_subdirectory(to, "devices")?;
+        directory.publish_record(&name, &bytes)?;
+        load_or_create(&directory, &format!("{profile}.key"), DEVICE_PURPOSE).map(drop)
     }
 
     #[must_use]

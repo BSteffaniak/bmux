@@ -81,6 +81,11 @@ async fn list(paths: &bmux_config::ConfigPaths) -> Result<(Hosts, bool)> {
                 let complete = hosts.problems.is_empty();
                 return Ok((hosts, complete));
             }
+            Err(error) if error.is_service_absent() => {
+                "the bmux server that runs here is older than this bmux: hosts that its plugins \
+                 know are missing until it is restarted"
+                    .to_owned()
+            }
             Err(error) => format!("bmux can't tell which other hosts it knows: {error}"),
         }
     } else {

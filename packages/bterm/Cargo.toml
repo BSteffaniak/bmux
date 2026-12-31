@@ -42,6 +42,7 @@ bmux_start_sessions          = { workspace = true }
 bterm_start_scenes           = { workspace = true }
 bmux_tabs_plugin_api         = { workspace = true }
 bmux_plugin_sdk = { workspace = true }
+bmux_remote_transport = { workspace = true }
 bmux_render_policy = { workspace = true }
 bmux_render_shaders = { workspace = true }
 bmux_shader_control = { workspace = true }
@@ -92,6 +93,7 @@ fail-on-warnings = [
     "bmux_appearance/fail-on-warnings",
     "bmux_attach_pipeline/fail-on-warnings",
     "bmux_cli/fail-on-warnings",
+    "bmux_remote_transport/fail-on-warnings",
     "bmux_cli_args/fail-on-warnings",
     "bmux_client/fail-on-warnings",
     "bmux_config/fail-on-warnings",

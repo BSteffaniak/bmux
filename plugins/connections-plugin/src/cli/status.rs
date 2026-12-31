@@ -134,8 +134,7 @@ struct ClientView {
 }
 
 fn client_view(paths: &bmux_config::ConfigPaths) -> Result<ClientView> {
-    let key_file = paths
-        .state_dir
+    let key_file = bmux_remote_transport::pairings::directory(&paths.state_dir)?
         .join("connections")
         .join("devices")
         .join(format!("{CLIENT_PROFILE}.key"));

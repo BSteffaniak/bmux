@@ -435,10 +435,13 @@ fn sanitize_endpoint_component(value: &str) -> String {
 }
 
 fn default_state_dir() -> PathBuf {
-    if let Some(path) = switchy_env::var_os("BMUX_STATE_DIR") {
-        return PathBuf::from(path);
-    }
+    switchy_env::var_os("BMUX_STATE_DIR").map_or_else(usual_state_dir, PathBuf::from)
+}
 
+/// Where the user's own bmux keeps its state on this platform. `BMUX_STATE_DIR` says nothing about
+/// that: in a pane it is the place of the pane's server.
+#[must_use]
+pub fn usual_state_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         switchy::fs::directories::home_dir().map_or_else(

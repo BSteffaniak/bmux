@@ -15,6 +15,10 @@ use std::time::{Duration, Instant};
 
 use bmux_error::{Context, Result, bail};
 
+/// The client profile whose saved hosts bmux uses
+/// (`bmux_connections_plugin_client::CLIENT_PROFILE`).
+const PAIRINGS_PROFILE: &str = "default";
+
 /// How long a starting companion may show no progress (see [`startup_budget`]).
 const MANAGED_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a whole start may take however busy it looks. A first start of an unstripped
@@ -191,6 +195,18 @@ async fn connect_selection_inner(
     for path in [&roots.config_dir, &roots.data_dir, &roots.state_dir] {
         std::fs::create_dir_all(path)
             .with_context(|| format!("create selected root {}", path.display()))?;
+    }
+    if let Some(configuration) = configuration
+        && let Some(usual) = configuration.inputs.usual_pairings()
+        && let Err(error) = bmux_remote_transport::pairings::choose(
+            &roots.state_dir,
+            &usual,
+            PAIRINGS_PROFILE,
+            configuration.native.companion.pairings,
+        )
+    {
+        // A window without other computers is better than none.
+        eprintln!("bterm: could not choose whose paired computers to use: {error:#}");
     }
     let mut environment = companion_environment();
     for (key, value) in [

@@ -25,6 +25,9 @@ bmux_toml                   = { workspace = true }
 serde                       = { workspace = true, features = ["derive", "std"] }
 switchy_url                 = { workspace = true }
 
+[dev-dependencies]
+switchy_fs = { workspace = true, features = ["std"] }
+
 [features]
 default = []
 

@@ -19,6 +19,7 @@
 //!   [`storage`] record store.
 //! * [`trust`]: the host's paired devices, their roles and revocations.
 //! * [`known_hosts`]: hosts saved on a connecting device, pinned by key.
+//! * [`pairings`]: whose device key and saved hosts a state directory uses.
 //! * [`link`]: the one-time `bmux-pair:` pairing link.
 //! * [`pairing`]: the host's pairing sessions and the pairing exchange.
 //! * [`transport`]: ALPNs, endpoints, the per-process connection manager and
@@ -33,6 +34,7 @@ pub mod identity;
 pub mod known_hosts;
 pub mod link;
 pub mod pairing;
+pub mod pairings;
 mod randomness;
 pub mod relay;
 pub mod storage;

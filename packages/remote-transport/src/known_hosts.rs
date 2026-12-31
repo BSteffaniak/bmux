@@ -58,7 +58,8 @@ pub fn valid_alias(alias: &str) -> Result<()> {
 }
 
 impl KnownHosts {
-    /// The known-hosts store of client `profile`.
+    /// The known-hosts store of client `profile`, of the state directory whose
+    /// pairings `state_dir` uses ([`crate::pairings`]).
     ///
     /// # Errors
     ///
@@ -66,6 +67,11 @@ impl KnownHosts {
     /// `state_dir/connections/known-hosts` can't be opened as an owner-only
     /// directory.
     pub fn open(state_dir: &Path, profile: &str) -> Result<Self> {
+        Self::open_own(&crate::pairings::directory(state_dir)?, profile)
+    }
+
+    /// The store in `state_dir` itself, whosever pairings it uses.
+    pub(crate) fn open_own(state_dir: &Path, profile: &str) -> Result<Self> {
         ensure!(
             storage::valid_component(profile),
             "invalid client profile name"
