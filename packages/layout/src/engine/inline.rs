@@ -17,7 +17,7 @@ use bmux_css::properties::keywords::{
 use bmux_css::properties::values::VerticalAlign;
 
 use super::block::{Bfc, FlowCb, FlowOut, layout_float};
-use super::{BoxCache, Constraint, Engine, Hoisted, Input, Mode, Sizing};
+use super::{BoxCache, Constraint, Engine, Hoisted, Input, Mode, Needs, Sizing};
 use crate::boxtree::{BoxId, BoxKind};
 use crate::fragment::{Child, Fragment, FragmentKind, TextFragment};
 use crate::geom::{AvailableSpace, Point, Size};
@@ -769,6 +769,7 @@ fn layout_atomic(e: &mut Engine<'_>, id: BoxId, cb: FlowCb) -> AtomicLayout {
             AvailableSpace::MaxContent,
         ),
         mode: cb.mode,
+        needs: Needs::All,
         sizing: Sizing::Inherent,
         definite: crate::geom::Size::new(true, true),
     };
@@ -2323,6 +2324,7 @@ fn float_outer_size(e: &mut Engine<'_>, id: BoxId, cb: FlowCb) -> Size {
             AvailableSpace::MaxContent,
         ),
         mode: Mode::Size,
+        needs: Needs::Size,
         sizing: Sizing::Inherent,
         definite: crate::geom::Size::new(true, true),
     };

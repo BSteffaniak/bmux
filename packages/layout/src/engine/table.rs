@@ -8,7 +8,7 @@ use bmux_css::properties::ComputedValues;
 use bmux_css::properties::keywords::{BorderCollapse, BorderStyle, CaptionSide, TableLayout};
 use bmux_css::properties::values::{Size as CssSize, VerticalAlign};
 
-use super::{Constraint, Engine, Input, Mode, Output, Sizing, positioned};
+use super::{Constraint, Engine, Input, Mode, Needs, Output, Sizing, positioned};
 use crate::boxtree::{BoxId, BoxKind, RowGroupKind};
 use crate::fragment::{Child, Fragment, FragmentKind};
 use crate::geom::{AvailableSpace, Point, Sides, Size, clamp_opt};
@@ -589,6 +589,7 @@ pub fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
                 parent: cb,
                 available: Size::new(AvailableSpace::Definite(w), AvailableSpace::MaxContent),
                 mode: Mode::Size,
+                needs: Needs::All,
                 sizing: Sizing::Inherent,
                 definite: crate::geom::Size::new(true, true),
             },
@@ -680,6 +681,7 @@ pub fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
                 parent: Size::new(Some(width), None),
                 available: Size::new(AvailableSpace::Definite(w), AvailableSpace::MaxContent),
                 mode: input.mode,
+                needs: Needs::All,
                 sizing: Sizing::Inherent,
                 definite: crate::geom::Size::new(true, true),
             },
@@ -775,6 +777,7 @@ pub fn layout_table(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
                             AvailableSpace::MaxContent,
                         ),
                         mode: Mode::Layout,
+                        needs: Needs::All,
                         sizing: Sizing::Inherent,
                         definite: crate::geom::Size::new(true, true),
                     },

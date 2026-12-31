@@ -1666,6 +1666,7 @@ fn layout_document(e: &mut Engine<'_>, viewport: Viewport) -> Arc<Fragment> {
                 viewport.height.shrink(margin.vertical()),
             ),
             mode: Mode::Layout,
+            needs: engine::Needs::All,
             sizing: Sizing::Inherent,
             definite: crate::geom::Size::new(true, true),
         };

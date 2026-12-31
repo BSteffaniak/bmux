@@ -17,8 +17,8 @@ use bmux_css::properties::values::{AlignKeyword, FlexBasis, Gap, Size as CssSize
 use bmux_css::values::length::ComputedLengthPercentage;
 
 use super::{
-    Engine, Hoisted, Input, Mode, Output, Sizing, StaticAlign, apply_ratio, child_first_baseline,
-    positioned,
+    Engine, Hoisted, Input, Mode, Needs, Output, Sizing, StaticAlign, apply_ratio,
+    child_first_baseline, positioned,
 };
 use crate::boxtree::BoxId;
 use crate::fragment::{Child, Fragment, FragmentKind};
@@ -293,19 +293,8 @@ fn measure(
     margins: Size,
     axis: Axis,
 ) -> f32 {
-    measure_both(e, id, known, parent, available, margins).get(axis)
-}
-
-/// Measures an item; `available` is for the border box (margins are added back, since the
-/// engine's available space is for the margin box).
-fn measure_both(
-    e: &mut Engine<'_>,
-    id: BoxId,
-    known: Size<Option<f32>>,
-    parent: Size<Option<f32>>,
-    available: Size<AvailableSpace>,
-    margins: Size,
-) -> Size {
+    // `available` is for the border box: margins are added back, since the engine's available
+    // space is for the margin box.
     let add = |space: AvailableSpace, m: f32| match space {
         AvailableSpace::Definite(v) => AvailableSpace::Definite(v + m),
         other => other,
@@ -320,11 +309,13 @@ fn measure_both(
                 add(available.height, margins.height),
             ),
             mode: Mode::Size,
+            needs: Needs::axis(axis),
             sizing: Sizing::Content,
             definite: Size::new(true, true),
         },
     )
     .size
+    .get(axis)
 }
 
 const fn clamp_avail(space: AvailableSpace, min: Option<f32>, max: Option<f32>) -> AvailableSpace {
@@ -510,6 +501,11 @@ pub fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
         ),
     );
 
+    if input.only_needs(Needs::Width)
+        && let Some(width) = width_alone(e, &mut items, &mut c, known, available)
+    {
+        return Output::sized(Size::new(width, 0.0));
+    }
     determine_flex_base_size(e, &c, available, &mut items);
     let mut lines = if c.balance {
         collect_balanced_lines(&c, available, &items)
@@ -527,11 +523,15 @@ pub fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
         };
         c.gap.set(dir.main, resolve_gap(main_gap, Some(main)));
     }
+    if input.only_needs(Needs::Width) && dir.row {
+        return Output::sized(Size::new(c.container.width, 0.0));
+    }
     for line in &lines {
         resolve_flexible_lengths(&mut items[line.items.clone()], &c);
     }
     for line in &lines {
-        determine_hypothetical_cross_size(e, &mut items[line.items.clone()], &c, known, available);
+        let items = &mut items[line.items.clone()];
+        determine_hypothetical_cross_size(e, items, &c, known, available, true);
     }
     calculate_baselines(e, known, available, &lines, &mut items, &c);
     calculate_cross_size(&mut lines, &items, known, &c);
@@ -541,6 +541,9 @@ pub fn layout_flex(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
     resolve_cross_auto_margins(&lines, &mut items, &c);
     let total_cross = determine_container_cross_size(&lines, known, &mut c);
     align_lines(&mut lines, &c, total_cross);
+    if input.only_needs(Needs::Size) {
+        return Output::sized(c.container);
+    }
     final_layout_pass(e, &lines, &mut items, &c, input.mode);
 
     let first_line = if c.wrap_reverse {
@@ -1128,6 +1131,34 @@ fn item_definiteness(c: &Constants, item: &Item) -> Size<bool> {
     Size::new(true, height)
 }
 
+/// The container's border-box width, when it can be told without the heights of the items: a
+/// single column is as wide as its widest item, whatever the heights are, unless one of them
+/// has a width that follows from its height.
+fn width_alone(
+    e: &mut Engine<'_>,
+    items: &mut [Item],
+    c: &mut Constants,
+    known: Size<Option<f32>>,
+    available: Size<AvailableSpace>,
+) -> Option<f32> {
+    if c.dir.row {
+        return known.width;
+    }
+    if known.width.is_none() {
+        let mut follows = |item: &Item| {
+            item.ratio.is_some() || (item.size.width.is_none() && e.width_follows_height(item.id))
+        };
+        if c.wrap || items.iter().any(&mut follows) {
+            return None;
+        }
+        determine_hypothetical_cross_size(e, items, c, known, available, false);
+    }
+    let mut lines = [line(0..items.len())];
+    calculate_cross_size(&mut lines, items, known, c);
+    determine_container_cross_size(&lines, known, c);
+    Some(c.container.width)
+}
+
 /// §9.9.1 the container's main size when it is not definite.
 #[allow(clippy::too_many_lines)]
 // The intrinsic main size follows the spec's per-item contribution steps.
@@ -1480,6 +1511,7 @@ fn determine_hypothetical_cross_size(
     c: &Constants,
     known: Size<Option<f32>>,
     available: Size<AvailableSpace>,
+    has_main: bool,
 ) {
     let dir = c.dir;
     let cross_known = !c.wrap && known.get(dir.cross).is_some();
@@ -1530,11 +1562,11 @@ fn determine_hypothetical_cross_size(
             None => {}
         }
         let inner_cross = cross.unwrap_or_else(|| {
-            let main = item.target.get(dir.main);
+            let main = has_main.then(|| item.target.get(dir.main));
             let out = e.layout_box(
                 item.id,
                 Input {
-                    known: dir.size(Some(main), None),
+                    known: dir.size(main, None),
                     parent: c.inner,
                     available: {
                         let add = |s: AvailableSpace, m: f32| match s {
@@ -1547,6 +1579,7 @@ fn determine_hypothetical_cross_size(
                         )
                     },
                     mode: Mode::Size,
+                    needs: Needs::axis(dir.cross),
                     sizing: Sizing::Content,
                     definite: item_definiteness(c, item),
                 },
@@ -1594,6 +1627,7 @@ fn calculate_baselines(
                     parent: c.inner,
                     available: Size::new(AvailableSpace::Definite(c.container.width), height_space),
                     mode: Mode::Size,
+                    needs: Needs::All,
                     sizing: Sizing::Content,
                     definite: item_definiteness(c, item),
                 },
@@ -2056,6 +2090,7 @@ fn layout_item(
             parent: c.inner,
             available,
             mode,
+            needs: Needs::All,
             sizing: Sizing::Content,
             definite,
         },

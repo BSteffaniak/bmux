@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::fmt::Write as _;
+
 use common::{assert_xywh, layout};
 
 #[test]
@@ -182,4 +184,33 @@ fn a_sole_flexible_item_sizes_as_if_measured() {
         skipped > 100,
         "{skipped} of 400 skipped a measurement ({measured_layouts} layouts measured)"
     );
+}
+
+/// Boxes nested in flex and grid containers are laid out a few times per level, though each
+/// level asks for sizes of the one below several times: a request for a width lays out no
+/// contents, and has one answer whatever the height.
+#[test]
+fn layouts_of_nested_containers_grow_with_the_depth() {
+    let layouts = |kinds: &[&str], depth: usize| {
+        let mut html = String::new();
+        for level in 0..depth {
+            let style = kinds[level % kinds.len()];
+            write!(html, r#"<div style="{style}"><p>some words</p>"#).unwrap();
+        }
+        html.push_str(&"</div>".repeat(depth));
+        layout(&html, 300.0).layout.stats().layouts
+    };
+    for kinds in [
+        &["display:flex"][..],
+        &["display:flex;flex-direction:column"],
+        &["display:grid"],
+        &["display:flex", "display:flex;flex-direction:column"],
+        &["display:flex", "display:block", "display:grid"],
+        &["display:flex;align-items:center"],
+        &["display:flex;flex-direction:column;align-items:center"],
+    ] {
+        let counts = [6, 12, 24].map(|depth| layouts(kinds, depth));
+        assert!(counts[2] < counts[1] * 5 / 2, "{kinds:?}: {counts:?}");
+        assert!(counts[2] < 24 * 15, "{kinds:?}: {counts:?}");
+    }
 }

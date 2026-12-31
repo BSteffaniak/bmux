@@ -29,7 +29,7 @@
 
 use std::sync::Arc;
 
-use super::{Constraint, Engine, Hoisted, Input, Mode, Output, Sizing, StaticAlign};
+use super::{Constraint, Engine, Hoisted, Input, Mode, Needs, Output, Sizing, StaticAlign};
 use bmux_css::properties::keywords::WritingMode;
 
 use crate::boxtree::{BoxId, Orthogonal};
@@ -125,6 +125,7 @@ fn layout_contents(
                 block.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite),
             ),
             mode,
+            needs: Needs::All,
             sizing: Sizing::Inherent,
             definite: Size::new(true, block.is_some()),
         },

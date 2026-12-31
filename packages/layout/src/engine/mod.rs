@@ -16,12 +16,14 @@ pub mod table;
 
 use std::sync::Arc;
 
+use bmux_css::properties::keywords::FlexDirection;
 use bmux_css::properties::values::Size as CssSize;
+use bmux_css::values::length::ComputedLengthPercentage;
 
-use crate::boxtree::{BoxId, BoxKind, BoxTree};
+use crate::boxtree::{BoxId, BoxKind, BoxTree, LayoutBox};
 use crate::fragment::Fragment;
-use crate::geom::{AvailableSpace, Point, Size, clamp_opt};
-use crate::style::StyleExt;
+use crate::geom::{AvailableSpace, Axis, Point, Size, clamp_opt};
+use crate::style::{StyleExt, resolve_lp};
 use crate::text::TextMeasurer;
 use crate::{LayoutConfig, LayoutStats};
 
@@ -32,6 +34,28 @@ pub enum Mode {
     Layout,
     /// Size only.
     Size,
+}
+
+/// What a caller of a [`Mode::Size`] layout looks at: the rest of the output may be missing,
+/// and is not worked out where that takes more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Needs {
+    /// The width.
+    Width,
+    /// The size.
+    Size,
+    /// The size and the baselines.
+    All,
+}
+
+impl Needs {
+    /// What tells the size in `axis`.
+    pub const fn axis(axis: Axis) -> Self {
+        match axis {
+            Axis::Horizontal => Self::Width,
+            Axis::Vertical => Self::Size,
+        }
+    }
 }
 
 /// Whether the box's own sizing properties apply.
@@ -63,6 +87,8 @@ pub struct Input {
     pub available: Size<AvailableSpace>,
     /// Layout or size only.
     pub mode: Mode,
+    /// What of a size-only layout is needed.
+    pub needs: Needs,
     /// Whether own sizing properties apply.
     pub sizing: Sizing,
     /// Whether each `known` size is definite (a percentage basis for descendants). A
@@ -71,6 +97,11 @@ pub struct Input {
 }
 
 impl Input {
+    /// Whether nothing but what `needs` says has to be worked out.
+    pub fn only_needs(&self, needs: Needs) -> bool {
+        self.mode == Mode::Size && self.needs <= needs
+    }
+
     /// A full layout input.
     pub const fn layout(
         known: Size<Option<f32>>,
@@ -82,6 +113,7 @@ impl Input {
             parent,
             available,
             mode: Mode::Layout,
+            needs: Needs::All,
             sizing: Sizing::Inherent,
             definite: crate::geom::Size::new(true, true),
         }
@@ -98,6 +130,7 @@ impl Input {
             parent,
             available,
             mode: Mode::Size,
+            needs: Needs::All,
             sizing: Sizing::Inherent,
             definite: crate::geom::Size::new(true, true),
         }
@@ -267,8 +300,10 @@ impl Trash {
 /// Per-box layout cache.
 #[derive(Debug, Clone, Default)]
 pub struct BoxCache {
-    entries: Vec<(CacheKey, Output)>,
+    entries: Vec<(CacheKey, Needs, Output)>,
     intrinsic: [Option<f32>; 2],
+    /// Whether a height can change widths ([`Engine::width_follows_height`]), those of what is in it.
+    width_below_follows_height: Option<bool>,
     /// The box's inline formatting context, with the percentage basis (bits) it was
     /// prepared for.
     inline: Option<(Option<u32>, Arc<inline::Prepared>)>,
@@ -305,27 +340,31 @@ pub struct BoxCache {
 impl BoxCache {
     /// The output stored for `key`, kept as the most recently used entry (entries used
     /// on every layout outlive a stream of one-off keys).
-    fn lookup(&mut self, key: &CacheKey, mode: Mode) -> Option<&Output> {
-        let at = self
-            .entries
-            .iter()
-            .position(|(k, out)| k == key && (mode == Mode::Size || out.fragment.is_some()))?;
+    fn lookup(&mut self, key: &CacheKey, input: &Input) -> Option<&Output> {
+        let at = self.entries.iter().position(|(k, has, out)| {
+            k == key
+                && match input.mode {
+                    Mode::Size => *has >= input.needs,
+                    Mode::Layout => out.fragment.is_some(),
+                }
+        })?;
         let entry = self.entries.remove(at);
         self.entries.push(entry);
-        self.entries.last().map(|(_, out)| out)
+        self.entries.last().map(|(_, _, out)| out)
     }
 
-    fn store(&mut self, key: CacheKey, output: Output, trash: &mut Trash) {
-        if let Some(entry) = self.entries.iter_mut().find(|(k, _)| *k == key) {
-            if entry.1.fragment.is_none() || output.fragment.is_some() {
-                trash.output(std::mem::replace(&mut entry.1, output));
+    fn store(&mut self, key: CacheKey, has: Needs, output: Output, trash: &mut Trash) {
+        if let Some(entry) = self.entries.iter_mut().find(|(k, ..)| *k == key) {
+            if entry.2.fragment.is_none() || output.fragment.is_some() {
+                entry.1 = has;
+                trash.output(std::mem::replace(&mut entry.2, output));
             }
             return;
         }
         if self.entries.len() >= CACHE_ENTRIES {
-            trash.output(self.entries.remove(0).1);
+            trash.output(self.entries.remove(0).2);
         }
-        self.entries.push((key, output));
+        self.entries.push((key, has, output));
     }
 
     /// Drops everything except the flow and group records and the child log, which stay
@@ -333,6 +372,7 @@ impl BoxCache {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.intrinsic = [None; 2];
+        self.width_below_follows_height = None;
         self.inline = None;
         self.lines = [None, None];
         self.grid = None;
@@ -405,8 +445,19 @@ pub struct OwnSizes {
 
 impl Engine<'_> {
     /// Lays out a box that establishes an independent formatting context.
-    pub fn layout_box(&mut self, id: BoxId, input: Input) -> Output {
+    pub fn layout_box(&mut self, id: BoxId, mut input: Input) -> Output {
+        if input.only_needs(Needs::Width) && !self.width_follows_height(id) {
+            // The same answer for all heights is worked out once.
+            input.known.height = None;
+            input.parent.height = None;
+            input.available.height = AvailableSpace::MaxContent;
+            input.definite.height = true;
+        }
         let key = CacheKey::new(&input);
+        let has = match input.mode {
+            Mode::Size => input.needs,
+            Mode::Layout => Needs::All,
+        };
         // Inside a fragmentation, a multi-column container's cached output comes with the
         // column content kept with it; one laid out without keeping it lays out again.
         let fragmenting = self.fragmenting && input.mode == Mode::Layout;
@@ -416,7 +467,7 @@ impl Engine<'_> {
             cache.columns = kept.map(|(_, _, columns)| Arc::clone(columns));
             cache.columns.is_none()
         };
-        if !keep && let Some(output) = self.cache[id.index()].lookup(&key, input.mode) {
+        if !keep && let Some(output) = self.cache[id.index()].lookup(&key, &input) {
             self.stats.cache_hits += 1;
             return output.clone();
         }
@@ -427,7 +478,7 @@ impl Engine<'_> {
             // Skipped contents: a size-contained box with nothing inside, whatever its
             // display.
             let output = block::layout_independent_block(self, id, input);
-            self.cache[id.index()].store(key, output.clone(), &mut self.trash);
+            self.cache[id.index()].store(key, has, output.clone(), &mut self.trash);
             return output;
         }
         // Only the root's own block flow, and that of scroll containers with a definite
@@ -480,7 +531,7 @@ impl Engine<'_> {
                     Arc::clone(columns),
                 ));
             }
-            cache.store(key, output.clone(), &mut self.trash);
+            cache.store(key, has, output.clone(), &mut self.trash);
         }
         output
     }
@@ -557,6 +608,33 @@ impl Engine<'_> {
         self.partial
     }
 
+    /// Whether the width of the box can depend on a height given to it: something that takes
+    /// its height from there has a ratio, lays out in the other direction or puts what does
+    /// not fit in another column.
+    pub fn width_follows_height(&mut self, id: BoxId) -> bool {
+        let b = self.tree.get(id);
+        ties_width_to_height(b) || self.any_width_below_follows_height(id)
+    }
+
+    fn any_width_below_follows_height(&mut self, id: BoxId) -> bool {
+        if let Some(known) = self.cache[id.index()].width_below_follows_height {
+            return known;
+        }
+        let tree = self.tree;
+        let b = tree.get(id);
+        let is_flow = matches!(
+            b.kind,
+            BoxKind::Block | BoxKind::Inline | BoxKind::Cell | BoxKind::Caption
+        );
+        let is_so = b.children.iter().any(|&child| {
+            let c = tree.get(child);
+            (ties_width_to_height(c) && (c.orthogonal.is_some() || takes_height(c, is_flow)))
+                || self.any_width_below_follows_height(child)
+        });
+        self.cache[id.index()].width_below_follows_height = Some(is_so);
+        is_so
+    }
+
     /// The content-based intrinsic inline size of a box's border box (ignoring its own
     /// `width` / `min-width` / `max-width`).
     pub fn intrinsic(&mut self, id: BoxId, constraint: Constraint) -> f32 {
@@ -590,6 +668,7 @@ impl Engine<'_> {
                     parent: Size::NONE,
                     available: Size::new(space, AvailableSpace::MaxContent),
                     mode: Mode::Size,
+                    needs: Needs::Width,
                     sizing: Sizing::Content,
                     definite: crate::geom::Size::new(true, true),
                 };
@@ -770,6 +849,35 @@ impl Engine<'_> {
             .unwrap_or_else(|| self.intrinsic(id, constraint));
         clamp_opt(size, own.min.width, own.max.width).max(pb) + margins
     }
+}
+
+/// Whether the width of the box depends on its height or on the height there is for it.
+fn ties_width_to_height(b: &LayoutBox) -> bool {
+    let reset = &b.style.reset;
+    let is_column = matches!(
+        reset.flex_direction,
+        FlexDirection::Column | FlexDirection::ColumnReverse
+    );
+    b.orthogonal.is_some()
+        || matches!(b.kind, BoxKind::Replaced(_))
+        || b.style.ratio().is_some()
+        || (matches!(b.kind, BoxKind::Flex) && is_column && reset.flex_wrap.is_multi_line())
+}
+
+/// Whether the box's height comes from the box around it, which is one with a block or an
+/// inline flow or another (that can stretch it).
+fn takes_height(b: &LayoutBox, is_in_flow: bool) -> bool {
+    let reset = &b.style.reset;
+    let is_relative = |size: &CssSize<ComputedLengthPercentage>| match size {
+        CssSize::LengthPercentage(lp) => resolve_lp(lp, None).is_none(),
+        CssSize::Stretch => true,
+        _ => false,
+    };
+    let is_auto = b.style.preferred_size(Size::NONE).height.is_none();
+    (is_auto && !is_in_flow)
+        || [&reset.height, &reset.min_height, &reset.max_height]
+            .into_iter()
+            .any(is_relative)
 }
 
 /// Applies an aspect ratio to a border-box size pair.

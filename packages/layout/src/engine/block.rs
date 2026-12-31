@@ -13,7 +13,7 @@ use bmux_css::properties::values::{AlignKeyword, Size as CssSize};
 use super::float::{BfcSlot, FloatContext, Side, SlotQuery};
 use super::inline;
 use super::positioned;
-use super::{Constraint, Engine, Hoisted, Input, Mode, Output};
+use super::{Constraint, Engine, Hoisted, Input, Mode, Needs, Output};
 use crate::boxtree::{BoxId, BoxKind, LayoutBox};
 use crate::fragment::{Child, Fragment, FragmentFlags, FragmentKind};
 use crate::geom::{AvailableSpace, Point, Sides, Size, clamp_opt};
@@ -1300,6 +1300,7 @@ fn layout_flow_root(e: &mut Engine<'_>, id: BoxId, bfc: &mut Bfc, cb: FlowCb, ou
             AvailableSpace::MaxContent,
         ),
         mode: cb.mode,
+        needs: Needs::All,
         sizing: super::Sizing::Inherent,
         definite: Size::new(true, true),
     };
@@ -1368,6 +1369,7 @@ pub fn layout_float(
             AvailableSpace::MaxContent,
         ),
         mode: cb.mode,
+        needs: Needs::All,
         sizing: super::Sizing::Inherent,
         definite: crate::geom::Size::new(true, true),
     };
@@ -1405,6 +1407,16 @@ pub fn layout_float(
     (border_origin + relative, Arc::new(fragment), output.hoisted)
 }
 
+/// What `input` needs of a block of that size, when it does not depend on the contents.
+fn without_contents(input: &Input, width: f32, height: Option<f32>) -> Option<Output> {
+    let height = if input.only_needs(Needs::Width) {
+        height.unwrap_or(0.0)
+    } else {
+        height.filter(|_| input.only_needs(Needs::Size))?
+    };
+    Some(Output::sized(Size::new(width, height)))
+}
+
 /// Lays out a block container that establishes a new block formatting context.
 pub fn layout_independent_block(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
     let tree = e.tree;
@@ -1426,6 +1438,9 @@ pub fn layout_independent_block(e: &mut Engine<'_>, id: BoxId, input: Input) -> 
     let content_cb_h = fixed_h
         .filter(|_| input.definite.height || input.known.height.is_none())
         .map(|h| (h - pb.vertical() - gutter.height).max(0.0));
+    if let Some(output) = without_contents(&input, width, fixed_h) {
+        return output;
+    }
     let mut bfc = Bfc::default();
     let cb = FlowCb {
         x: 0.0,

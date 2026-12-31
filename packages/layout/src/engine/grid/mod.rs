@@ -15,8 +15,8 @@ use bmux_css::properties::values::{
 };
 
 use super::{
-    Engine, Hoisted, Input, Mode, Output, Sizing, StaticAlign, apply_ratio, child_first_baseline,
-    positioned,
+    Engine, Hoisted, Input, Mode, Needs, Output, Sizing, StaticAlign, apply_ratio,
+    child_first_baseline, positioned,
 };
 use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::fragment::{Child, Fragment, FragmentKind};
@@ -1477,6 +1477,14 @@ pub fn layout_grid(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
         &mut items,
     );
     let column_sum: f32 = columns.iter().map(|t| t.base).sum();
+    let container_width = |sum: f32| {
+        border_width
+            .unwrap_or_else(|| clamp_opt(sum + inset_sum.width, own.min.width, own.max.width))
+            .max(pb_sum.width)
+    };
+    if input.only_needs(Needs::Width) {
+        return Output::sized(Size::new(container_width(column_sum), 0.0));
+    }
     for &(index, sub_axes) in &subgrid_items {
         hand_down_tracks(
             e,
@@ -1499,17 +1507,15 @@ pub fn layout_grid(e: &mut Engine<'_>, id: BoxId, input: Input) -> Output {
     );
     let row_sum: f32 = rows.iter().map(|t| t.base).sum();
 
-    let container_width = |sum: f32| {
-        border_width
-            .unwrap_or_else(|| clamp_opt(sum + inset_sum.width, own.min.width, own.max.width))
-            .max(pb_sum.width)
-    };
     let container_height = |sum: f32| {
         border_height
             .unwrap_or_else(|| clamp_opt(sum + inset_sum.height, own.min.height, own.max.height))
             .max(pb_sum.height)
     };
     let mut border_size = Size::new(container_width(column_sum), container_height(row_sum));
+    if input.only_needs(Needs::Size) {
+        return Output::sized(border_size);
+    }
     // Size-only requests skip the re-runs (the size is final after one pass of each axis)
     // but still position items for the container baseline.
     let size_only = input.mode == Mode::Size;
@@ -1989,6 +1995,7 @@ fn position_item(
                 AvailableSpace::Definite((area.height - shim).max(0.0)),
             ),
             mode,
+            needs: Needs::All,
             sizing: Sizing::Inherent,
             definite: crate::geom::Size::new(true, true),
         },

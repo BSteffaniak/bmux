@@ -11,7 +11,7 @@ use bmux_css::properties::keywords::Overflow;
 use bmux_css::properties::values::{AlignKeyword, Size as CssSize, TrackBreadth, TrackSize};
 use bmux_css::values::length::ComputedLengthPercentage;
 
-use super::super::{Engine, Input, Mode, Sizing, apply_ratio, child_first_baseline};
+use super::super::{Engine, Input, Mode, Needs, Sizing, apply_ratio, child_first_baseline};
 use crate::boxtree::{BoxId, BoxKind, BoxTree};
 use crate::geom::{AvailableSpace, Axis, Sides, Size, clamp_opt};
 use crate::style::{StyleExt, resolve_lp};
@@ -433,6 +433,7 @@ pub fn content_size(
             parent: area,
             available: space,
             mode: Mode::Size,
+            needs: Needs::axis(axis),
             sizing: Sizing::Inherent,
             definite: crate::geom::Size::new(true, true),
         },
@@ -756,6 +757,7 @@ fn resolve_baselines(e: &mut Engine<'_>, axis: Axis, items: &mut [Item], inner: 
                     parent: inner,
                     available: Size::new(AvailableSpace::MinContent, AvailableSpace::MinContent),
                     mode: Mode::Size,
+                    needs: Needs::All,
                     sizing: Sizing::Inherent,
                     definite: crate::geom::Size::new(true, true),
                 },
