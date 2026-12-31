@@ -334,20 +334,42 @@ impl Fixture {
     /// Make every write of `plugin` fail until [`Self::unblock`].
     fn block(&self, plugin: &str) -> author::Result<()> {
         let storage = self.storage(plugin);
-        io(switchy_fs::sync::rename(
-            &storage,
-            storage.with_extension("aside"),
-        ))?;
-        io(switchy_fs::sync::write(&storage, b"not a directory"))
+        let aside = storage.with_extension("aside");
+        io(switchy_fs::sync::rename(&storage, &aside))?;
+        while let Err(error) = switchy_fs::sync::write(&storage, b"not a directory") {
+            Self::saved_meanwhile(&storage, &aside, error)?;
+            // Not empty while one is being written.
+            let _ = switchy_fs::sync::remove_dir(&storage);
+        }
+        Ok(())
     }
 
     fn unblock(&self, plugin: &str) -> author::Result<()> {
         let storage = self.storage(plugin);
+        let aside = storage.with_extension("aside");
         io(switchy_fs::sync::remove_file(&storage))?;
-        io(switchy_fs::sync::rename(
-            storage.with_extension("aside"),
-            &storage,
-        ))
+        while let Err(error) = switchy_fs::sync::rename(&aside, &storage) {
+            Self::saved_meanwhile(&storage, &aside, error)?;
+        }
+        Ok(())
+    }
+
+    /// Move to `aside` what the plugin saved in the background in a `storage` directory it made
+    /// again, for which `error` came.
+    fn saved_meanwhile(storage: &Path, aside: &Path, error: std::io::Error) -> author::Result<()> {
+        if !switchy_fs::exists(storage) {
+            return io(Err(error));
+        }
+        for entry in io(switchy_fs::sync::read_dir_sorted(storage))? {
+            // Not one that is still being written.
+            if entry.path().extension().is_some_and(|kind| kind == "bin") {
+                io(switchy_fs::sync::rename(
+                    entry.path(),
+                    aside.join(entry.file_name()),
+                ))?;
+            }
+        }
+        Ok(())
     }
 
     /// What the workspaces plugin stored under `key`.
