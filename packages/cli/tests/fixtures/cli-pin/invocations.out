@@ -1230,12 +1230,12 @@ Cli {
 
 $ bmux attach --help
 exit 0 stdout
-Attach to a session by name or UUID
+Attach to a session, or to one of its tabs
 
 Usage: bmux attach [OPTIONS] [TARGET]
 
 Arguments:
-  [TARGET]  Session name or UUID
+  [TARGET]  Name or id of a session or a tab
 
 Options:
       --config <PATH>
@@ -1261,9 +1261,9 @@ Options:
       --web-only
           Attach without terminal input/output; the first browser controls this view's viewport
       --follow <FOLLOW>
-          Follow target client UUID and attach to its selected session
+          Follow target client UUID and attach to the tab it shows
       --global
-          Keep following across target session switches (requires --follow)
+          Keep following as the target switches tabs and sessions (requires --follow)
       --log-level <LOG_LEVEL>
           Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help
@@ -1271,12 +1271,12 @@ Options:
 
 $ bmux attach -h main
 exit 0 stdout
-Attach to a session by name or UUID
+Attach to a session, or to one of its tabs
 
 Usage: bmux attach [OPTIONS] [TARGET]
 
 Arguments:
-  [TARGET]  Session name or UUID
+  [TARGET]  Name or id of a session or a tab
 
 Options:
       --config <PATH>
@@ -1302,9 +1302,9 @@ Options:
       --web-only
           Attach without terminal input/output; the first browser controls this view's viewport
       --follow <FOLLOW>
-          Follow target client UUID and attach to its selected session
+          Follow target client UUID and attach to the tab it shows
       --global
-          Keep following across target session switches (requires --follow)
+          Keep following as the target switches tabs and sessions (requires --follow)
       --log-level <LOG_LEVEL>
           Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help
@@ -1372,16 +1372,16 @@ Usage: bmux [OPTIONS] [COMMAND]
 
 Commands:
   kiosk                            SSH kiosk profiles and token management
-  new-session                      Create a new session
-  list-sessions                    List active sessions
+  new-session                      Open a new session, with a workspace and a tab of its own
+  list-sessions                    List sessions, each with all its workspaces and tabs
   list-clients                     List connected clients
-  kill-session                     Kill a session by name or UUID
-  kill-all-sessions                Kill all sessions
-  attach                           Attach to a session by name or UUID
+  kill-session                     End a session with every workspace, tab and program in it
+  kill-all-sessions                End every session, with all its workspaces, tabs and programs
+  attach                           Attach to a session, or to one of its tabs
   detach                           Detach an attached client
   follow                           Follow another client's active target
   unfollow                         Stop following a client
-  session                          Session management commands
+  session                          Sessions: everything open together
   remote                           Remote access: pairing, devices and saved hosts
   server                           Server lifecycle and status tools
   logs                             Logging diagnostics and utilities
@@ -1401,6 +1401,7 @@ Commands:
   device-seal-broker               Internal sshenv device-seal broker used by panes
   agents                           
   broadcast                        Control selected live output without affecting local presentation
+  client                           
   cluster-init                     Initialize durable cluster and node identities
   cluster                          
   cluster-enrollment-token-create  Create a signed single-use cluster enrollment token
@@ -1438,11 +1439,11 @@ Commands:
   github-machines                  Set up GitHub Actions runners for bmux machine
   machine                          Create remote machines and attach to bmux on them
   plugin                           Find, install and check plugins
-  claim-viewport                   Size the attached session to this terminal
+  claim-viewport                   Size the tab shown here to this terminal
   pane-padding                     
   permissions                      Permissions provider status
   hot-path-policy                  Inspect effective hot-path policy decision
-  permissions-current              Permissions for the currently active session
+  permissions-current              Permissions for the current tab
   grant                            Grant command handled by permissions provider
   revoke                           Revoke command handled by permissions provider
   grant-hot-path-override          Grant scoped hot-path override
@@ -1488,8 +1489,8 @@ Commands:
   zoom-pane                        Toggle fullscreen zoom on the active pane
   swap-pane                        Exchange the active pane with the one beside it
   rotate-panes                     Move every pane of the tab to the next place
-  select-layout                    Make the panes equally large, or arrange them in a named layout
   connect                          Attach to a saved host, or pair this device with a host
+  select-layout                    Make the panes equally large, or arrange them in a named layout
   break-pane                       Move a running pane into a new tab
   join-pane                        Move a running pane into another tab
   list-floating-panes              List floating panes
@@ -1514,7 +1515,19 @@ Commands:
   restart-pane                     Restart the active pane's process
   appearance                       Appearance: themes, effects and borders
   theme                            
+  activate-tab                     Activate an exact tab across workspaces
   workspace                        
+  new-workspace                    Create and select a workspace
+  list-workspaces                  List workspaces
+  switch-workspace                 Switch to a workspace
+  rename-workspace                 Rename a workspace
+  kill-workspace                   Remove a workspace
+  move-tab-to-workspace            Move a tab into a workspace
+  next-workspace                   Select the next workspace
+  prev-workspace                   Select the previous workspace
+  last-workspace                   Return to the previous workspace
+  switch-session                   Go to the tab used last in another session
+  rename-session                   Name a session
   help                             Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1622,16 +1635,16 @@ Usage: bmux [OPTIONS] [COMMAND]
 
 Commands:
   kiosk                            SSH kiosk profiles and token management
-  new-session                      Create a new session
-  list-sessions                    List active sessions
+  new-session                      Open a new session, with a workspace and a tab of its own
+  list-sessions                    List sessions, each with all its workspaces and tabs
   list-clients                     List connected clients
-  kill-session                     Kill a session by name or UUID
-  kill-all-sessions                Kill all sessions
-  attach                           Attach to a session by name or UUID
+  kill-session                     End a session with every workspace, tab and program in it
+  kill-all-sessions                End every session, with all its workspaces, tabs and programs
+  attach                           Attach to a session, or to one of its tabs
   detach                           Detach an attached client
   follow                           Follow another client's active target
   unfollow                         Stop following a client
-  session                          Session management commands
+  session                          Sessions: everything open together
   remote                           Remote access: pairing, devices and saved hosts
   server                           Server lifecycle and status tools
   logs                             Logging diagnostics and utilities
@@ -1651,6 +1664,7 @@ Commands:
   device-seal-broker               Internal sshenv device-seal broker used by panes
   agents                           
   broadcast                        Control selected live output without affecting local presentation
+  client                           
   cluster-init                     Initialize durable cluster and node identities
   cluster                          
   cluster-enrollment-token-create  Create a signed single-use cluster enrollment token
@@ -1688,11 +1702,11 @@ Commands:
   github-machines                  Set up GitHub Actions runners for bmux machine
   machine                          Create remote machines and attach to bmux on them
   plugin                           Find, install and check plugins
-  claim-viewport                   Size the attached session to this terminal
+  claim-viewport                   Size the tab shown here to this terminal
   pane-padding                     
   permissions                      Permissions provider status
   hot-path-policy                  Inspect effective hot-path policy decision
-  permissions-current              Permissions for the currently active session
+  permissions-current              Permissions for the current tab
   grant                            Grant command handled by permissions provider
   revoke                           Revoke command handled by permissions provider
   grant-hot-path-override          Grant scoped hot-path override
@@ -1738,8 +1752,8 @@ Commands:
   zoom-pane                        Toggle fullscreen zoom on the active pane
   swap-pane                        Exchange the active pane with the one beside it
   rotate-panes                     Move every pane of the tab to the next place
-  select-layout                    Make the panes equally large, or arrange them in a named layout
   connect                          Attach to a saved host, or pair this device with a host
+  select-layout                    Make the panes equally large, or arrange them in a named layout
   break-pane                       Move a running pane into a new tab
   join-pane                        Move a running pane into another tab
   list-floating-panes              List floating panes
@@ -1764,7 +1778,19 @@ Commands:
   restart-pane                     Restart the active pane's process
   appearance                       Appearance: themes, effects and borders
   theme                            
+  activate-tab                     Activate an exact tab across workspaces
   workspace                        
+  new-workspace                    Create and select a workspace
+  list-workspaces                  List workspaces
+  switch-workspace                 Switch to a workspace
+  rename-workspace                 Rename a workspace
+  kill-workspace                   Remove a workspace
+  move-tab-to-workspace            Move a tab into a workspace
+  next-workspace                   Select the next workspace
+  prev-workspace                   Select the previous workspace
+  last-workspace                   Return to the previous workspace
+  switch-session                   Go to the tab used last in another session
+  rename-session                   Name a session
   help                             Print this message or the help of the given subcommand(s)
 
 Options:

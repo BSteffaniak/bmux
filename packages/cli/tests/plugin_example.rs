@@ -123,7 +123,11 @@ fn bundled_cluster_manifest_matches_pragmatic_command_surface() {
             .unwrap_or_else(|| panic!("missing cluster command {name}"));
         let expected_path = path.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(entry.1, expected_path, "{name} path mismatch");
-        assert!(entry.2.is_empty(), "{name} has another name: {:?}", entry.2);
+        let expected_aliases = aliases
+            .iter()
+            .map(|alias| alias.iter().map(ToString::to_string).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        assert_eq!(entry.2, expected_aliases, "{name} aliases mismatch");
     }
 }
 
@@ -271,7 +275,11 @@ fn bundled_tabs_manifest_matches_pragmatic_command_surface() {
             .unwrap_or_else(|| panic!("missing windows command {name}"));
         let expected_path = path.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(entry.1, expected_path, "{name} path mismatch");
-        assert!(entry.2.is_empty(), "{name} has another name: {:?}", entry.2);
+        let expected_aliases = aliases
+            .iter()
+            .map(|alias| alias.iter().map(ToString::to_string).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        assert_eq!(entry.2, expected_aliases, "{name} aliases mismatch");
     }
 
     let runtime_keybindings = windows

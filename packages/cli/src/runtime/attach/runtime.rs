@@ -37443,7 +37443,7 @@ mod tests {
 
         let normal_actions = attach_key_event_actions(
             &TermKeyEvent::new_with_kind(
-                TermKeyCode::Char('y'),
+                TermKeyCode::F(9),
                 KeyModifiers::NONE,
                 TermKeyEventKind::Press,
             ),

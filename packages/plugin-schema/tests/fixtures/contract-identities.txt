@@ -302,4 +302,6 @@ plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl workspaces-commands 4e
 plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl workspaces-activation-v1 861ee1b55624322946ba2d2d99f7ca5a315bdab6ae481e1a057435acaac5c231
 plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl workspaces-events 1f2573ee7b452b1b5811fe8728d8b2c7f9ec99d991e421b21203a7117fbcac60
 plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl workspaces-list b2da5f615a75b50d58e4178846970677142ba069956ffe677df42a3dcd558665
-plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl whole-sessions-commands-v1 91058133f697d7aa7bd61224adf6e1d8b8d7c4754d2f3e26feb2feb42c9b25ef
+plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl whole-sessions-state-v1 ce65dbecca976369d1720274e9465f00686cc1970fd01aeecce1a62206df9511
+plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl whole-sessions-commands-v1 b78da59f42c886c9dc6f0ba5293a3052a65bf12336781be429ee92557043e26d
+plugins/workspaces-plugin-api/bpdl/workspaces-plugin.bpdl whole-sessions-list-v1 1c09055cdf5f60246340943075beb5763b5df4682533cf36c6765241ce510531

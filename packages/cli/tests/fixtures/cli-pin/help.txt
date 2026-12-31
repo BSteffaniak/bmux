@@ -6,16 +6,16 @@ Usage: bmux [OPTIONS] [COMMAND]
 
 Commands:
   kiosk                            SSH kiosk profiles and token management
-  new-session                      Create a new session
-  list-sessions                    List active sessions
+  new-session                      Open a new session, with a workspace and a tab of its own
+  list-sessions                    List sessions, each with all its workspaces and tabs
   list-clients                     List connected clients
-  kill-session                     Kill a session by name or UUID
-  kill-all-sessions                Kill all sessions
-  attach                           Attach to a session by name or UUID
+  kill-session                     End a session with every workspace, tab and program in it
+  kill-all-sessions                End every session, with all its workspaces, tabs and programs
+  attach                           Attach to a session, or to one of its tabs
   detach                           Detach an attached client
   follow                           Follow another client's active target
   unfollow                         Stop following a client
-  session                          Session management commands
+  session                          Sessions: everything open together
   remote                           Remote access: pairing, devices and saved hosts
   server                           Server lifecycle and status tools
   logs                             Logging diagnostics and utilities
@@ -35,6 +35,7 @@ Commands:
   device-seal-broker               Internal sshenv device-seal broker used by panes
   agents                           
   broadcast                        Control selected live output without affecting local presentation
+  client                           
   cluster-init                     Initialize durable cluster and node identities
   cluster                          
   cluster-enrollment-token-create  Create a signed single-use cluster enrollment token
@@ -72,11 +73,11 @@ Commands:
   github-machines                  Set up GitHub Actions runners for bmux machine
   machine                          Create remote machines and attach to bmux on them
   plugin                           Find, install and check plugins
-  claim-viewport                   Size the attached session to this terminal
+  claim-viewport                   Size the tab shown here to this terminal
   pane-padding                     
   permissions                      Permissions provider status
   hot-path-policy                  Inspect effective hot-path policy decision
-  permissions-current              Permissions for the currently active session
+  permissions-current              Permissions for the current tab
   grant                            Grant command handled by permissions provider
   revoke                           Revoke command handled by permissions provider
   grant-hot-path-override          Grant scoped hot-path override
@@ -122,8 +123,8 @@ Commands:
   zoom-pane                        Toggle fullscreen zoom on the active pane
   swap-pane                        Exchange the active pane with the one beside it
   rotate-panes                     Move every pane of the tab to the next place
-  select-layout                    Make the panes equally large, or arrange them in a named layout
   connect                          Attach to a saved host, or pair this device with a host
+  select-layout                    Make the panes equally large, or arrange them in a named layout
   break-pane                       Move a running pane into a new tab
   join-pane                        Move a running pane into another tab
   list-floating-panes              List floating panes
@@ -148,7 +149,19 @@ Commands:
   restart-pane                     Restart the active pane's process
   appearance                       Appearance: themes, effects and borders
   theme                            
+  activate-tab                     Activate an exact tab across workspaces
   workspace                        
+  new-workspace                    Create and select a workspace
+  list-workspaces                  List workspaces
+  switch-workspace                 Switch to a workspace
+  rename-workspace                 Rename a workspace
+  kill-workspace                   Remove a workspace
+  move-tab-to-workspace            Move a tab into a workspace
+  next-workspace                   Select the next workspace
+  prev-workspace                   Select the previous workspace
+  last-workspace                   Return to the previous workspace
+  switch-session                   Go to the tab used last in another session
+  rename-session                   Name a session
   help                             Print this message or the help of the given subcommand(s)
 
 Options:
@@ -168,16 +181,16 @@ Usage: bmux [OPTIONS] [COMMAND]
 
 Commands:
   kiosk                            SSH kiosk profiles and token management
-  new-session                      Create a new session
-  list-sessions                    List active sessions
+  new-session                      Open a new session, with a workspace and a tab of its own
+  list-sessions                    List sessions, each with all its workspaces and tabs
   list-clients                     List connected clients
-  kill-session                     Kill a session by name or UUID
-  kill-all-sessions                Kill all sessions
-  attach                           Attach to a session by name or UUID
+  kill-session                     End a session with every workspace, tab and program in it
+  kill-all-sessions                End every session, with all its workspaces, tabs and programs
+  attach                           Attach to a session, or to one of its tabs
   detach                           Detach an attached client
   follow                           Follow another client's active target
   unfollow                         Stop following a client
-  session                          Session management commands
+  session                          Sessions: everything open together
   remote                           Remote access: pairing, devices and saved hosts
   server                           Server lifecycle and status tools
   logs                             Logging diagnostics and utilities
@@ -197,6 +210,7 @@ Commands:
   device-seal-broker               Internal sshenv device-seal broker used by panes
   agents                           
   broadcast                        Control selected live output without affecting local presentation
+  client                           
   cluster-init                     Initialize durable cluster and node identities
   cluster                          
   cluster-enrollment-token-create  Create a signed single-use cluster enrollment token
@@ -234,11 +248,11 @@ Commands:
   github-machines                  Set up GitHub Actions runners for bmux machine
   machine                          Create remote machines and attach to bmux on them
   plugin                           Find, install and check plugins
-  claim-viewport                   Size the attached session to this terminal
+  claim-viewport                   Size the tab shown here to this terminal
   pane-padding                     
   permissions                      Permissions provider status
   hot-path-policy                  Inspect effective hot-path policy decision
-  permissions-current              Permissions for the currently active session
+  permissions-current              Permissions for the current tab
   grant                            Grant command handled by permissions provider
   revoke                           Revoke command handled by permissions provider
   grant-hot-path-override          Grant scoped hot-path override
@@ -284,8 +298,8 @@ Commands:
   zoom-pane                        Toggle fullscreen zoom on the active pane
   swap-pane                        Exchange the active pane with the one beside it
   rotate-panes                     Move every pane of the tab to the next place
-  select-layout                    Make the panes equally large, or arrange them in a named layout
   connect                          Attach to a saved host, or pair this device with a host
+  select-layout                    Make the panes equally large, or arrange them in a named layout
   break-pane                       Move a running pane into a new tab
   join-pane                        Move a running pane into another tab
   list-floating-panes              List floating panes
@@ -310,7 +324,19 @@ Commands:
   restart-pane                     Restart the active pane's process
   appearance                       Appearance: themes, effects and borders
   theme                            
+  activate-tab                     Activate an exact tab across workspaces
   workspace                        
+  new-workspace                    Create and select a workspace
+  list-workspaces                  List workspaces
+  switch-workspace                 Switch to a workspace
+  rename-workspace                 Rename a workspace
+  kill-workspace                   Remove a workspace
+  move-tab-to-workspace            Move a tab into a workspace
+  next-workspace                   Select the next workspace
+  prev-workspace                   Select the previous workspace
+  last-workspace                   Return to the previous workspace
+  switch-session                   Go to the tab used last in another session
+  rename-session                   Name a session
   help                             Print this message or the help of the given subcommand(s)
 
 Options:
@@ -330,16 +356,16 @@ Usage: bmux [OPTIONS] [COMMAND]
 
 Commands:
   kiosk                            SSH kiosk profiles and token management
-  new-session                      Create a new session
-  list-sessions                    List active sessions
+  new-session                      Open a new session, with a workspace and a tab of its own
+  list-sessions                    List sessions, each with all its workspaces and tabs
   list-clients                     List connected clients
-  kill-session                     Kill a session by name or UUID
-  kill-all-sessions                Kill all sessions
-  attach                           Attach to a session by name or UUID
+  kill-session                     End a session with every workspace, tab and program in it
+  kill-all-sessions                End every session, with all its workspaces, tabs and programs
+  attach                           Attach to a session, or to one of its tabs
   detach                           Detach an attached client
   follow                           Follow another client's active target
   unfollow                         Stop following a client
-  session                          Session management commands
+  session                          Sessions: everything open together
   remote                           Remote access: pairing, devices and saved hosts
   server                           Server lifecycle and status tools
   logs                             Logging diagnostics and utilities
@@ -359,6 +385,7 @@ Commands:
   device-seal-broker               Internal sshenv device-seal broker used by panes
   agents                           
   broadcast                        Control selected live output without affecting local presentation
+  client                           
   cluster-init                     Initialize durable cluster and node identities
   cluster                          
   cluster-enrollment-token-create  Create a signed single-use cluster enrollment token
@@ -396,11 +423,11 @@ Commands:
   github-machines                  Set up GitHub Actions runners for bmux machine
   machine                          Create remote machines and attach to bmux on them
   plugin                           Find, install and check plugins
-  claim-viewport                   Size the attached session to this terminal
+  claim-viewport                   Size the tab shown here to this terminal
   pane-padding                     
   permissions                      Permissions provider status
   hot-path-policy                  Inspect effective hot-path policy decision
-  permissions-current              Permissions for the currently active session
+  permissions-current              Permissions for the current tab
   grant                            Grant command handled by permissions provider
   revoke                           Revoke command handled by permissions provider
   grant-hot-path-override          Grant scoped hot-path override
@@ -446,8 +473,8 @@ Commands:
   zoom-pane                        Toggle fullscreen zoom on the active pane
   swap-pane                        Exchange the active pane with the one beside it
   rotate-panes                     Move every pane of the tab to the next place
-  select-layout                    Make the panes equally large, or arrange them in a named layout
   connect                          Attach to a saved host, or pair this device with a host
+  select-layout                    Make the panes equally large, or arrange them in a named layout
   break-pane                       Move a running pane into a new tab
   join-pane                        Move a running pane into another tab
   list-floating-panes              List floating panes
@@ -472,7 +499,19 @@ Commands:
   restart-pane                     Restart the active pane's process
   appearance                       Appearance: themes, effects and borders
   theme                            
+  activate-tab                     Activate an exact tab across workspaces
   workspace                        
+  new-workspace                    Create and select a workspace
+  list-workspaces                  List workspaces
+  switch-workspace                 Switch to a workspace
+  rename-workspace                 Rename a workspace
+  kill-workspace                   Remove a workspace
+  move-tab-to-workspace            Move a tab into a workspace
+  next-workspace                   Select the next workspace
+  prev-workspace                   Select the previous workspace
+  last-workspace                   Return to the previous workspace
+  switch-session                   Go to the tab used last in another session
+  rename-session                   Name a session
   help                             Print this message or the help of the given subcommand(s)
 
 Options:
@@ -849,7 +888,7 @@ Options:
 
 $ bmux new-session --help
 exit 0 stdout
-Create a new session
+Open a new session, with a workspace and a tab of its own
 
 Usage: bmux new-session [OPTIONS] [NAME]
 
@@ -866,7 +905,7 @@ Options:
 
 $ bmux new-session -h
 exit 0 stdout
-Create a new session
+Open a new session, with a workspace and a tab of its own
 
 Usage: bmux new-session [OPTIONS] [NAME]
 
@@ -883,7 +922,7 @@ Options:
 
 $ bmux help new-session
 exit 0 stdout
-Create a new session
+Open a new session, with a workspace and a tab of its own
 
 Usage: bmux new-session [OPTIONS] [NAME]
 
@@ -900,7 +939,7 @@ Options:
 
 $ bmux list-sessions --help
 exit 0 stdout
-List active sessions
+List sessions, each with all its workspaces and tabs
 
 Usage: bmux list-sessions [OPTIONS]
 
@@ -914,7 +953,7 @@ Options:
 
 $ bmux list-sessions -h
 exit 0 stdout
-List active sessions
+List sessions, each with all its workspaces and tabs
 
 Usage: bmux list-sessions [OPTIONS]
 
@@ -928,7 +967,7 @@ Options:
 
 $ bmux help list-sessions
 exit 0 stdout
-List active sessions
+List sessions, each with all its workspaces and tabs
 
 Usage: bmux list-sessions [OPTIONS]
 
@@ -984,12 +1023,12 @@ Options:
 
 $ bmux kill-session --help
 exit 0 stdout
-Kill a session by name or UUID
+End a session with every workspace, tab and program in it
 
 Usage: bmux kill-session [OPTIONS] <TARGET>
 
 Arguments:
-  <TARGET>  Session name or UUID
+  <TARGET>  Session name or id
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -1001,12 +1040,12 @@ Options:
 
 $ bmux kill-session -h
 exit 0 stdout
-Kill a session by name or UUID
+End a session with every workspace, tab and program in it
 
 Usage: bmux kill-session [OPTIONS] <TARGET>
 
 Arguments:
-  <TARGET>  Session name or UUID
+  <TARGET>  Session name or id
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -1018,12 +1057,12 @@ Options:
 
 $ bmux help kill-session
 exit 0 stdout
-Kill a session by name or UUID
+End a session with every workspace, tab and program in it
 
 Usage: bmux kill-session [OPTIONS] <TARGET>
 
 Arguments:
-  <TARGET>  Session name or UUID
+  <TARGET>  Session name or id
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -1035,7 +1074,7 @@ Options:
 
 $ bmux kill-all-sessions --help
 exit 0 stdout
-Kill all sessions
+End every session, with all its workspaces, tabs and programs
 
 Usage: bmux kill-all-sessions [OPTIONS]
 
@@ -1049,7 +1088,7 @@ Options:
 
 $ bmux kill-all-sessions -h
 exit 0 stdout
-Kill all sessions
+End every session, with all its workspaces, tabs and programs
 
 Usage: bmux kill-all-sessions [OPTIONS]
 
@@ -1063,7 +1102,7 @@ Options:
 
 $ bmux help kill-all-sessions
 exit 0 stdout
-Kill all sessions
+End every session, with all its workspaces, tabs and programs
 
 Usage: bmux kill-all-sessions [OPTIONS]
 
@@ -1077,12 +1116,12 @@ Options:
 
 $ bmux attach --help
 exit 0 stdout
-Attach to a session by name or UUID
+Attach to a session, or to one of its tabs
 
 Usage: bmux attach [OPTIONS] [TARGET]
 
 Arguments:
-  [TARGET]  Session name or UUID
+  [TARGET]  Name or id of a session or a tab
 
 Options:
       --config <PATH>
@@ -1108,9 +1147,9 @@ Options:
       --web-only
           Attach without terminal input/output; the first browser controls this view's viewport
       --follow <FOLLOW>
-          Follow target client UUID and attach to its selected session
+          Follow target client UUID and attach to the tab it shows
       --global
-          Keep following across target session switches (requires --follow)
+          Keep following as the target switches tabs and sessions (requires --follow)
       --log-level <LOG_LEVEL>
           Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help
@@ -1118,12 +1157,12 @@ Options:
 
 $ bmux attach -h
 exit 0 stdout
-Attach to a session by name or UUID
+Attach to a session, or to one of its tabs
 
 Usage: bmux attach [OPTIONS] [TARGET]
 
 Arguments:
-  [TARGET]  Session name or UUID
+  [TARGET]  Name or id of a session or a tab
 
 Options:
       --config <PATH>
@@ -1149,9 +1188,9 @@ Options:
       --web-only
           Attach without terminal input/output; the first browser controls this view's viewport
       --follow <FOLLOW>
-          Follow target client UUID and attach to its selected session
+          Follow target client UUID and attach to the tab it shows
       --global
-          Keep following across target session switches (requires --follow)
+          Keep following as the target switches tabs and sessions (requires --follow)
       --log-level <LOG_LEVEL>
           Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help
@@ -1159,12 +1198,12 @@ Options:
 
 $ bmux help attach
 exit 0 stdout
-Attach to a session by name or UUID
+Attach to a session, or to one of its tabs
 
 Usage: bmux attach [OPTIONS] [TARGET]
 
 Arguments:
-  [TARGET]  Session name or UUID
+  [TARGET]  Name or id of a session or a tab
 
 Options:
       --config <PATH>
@@ -1190,9 +1229,9 @@ Options:
       --web-only
           Attach without terminal input/output; the first browser controls this view's viewport
       --follow <FOLLOW>
-          Follow target client UUID and attach to its selected session
+          Follow target client UUID and attach to the tab it shows
       --global
-          Keep following across target session switches (requires --follow)
+          Keep following as the target switches tabs and sessions (requires --follow)
       --log-level <LOG_LEVEL>
           Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help
@@ -1341,29 +1380,20 @@ Options:
 
 $ bmux session --help
 exit 0 stdout
-Session management commands
+Sessions: everything open together
 
 Usage: bmux session [OPTIONS] <COMMAND>
 
 Commands:
-  new                       Create a new session
-  list                      List active sessions
-  clients                   List connected clients
-  kill                      Kill a session by name or UUID
-  kill-all                  Kill all sessions
-  attach                    Attach to a session by name or UUID
-  detach                    Detach an attached client
-  follow                    Follow another client's active target
-  unfollow                  Stop following a client
-  permissions               Permissions provider status
-  hot-path-policy           Inspect effective hot-path policy decision
-  permissions-current       Permissions for the currently active session
-  grant                     Grant command handled by permissions provider
-  revoke                    Revoke command handled by permissions provider
-  grant-hot-path-override   Grant scoped hot-path override
-  revoke-hot-path-override  Revoke scoped hot-path override
-  list-hot-path-overrides   List scoped hot-path overrides
-  help                      Print this message or the help of the given subcommand(s)
+  new       Open a new session, with a workspace and a tab of its own
+  list      List sessions, each with all its workspaces and tabs
+  switch    Go to the tab used last in another session
+  kill      End a session with every workspace, tab and program in it
+  kill-all  End every session, with all its workspaces, tabs and programs
+  attach    Attach to a session, or to one of its tabs
+  detach    Detach an attached client
+  rename    Name a session
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -1374,29 +1404,20 @@ Options:
 
 $ bmux session -h
 exit 0 stdout
-Session management commands
+Sessions: everything open together
 
 Usage: bmux session [OPTIONS] <COMMAND>
 
 Commands:
-  new                       Create a new session
-  list                      List active sessions
-  clients                   List connected clients
-  kill                      Kill a session by name or UUID
-  kill-all                  Kill all sessions
-  attach                    Attach to a session by name or UUID
-  detach                    Detach an attached client
-  follow                    Follow another client's active target
-  unfollow                  Stop following a client
-  permissions               Permissions provider status
-  hot-path-policy           Inspect effective hot-path policy decision
-  permissions-current       Permissions for the currently active session
-  grant                     Grant command handled by permissions provider
-  revoke                    Revoke command handled by permissions provider
-  grant-hot-path-override   Grant scoped hot-path override
-  revoke-hot-path-override  Revoke scoped hot-path override
-  list-hot-path-overrides   List scoped hot-path overrides
-  help                      Print this message or the help of the given subcommand(s)
+  new       Open a new session, with a workspace and a tab of its own
+  list      List sessions, each with all its workspaces and tabs
+  switch    Go to the tab used last in another session
+  kill      End a session with every workspace, tab and program in it
+  kill-all  End every session, with all its workspaces, tabs and programs
+  attach    Attach to a session, or to one of its tabs
+  detach    Detach an attached client
+  rename    Name a session
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -1407,29 +1428,20 @@ Options:
 
 $ bmux help session
 exit 0 stdout
-Session management commands
+Sessions: everything open together
 
 Usage: bmux session [OPTIONS] <COMMAND>
 
 Commands:
-  new                       Create a new session
-  list                      List active sessions
-  clients                   List connected clients
-  kill                      Kill a session by name or UUID
-  kill-all                  Kill all sessions
-  attach                    Attach to a session by name or UUID
-  detach                    Detach an attached client
-  follow                    Follow another client's active target
-  unfollow                  Stop following a client
-  permissions               Permissions provider status
-  hot-path-policy           Inspect effective hot-path policy decision
-  permissions-current       Permissions for the currently active session
-  grant                     Grant command handled by permissions provider
-  revoke                    Revoke command handled by permissions provider
-  grant-hot-path-override   Grant scoped hot-path override
-  revoke-hot-path-override  Revoke scoped hot-path override
-  list-hot-path-overrides   List scoped hot-path overrides
-  help                      Print this message or the help of the given subcommand(s)
+  new       Open a new session, with a workspace and a tab of its own
+  list      List sessions, each with all its workspaces and tabs
+  switch    Go to the tab used last in another session
+  kill      End a session with every workspace, tab and program in it
+  kill-all  End every session, with all its workspaces, tabs and programs
+  attach    Attach to a session, or to one of its tabs
+  detach    Detach an attached client
+  rename    Name a session
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -1440,7 +1452,7 @@ Options:
 
 $ bmux session new --help
 exit 0 stdout
-Create a new session
+Open a new session, with a workspace and a tab of its own
 
 Usage: bmux session new [OPTIONS] [NAME]
 
@@ -1449,6 +1461,7 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+  -n, --name <NAME>                 
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -1456,7 +1469,7 @@ Options:
 
 $ bmux session new -h
 exit 0 stdout
-Create a new session
+Open a new session, with a workspace and a tab of its own
 
 Usage: bmux session new [OPTIONS] [NAME]
 
@@ -1465,6 +1478,7 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+  -n, --name <NAME>                 
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -1472,7 +1486,7 @@ Options:
 
 $ bmux help session new
 exit 0 stdout
-Create a new session
+Open a new session, with a workspace and a tab of its own
 
 Usage: bmux session new [OPTIONS] [NAME]
 
@@ -1481,6 +1495,7 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
+  -n, --name <NAME>                 
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -1488,7 +1503,7 @@ Options:
 
 $ bmux session list --help
 exit 0 stdout
-List active sessions
+List sessions, each with all its workspaces and tabs
 
 Usage: bmux session list [OPTIONS]
 
@@ -1502,7 +1517,7 @@ Options:
 
 $ bmux session list -h
 exit 0 stdout
-List active sessions
+List sessions, each with all its workspaces and tabs
 
 Usage: bmux session list [OPTIONS]
 
@@ -1516,7 +1531,7 @@ Options:
 
 $ bmux help session list
 exit 0 stdout
-List active sessions
+List sessions, each with all its workspaces and tabs
 
 Usage: bmux session list [OPTIONS]
 
@@ -1528,43 +1543,49 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux session clients --help
+$ bmux session switch --help
 exit 0 stdout
-List connected clients
+Go to the tab used last in another session
 
-Usage: bmux session clients [OPTIONS]
+Usage: bmux session switch [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --json                        Print clients as JSON
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux session clients -h
+$ bmux session switch -h
 exit 0 stdout
-List connected clients
+Go to the tab used last in another session
 
-Usage: bmux session clients [OPTIONS]
+Usage: bmux session switch [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --json                        Print clients as JSON
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux help session clients
+$ bmux help session switch
 exit 0 stdout
-List connected clients
+Go to the tab used last in another session
 
-Usage: bmux session clients [OPTIONS]
+Usage: bmux session switch [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --json                        Print clients as JSON
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -1572,12 +1593,12 @@ Options:
 
 $ bmux session kill --help
 exit 0 stdout
-Kill a session by name or UUID
+End a session with every workspace, tab and program in it
 
 Usage: bmux session kill [OPTIONS] <TARGET>
 
 Arguments:
-  <TARGET>  Session name or UUID
+  <TARGET>  Session name or id
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -1589,12 +1610,12 @@ Options:
 
 $ bmux session kill -h
 exit 0 stdout
-Kill a session by name or UUID
+End a session with every workspace, tab and program in it
 
 Usage: bmux session kill [OPTIONS] <TARGET>
 
 Arguments:
-  <TARGET>  Session name or UUID
+  <TARGET>  Session name or id
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -1606,12 +1627,12 @@ Options:
 
 $ bmux help session kill
 exit 0 stdout
-Kill a session by name or UUID
+End a session with every workspace, tab and program in it
 
 Usage: bmux session kill [OPTIONS] <TARGET>
 
 Arguments:
-  <TARGET>  Session name or UUID
+  <TARGET>  Session name or id
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -1623,7 +1644,7 @@ Options:
 
 $ bmux session kill-all --help
 exit 0 stdout
-Kill all sessions
+End every session, with all its workspaces, tabs and programs
 
 Usage: bmux session kill-all [OPTIONS]
 
@@ -1637,7 +1658,7 @@ Options:
 
 $ bmux session kill-all -h
 exit 0 stdout
-Kill all sessions
+End every session, with all its workspaces, tabs and programs
 
 Usage: bmux session kill-all [OPTIONS]
 
@@ -1651,7 +1672,7 @@ Options:
 
 $ bmux help session kill-all
 exit 0 stdout
-Kill all sessions
+End every session, with all its workspaces, tabs and programs
 
 Usage: bmux session kill-all [OPTIONS]
 
@@ -1665,17 +1686,17 @@ Options:
 
 $ bmux session attach --help
 exit 0 stdout
-Attach to a session by name or UUID
+Attach to a session, or to one of its tabs
 
 Usage: bmux session attach [OPTIONS] [TARGET]
 
 Arguments:
-  [TARGET]  Session name or UUID
+  [TARGET]  Name or id of a session or a tab
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --follow <FOLLOW>             Follow target client UUID and attach to its selected session
-      --global                      Keep following across target session switches (requires --follow)
+      --follow <FOLLOW>             Follow target client UUID and attach to the tab it shows
+      --global                      Keep following as the target switches tabs and sessions (requires --follow)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -1683,17 +1704,17 @@ Options:
 
 $ bmux session attach -h
 exit 0 stdout
-Attach to a session by name or UUID
+Attach to a session, or to one of its tabs
 
 Usage: bmux session attach [OPTIONS] [TARGET]
 
 Arguments:
-  [TARGET]  Session name or UUID
+  [TARGET]  Name or id of a session or a tab
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --follow <FOLLOW>             Follow target client UUID and attach to its selected session
-      --global                      Keep following across target session switches (requires --follow)
+      --follow <FOLLOW>             Follow target client UUID and attach to the tab it shows
+      --global                      Keep following as the target switches tabs and sessions (requires --follow)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -1701,17 +1722,17 @@ Options:
 
 $ bmux help session attach
 exit 0 stdout
-Attach to a session by name or UUID
+Attach to a session, or to one of its tabs
 
 Usage: bmux session attach [OPTIONS] [TARGET]
 
 Arguments:
-  [TARGET]  Session name or UUID
+  [TARGET]  Name or id of a session or a tab
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --follow <FOLLOW>             Follow target client UUID and attach to its selected session
-      --global                      Keep following across target session switches (requires --follow)
+      --follow <FOLLOW>             Follow target client UUID and attach to the tab it shows
+      --global                      Keep following as the target switches tabs and sessions (requires --follow)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -1762,620 +1783,53 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux session follow --help
+$ bmux session rename --help
 exit 0 stdout
-Follow another client's active target
+Name a session
 
-Usage: bmux session follow [OPTIONS] <TARGET_CLIENT_ID>
+Usage: bmux session rename [OPTIONS] <TARGET> <NAME>
 
 Arguments:
-  <TARGET_CLIENT_ID>  Target client UUID to follow
+  <TARGET>  
+  <NAME>    
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --global                      Keep following as the target switches tabs and sessions
-      --client <CLIENT_ID>          Attached client of yours that follows (default: your only attachment)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux session follow -h
+$ bmux session rename -h
 exit 0 stdout
-Follow another client's active target
+Name a session
 
-Usage: bmux session follow [OPTIONS] <TARGET_CLIENT_ID>
+Usage: bmux session rename [OPTIONS] <TARGET> <NAME>
 
 Arguments:
-  <TARGET_CLIENT_ID>  Target client UUID to follow
+  <TARGET>  
+  <NAME>    
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --global                      Keep following as the target switches tabs and sessions
-      --client <CLIENT_ID>          Attached client of yours that follows (default: your only attachment)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux help session follow
+$ bmux help session rename
 exit 0 stdout
-Follow another client's active target
+Name a session
 
-Usage: bmux session follow [OPTIONS] <TARGET_CLIENT_ID>
+Usage: bmux session rename [OPTIONS] <TARGET> <NAME>
 
 Arguments:
-  <TARGET_CLIENT_ID>  Target client UUID to follow
+  <TARGET>  
+  <NAME>    
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --global                      Keep following as the target switches tabs and sessions
-      --client <CLIENT_ID>          Attached client of yours that follows (default: your only attachment)
       --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux session unfollow --help
-exit 0 stdout
-Stop following a client
-
-Usage: bmux session unfollow [OPTIONS]
-
-Options:
-      --client <CLIENT_ID>          Attached client of yours that stops following (default: your only attachment)
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux session unfollow -h
-exit 0 stdout
-Stop following a client
-
-Usage: bmux session unfollow [OPTIONS]
-
-Options:
-      --client <CLIENT_ID>          Attached client of yours that stops following (default: your only attachment)
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help session unfollow
-exit 0 stdout
-Stop following a client
-
-Usage: bmux session unfollow [OPTIONS]
-
-Options:
-      --client <CLIENT_ID>          Attached client of yours that stops following (default: your only attachment)
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux session permissions --help
-exit 0 stdout
-Permissions provider status
-
-Usage: bmux session permissions [OPTIONS] --session <SESSION>
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
-  -j, --json                        
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux session permissions -h
-exit 0 stdout
-Permissions provider status
-
-Usage: bmux session permissions [OPTIONS] --session <SESSION>
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
-  -j, --json                        
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help session permissions
-exit 0 stdout
-Permissions provider status
-
-Usage: bmux session permissions [OPTIONS] --session <SESSION>
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
-  -j, --json                        
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux session hot-path-policy --help
-exit 0 stdout
-Inspect effective hot-path policy decision
-
-Usage: bmux session hot-path-policy [OPTIONS] --plugin <PLUGIN> --capability <CAPABILITY> --execution-class <EXECUTION_CLASS>
-
-Options:
-      --config <PATH>
-          Merge an additional config file (highest precedence layer)
-      --plugin <PLUGIN>
-          
-      --capability <CAPABILITY>
-          
-      --target <connection_target>
-          Execute command against a configured target (local or remote)
-      --execution-class <EXECUTION_CLASS>
-          [possible values: native_fast, native_standard, interpreter]
-      --runtime <RUNTIME>
-          Select named runtime instance (default: `default`)
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
-      --watch
-          
-      --compact
-          
-      --interval-ms <INTERVAL_MS>
-          
-      --iterations <ITERATIONS>
-          
-  -j, --json
-          
-      --log-level <LOG_LEVEL>
-          Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help
-          Print help
-
-$ bmux session hot-path-policy -h
-exit 0 stdout
-Inspect effective hot-path policy decision
-
-Usage: bmux session hot-path-policy [OPTIONS] --plugin <PLUGIN> --capability <CAPABILITY> --execution-class <EXECUTION_CLASS>
-
-Options:
-      --config <PATH>
-          Merge an additional config file (highest precedence layer)
-      --plugin <PLUGIN>
-          
-      --capability <CAPABILITY>
-          
-      --target <connection_target>
-          Execute command against a configured target (local or remote)
-      --execution-class <EXECUTION_CLASS>
-          [possible values: native_fast, native_standard, interpreter]
-      --runtime <RUNTIME>
-          Select named runtime instance (default: `default`)
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
-      --watch
-          
-      --compact
-          
-      --interval-ms <INTERVAL_MS>
-          
-      --iterations <ITERATIONS>
-          
-  -j, --json
-          
-      --log-level <LOG_LEVEL>
-          Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help
-          Print help
-
-$ bmux help session hot-path-policy
-exit 0 stdout
-Inspect effective hot-path policy decision
-
-Usage: bmux session hot-path-policy [OPTIONS] --plugin <PLUGIN> --capability <CAPABILITY> --execution-class <EXECUTION_CLASS>
-
-Options:
-      --config <PATH>
-          Merge an additional config file (highest precedence layer)
-      --plugin <PLUGIN>
-          
-      --capability <CAPABILITY>
-          
-      --target <connection_target>
-          Execute command against a configured target (local or remote)
-      --execution-class <EXECUTION_CLASS>
-          [possible values: native_fast, native_standard, interpreter]
-      --runtime <RUNTIME>
-          Select named runtime instance (default: `default`)
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
-      --watch
-          
-      --compact
-          
-      --interval-ms <INTERVAL_MS>
-          
-      --iterations <ITERATIONS>
-          
-  -j, --json
-          
-      --log-level <LOG_LEVEL>
-          Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help
-          Print help
-
-$ bmux session permissions-current --help
-exit 0 stdout
-Permissions for the currently active session
-
-Usage: bmux session permissions-current [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -j, --json                        
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux session permissions-current -h
-exit 0 stdout
-Permissions for the currently active session
-
-Usage: bmux session permissions-current [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -j, --json                        
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help session permissions-current
-exit 0 stdout
-Permissions for the currently active session
-
-Usage: bmux session permissions-current [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -j, --json                        
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux session grant --help
-exit 0 stdout
-Grant command handled by permissions provider
-
-Usage: bmux session grant [OPTIONS] --session <SESSION> --client <CLIENT> --role <ROLE>
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
-  -c, --client <CLIENT>             
-      --target <connection_target>  Execute command against a configured target (local or remote)
-  -r, --role <ROLE>                 [possible values: owner, writer, observer]
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux session grant -h
-exit 0 stdout
-Grant command handled by permissions provider
-
-Usage: bmux session grant [OPTIONS] --session <SESSION> --client <CLIENT> --role <ROLE>
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
-  -c, --client <CLIENT>             
-      --target <connection_target>  Execute command against a configured target (local or remote)
-  -r, --role <ROLE>                 [possible values: owner, writer, observer]
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help session grant
-exit 0 stdout
-Grant command handled by permissions provider
-
-Usage: bmux session grant [OPTIONS] --session <SESSION> --client <CLIENT> --role <ROLE>
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
-  -c, --client <CLIENT>             
-      --target <connection_target>  Execute command against a configured target (local or remote)
-  -r, --role <ROLE>                 [possible values: owner, writer, observer]
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux session revoke --help
-exit 0 stdout
-Revoke command handled by permissions provider
-
-Usage: bmux session revoke [OPTIONS] --session <SESSION> --client <CLIENT>
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
-  -c, --client <CLIENT>             
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux session revoke -h
-exit 0 stdout
-Revoke command handled by permissions provider
-
-Usage: bmux session revoke [OPTIONS] --session <SESSION> --client <CLIENT>
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
-  -c, --client <CLIENT>             
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help session revoke
-exit 0 stdout
-Revoke command handled by permissions provider
-
-Usage: bmux session revoke [OPTIONS] --session <SESSION> --client <CLIENT>
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
-  -c, --client <CLIENT>             
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux session grant-hot-path-override --help
-exit 0 stdout
-Grant scoped hot-path override
-
-Usage: bmux session grant-hot-path-override [OPTIONS] --plugin <PLUGIN> --capability <CAPABILITY> --execution-class <EXECUTION_CLASS> --scope <SCOPE>
-
-Options:
-      --config <PATH>
-          Merge an additional config file (highest precedence layer)
-      --plugin <PLUGIN>
-          
-      --capability <CAPABILITY>
-          
-      --target <connection_target>
-          Execute command against a configured target (local or remote)
-      --execution-class <EXECUTION_CLASS>
-          [possible values: native_standard, interpreter]
-      --runtime <RUNTIME>
-          Select named runtime instance (default: `default`)
-      --scope <SCOPE>
-          [possible values: global, session, context, session_context]
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
-      --log-level <LOG_LEVEL>
-          Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help
-          Print help
-
-$ bmux session grant-hot-path-override -h
-exit 0 stdout
-Grant scoped hot-path override
-
-Usage: bmux session grant-hot-path-override [OPTIONS] --plugin <PLUGIN> --capability <CAPABILITY> --execution-class <EXECUTION_CLASS> --scope <SCOPE>
-
-Options:
-      --config <PATH>
-          Merge an additional config file (highest precedence layer)
-      --plugin <PLUGIN>
-          
-      --capability <CAPABILITY>
-          
-      --target <connection_target>
-          Execute command against a configured target (local or remote)
-      --execution-class <EXECUTION_CLASS>
-          [possible values: native_standard, interpreter]
-      --runtime <RUNTIME>
-          Select named runtime instance (default: `default`)
-      --scope <SCOPE>
-          [possible values: global, session, context, session_context]
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
-      --log-level <LOG_LEVEL>
-          Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help
-          Print help
-
-$ bmux help session grant-hot-path-override
-exit 0 stdout
-Grant scoped hot-path override
-
-Usage: bmux session grant-hot-path-override [OPTIONS] --plugin <PLUGIN> --capability <CAPABILITY> --execution-class <EXECUTION_CLASS> --scope <SCOPE>
-
-Options:
-      --config <PATH>
-          Merge an additional config file (highest precedence layer)
-      --plugin <PLUGIN>
-          
-      --capability <CAPABILITY>
-          
-      --target <connection_target>
-          Execute command against a configured target (local or remote)
-      --execution-class <EXECUTION_CLASS>
-          [possible values: native_standard, interpreter]
-      --runtime <RUNTIME>
-          Select named runtime instance (default: `default`)
-      --scope <SCOPE>
-          [possible values: global, session, context, session_context]
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
-      --log-level <LOG_LEVEL>
-          Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help
-          Print help
-
-$ bmux session revoke-hot-path-override --help
-exit 0 stdout
-Revoke scoped hot-path override
-
-Usage: bmux session revoke-hot-path-override [OPTIONS] --plugin <PLUGIN> --capability <CAPABILITY> --execution-class <EXECUTION_CLASS> --scope <SCOPE>
-
-Options:
-      --config <PATH>
-          Merge an additional config file (highest precedence layer)
-      --plugin <PLUGIN>
-          
-      --capability <CAPABILITY>
-          
-      --target <connection_target>
-          Execute command against a configured target (local or remote)
-      --execution-class <EXECUTION_CLASS>
-          [possible values: native_standard, interpreter]
-      --runtime <RUNTIME>
-          Select named runtime instance (default: `default`)
-      --scope <SCOPE>
-          [possible values: global, session, context, session_context]
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
-      --log-level <LOG_LEVEL>
-          Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help
-          Print help
-
-$ bmux session revoke-hot-path-override -h
-exit 0 stdout
-Revoke scoped hot-path override
-
-Usage: bmux session revoke-hot-path-override [OPTIONS] --plugin <PLUGIN> --capability <CAPABILITY> --execution-class <EXECUTION_CLASS> --scope <SCOPE>
-
-Options:
-      --config <PATH>
-          Merge an additional config file (highest precedence layer)
-      --plugin <PLUGIN>
-          
-      --capability <CAPABILITY>
-          
-      --target <connection_target>
-          Execute command against a configured target (local or remote)
-      --execution-class <EXECUTION_CLASS>
-          [possible values: native_standard, interpreter]
-      --runtime <RUNTIME>
-          Select named runtime instance (default: `default`)
-      --scope <SCOPE>
-          [possible values: global, session, context, session_context]
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
-      --log-level <LOG_LEVEL>
-          Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help
-          Print help
-
-$ bmux help session revoke-hot-path-override
-exit 0 stdout
-Revoke scoped hot-path override
-
-Usage: bmux session revoke-hot-path-override [OPTIONS] --plugin <PLUGIN> --capability <CAPABILITY> --execution-class <EXECUTION_CLASS> --scope <SCOPE>
-
-Options:
-      --config <PATH>
-          Merge an additional config file (highest precedence layer)
-      --plugin <PLUGIN>
-          
-      --capability <CAPABILITY>
-          
-      --target <connection_target>
-          Execute command against a configured target (local or remote)
-      --execution-class <EXECUTION_CLASS>
-          [possible values: native_standard, interpreter]
-      --runtime <RUNTIME>
-          Select named runtime instance (default: `default`)
-      --scope <SCOPE>
-          [possible values: global, session, context, session_context]
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
-      --log-level <LOG_LEVEL>
-          Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help
-          Print help
-
-$ bmux session list-hot-path-overrides --help
-exit 0 stdout
-List scoped hot-path overrides
-
-Usage: bmux session list-hot-path-overrides [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --session <SESSION>           
-      --context <CONTEXT>           
-      --target <connection_target>  Execute command against a configured target (local or remote)
-  -j, --json                        
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux session list-hot-path-overrides -h
-exit 0 stdout
-List scoped hot-path overrides
-
-Usage: bmux session list-hot-path-overrides [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --session <SESSION>           
-      --context <CONTEXT>           
-      --target <connection_target>  Execute command against a configured target (local or remote)
-  -j, --json                        
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help session list-hot-path-overrides
-exit 0 stdout
-List scoped hot-path overrides
-
-Usage: bmux session list-hot-path-overrides [OPTIONS]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-      --session <SESSION>           
-      --context <CONTEXT>           
-      --target <connection_target>  Execute command against a configured target (local or remote)
-  -j, --json                        
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -10281,6 +9735,192 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
+$ bmux client --help
+exit 0 stdout
+Usage: bmux client [OPTIONS] [COMMAND]
+
+Commands:
+  list      List connected clients
+  follow    Follow another client's active target
+  unfollow  Stop following a client
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux client -h
+exit 0 stdout
+Usage: bmux client [OPTIONS] [COMMAND]
+
+Commands:
+  list      List connected clients
+  follow    Follow another client's active target
+  unfollow  Stop following a client
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help client
+exit 0 stdout
+Usage: bmux client [OPTIONS] [COMMAND]
+
+Commands:
+  list      List connected clients
+  follow    Follow another client's active target
+  unfollow  Stop following a client
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux client list --help
+exit 0 stdout
+List connected clients
+
+Usage: bmux client list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print clients as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux client list -h
+exit 0 stdout
+List connected clients
+
+Usage: bmux client list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print clients as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help client list
+exit 0 stdout
+List connected clients
+
+Usage: bmux client list [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --json                        Print clients as JSON
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux client follow --help
+exit 0 stdout
+Follow another client's active target
+
+Usage: bmux client follow [OPTIONS] <TARGET_CLIENT_ID>
+
+Arguments:
+  <TARGET_CLIENT_ID>  Target client UUID to follow
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --global                      Keep following as the target switches tabs and sessions
+      --client <CLIENT_ID>          Attached client of yours that follows (default: your only attachment)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux client follow -h
+exit 0 stdout
+Follow another client's active target
+
+Usage: bmux client follow [OPTIONS] <TARGET_CLIENT_ID>
+
+Arguments:
+  <TARGET_CLIENT_ID>  Target client UUID to follow
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --global                      Keep following as the target switches tabs and sessions
+      --client <CLIENT_ID>          Attached client of yours that follows (default: your only attachment)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help client follow
+exit 0 stdout
+Follow another client's active target
+
+Usage: bmux client follow [OPTIONS] <TARGET_CLIENT_ID>
+
+Arguments:
+  <TARGET_CLIENT_ID>  Target client UUID to follow
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --global                      Keep following as the target switches tabs and sessions
+      --client <CLIENT_ID>          Attached client of yours that follows (default: your only attachment)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux client unfollow --help
+exit 0 stdout
+Stop following a client
+
+Usage: bmux client unfollow [OPTIONS]
+
+Options:
+      --client <CLIENT_ID>          Attached client of yours that stops following (default: your only attachment)
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux client unfollow -h
+exit 0 stdout
+Stop following a client
+
+Usage: bmux client unfollow [OPTIONS]
+
+Options:
+      --client <CLIENT_ID>          Attached client of yours that stops following (default: your only attachment)
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help client unfollow
+exit 0 stdout
+Stop following a client
+
+Usage: bmux client unfollow [OPTIONS]
+
+Options:
+      --client <CLIENT_ID>          Attached client of yours that stops following (default: your only attachment)
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
 $ bmux cluster-init --help
 exit 0 stdout
 Initialize durable cluster and node identities
@@ -14350,6 +13990,7 @@ Commands:
   show         Search tabs across workspaces
   add-to-view  Add a tab from any workspace to this attachment's tab view
   views        Switch this attachment to another of your tab views, or create one
+  sessions     Go to another session, with all its workspaces and tabs, or make one
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -14366,6 +14007,7 @@ Commands:
   show         Search tabs across workspaces
   add-to-view  Add a tab from any workspace to this attachment's tab view
   views        Switch this attachment to another of your tab views, or create one
+  sessions     Go to another session, with all its workspaces and tabs, or make one
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -14382,6 +14024,7 @@ Commands:
   show         Search tabs across workspaces
   add-to-view  Add a tab from any workspace to this attachment's tab view
   views        Switch this attachment to another of your tab views, or create one
+  sessions     Go to another session, with all its workspaces and tabs, or make one
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -14499,6 +14142,45 @@ exit 0 stdout
 Switch this attachment to another of your tab views, or create one
 
 Usage: bmux finder views [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux finder sessions --help
+exit 0 stdout
+Go to another session, with all its workspaces and tabs, or make one
+
+Usage: bmux finder sessions [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux finder sessions -h
+exit 0 stdout
+Go to another session, with all its workspaces and tabs, or make one
+
+Usage: bmux finder sessions [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help finder sessions
+exit 0 stdout
+Go to another session, with all its workspaces and tabs, or make one
+
+Usage: bmux finder sessions [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -16393,7 +16075,7 @@ Options:
 
 $ bmux claim-viewport --help
 exit 0 stdout
-Size the attached session to this terminal
+Size the tab shown here to this terminal
 
 Usage: bmux claim-viewport [OPTIONS]
 
@@ -16406,7 +16088,7 @@ Options:
 
 $ bmux claim-viewport -h
 exit 0 stdout
-Size the attached session to this terminal
+Size the tab shown here to this terminal
 
 Usage: bmux claim-viewport [OPTIONS]
 
@@ -16419,7 +16101,7 @@ Options:
 
 $ bmux help claim-viewport
 exit 0 stdout
-Size the attached session to this terminal
+Size the tab shown here to this terminal
 
 Usage: bmux claim-viewport [OPTIONS]
 
@@ -16489,7 +16171,7 @@ Usage: bmux pane-padding show [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --pane-id <UUID>              
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -16504,7 +16186,7 @@ Usage: bmux pane-padding show [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --pane-id <UUID>              
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -16519,7 +16201,7 @@ Usage: bmux pane-padding show [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --pane-id <UUID>              
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -16535,8 +16217,8 @@ Usage: bmux pane-padding set [OPTIONS]
 Options:
       --config <PATH>
           Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>
-          
+  -t, --tab <TAB>
+          Name or id of the tab (default: the current one)
       --pane-id <UUID>
           
       --target <connection_target>
@@ -16579,8 +16261,8 @@ Usage: bmux pane-padding set [OPTIONS]
 Options:
       --config <PATH>
           Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>
-          
+  -t, --tab <TAB>
+          Name or id of the tab (default: the current one)
       --pane-id <UUID>
           
       --target <connection_target>
@@ -16623,8 +16305,8 @@ Usage: bmux pane-padding set [OPTIONS]
 Options:
       --config <PATH>
           Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>
-          
+  -t, --tab <TAB>
+          Name or id of the tab (default: the current one)
       --pane-id <UUID>
           
       --target <connection_target>
@@ -16666,7 +16348,7 @@ Usage: bmux pane-padding configure [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --pane-id <UUID>              
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -16681,7 +16363,7 @@ Usage: bmux pane-padding configure [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --pane-id <UUID>              
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -16696,7 +16378,7 @@ Usage: bmux pane-padding configure [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --pane-id <UUID>              
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -16711,7 +16393,7 @@ Usage: bmux pane-padding reset [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --pane-id <UUID>              
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -16726,7 +16408,7 @@ Usage: bmux pane-padding reset [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --pane-id <UUID>              
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -16741,7 +16423,7 @@ Usage: bmux pane-padding reset [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --pane-id <UUID>              
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -16752,11 +16434,11 @@ $ bmux permissions --help
 exit 0 stdout
 Permissions provider status
 
-Usage: bmux permissions [OPTIONS] --session <SESSION>
+Usage: bmux permissions [OPTIONS] --tab <TAB>
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab
   -j, --json                        
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -16767,11 +16449,11 @@ $ bmux permissions -h
 exit 0 stdout
 Permissions provider status
 
-Usage: bmux permissions [OPTIONS] --session <SESSION>
+Usage: bmux permissions [OPTIONS] --tab <TAB>
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab
   -j, --json                        
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -16782,11 +16464,11 @@ $ bmux help permissions
 exit 0 stdout
 Permissions provider status
 
-Usage: bmux permissions [OPTIONS] --session <SESSION>
+Usage: bmux permissions [OPTIONS] --tab <TAB>
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab
   -j, --json                        
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -16812,10 +16494,8 @@ Options:
           [possible values: native_fast, native_standard, interpreter]
       --runtime <RUNTIME>
           Select named runtime instance (default: `default`)
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
+  -t, --tab <TAB>
+          Name or id of the tab
       --watch
           
       --compact
@@ -16850,10 +16530,8 @@ Options:
           [possible values: native_fast, native_standard, interpreter]
       --runtime <RUNTIME>
           Select named runtime instance (default: `default`)
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
+  -t, --tab <TAB>
+          Name or id of the tab
       --watch
           
       --compact
@@ -16888,10 +16566,8 @@ Options:
           [possible values: native_fast, native_standard, interpreter]
       --runtime <RUNTIME>
           Select named runtime instance (default: `default`)
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
+  -t, --tab <TAB>
+          Name or id of the tab
       --watch
           
       --compact
@@ -16909,7 +16585,7 @@ Options:
 
 $ bmux permissions-current --help
 exit 0 stdout
-Permissions for the currently active session
+Permissions for the current tab
 
 Usage: bmux permissions-current [OPTIONS]
 
@@ -16923,7 +16599,7 @@ Options:
 
 $ bmux permissions-current -h
 exit 0 stdout
-Permissions for the currently active session
+Permissions for the current tab
 
 Usage: bmux permissions-current [OPTIONS]
 
@@ -16937,7 +16613,7 @@ Options:
 
 $ bmux help permissions-current
 exit 0 stdout
-Permissions for the currently active session
+Permissions for the current tab
 
 Usage: bmux permissions-current [OPTIONS]
 
@@ -16953,11 +16629,11 @@ $ bmux grant --help
 exit 0 stdout
 Grant command handled by permissions provider
 
-Usage: bmux grant [OPTIONS] --session <SESSION> --client <CLIENT> --role <ROLE>
+Usage: bmux grant [OPTIONS] --tab <TAB> --client <CLIENT> --role <ROLE>
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab
   -c, --client <CLIENT>             
       --target <connection_target>  Execute command against a configured target (local or remote)
   -r, --role <ROLE>                 [possible values: owner, writer, observer]
@@ -16969,11 +16645,11 @@ $ bmux grant -h
 exit 0 stdout
 Grant command handled by permissions provider
 
-Usage: bmux grant [OPTIONS] --session <SESSION> --client <CLIENT> --role <ROLE>
+Usage: bmux grant [OPTIONS] --tab <TAB> --client <CLIENT> --role <ROLE>
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab
   -c, --client <CLIENT>             
       --target <connection_target>  Execute command against a configured target (local or remote)
   -r, --role <ROLE>                 [possible values: owner, writer, observer]
@@ -16985,11 +16661,11 @@ $ bmux help grant
 exit 0 stdout
 Grant command handled by permissions provider
 
-Usage: bmux grant [OPTIONS] --session <SESSION> --client <CLIENT> --role <ROLE>
+Usage: bmux grant [OPTIONS] --tab <TAB> --client <CLIENT> --role <ROLE>
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab
   -c, --client <CLIENT>             
       --target <connection_target>  Execute command against a configured target (local or remote)
   -r, --role <ROLE>                 [possible values: owner, writer, observer]
@@ -17001,11 +16677,11 @@ $ bmux revoke --help
 exit 0 stdout
 Revoke command handled by permissions provider
 
-Usage: bmux revoke [OPTIONS] --session <SESSION> --client <CLIENT>
+Usage: bmux revoke [OPTIONS] --tab <TAB> --client <CLIENT>
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab
   -c, --client <CLIENT>             
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -17016,11 +16692,11 @@ $ bmux revoke -h
 exit 0 stdout
 Revoke command handled by permissions provider
 
-Usage: bmux revoke [OPTIONS] --session <SESSION> --client <CLIENT>
+Usage: bmux revoke [OPTIONS] --tab <TAB> --client <CLIENT>
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab
   -c, --client <CLIENT>             
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -17031,11 +16707,11 @@ $ bmux help revoke
 exit 0 stdout
 Revoke command handled by permissions provider
 
-Usage: bmux revoke [OPTIONS] --session <SESSION> --client <CLIENT>
+Usage: bmux revoke [OPTIONS] --tab <TAB> --client <CLIENT>
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab
   -c, --client <CLIENT>             
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -17062,11 +16738,9 @@ Options:
       --runtime <RUNTIME>
           Select named runtime instance (default: `default`)
       --scope <SCOPE>
-          [possible values: global, session, context, session_context]
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
+          [possible values: global, tab]
+  -t, --tab <TAB>
+          Name or id of the tab
       --log-level <LOG_LEVEL>
           Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help
@@ -17092,11 +16766,9 @@ Options:
       --runtime <RUNTIME>
           Select named runtime instance (default: `default`)
       --scope <SCOPE>
-          [possible values: global, session, context, session_context]
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
+          [possible values: global, tab]
+  -t, --tab <TAB>
+          Name or id of the tab
       --log-level <LOG_LEVEL>
           Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help
@@ -17122,11 +16794,9 @@ Options:
       --runtime <RUNTIME>
           Select named runtime instance (default: `default`)
       --scope <SCOPE>
-          [possible values: global, session, context, session_context]
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
+          [possible values: global, tab]
+  -t, --tab <TAB>
+          Name or id of the tab
       --log-level <LOG_LEVEL>
           Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help
@@ -17152,11 +16822,9 @@ Options:
       --runtime <RUNTIME>
           Select named runtime instance (default: `default`)
       --scope <SCOPE>
-          [possible values: global, session, context, session_context]
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
+          [possible values: global, tab]
+  -t, --tab <TAB>
+          Name or id of the tab
       --log-level <LOG_LEVEL>
           Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help
@@ -17182,11 +16850,9 @@ Options:
       --runtime <RUNTIME>
           Select named runtime instance (default: `default`)
       --scope <SCOPE>
-          [possible values: global, session, context, session_context]
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
+          [possible values: global, tab]
+  -t, --tab <TAB>
+          Name or id of the tab
       --log-level <LOG_LEVEL>
           Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help
@@ -17212,11 +16878,9 @@ Options:
       --runtime <RUNTIME>
           Select named runtime instance (default: `default`)
       --scope <SCOPE>
-          [possible values: global, session, context, session_context]
-      --session <SESSION>
-          
-      --context <CONTEXT>
-          
+          [possible values: global, tab]
+  -t, --tab <TAB>
+          Name or id of the tab
       --log-level <LOG_LEVEL>
           Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help
@@ -17230,10 +16894,9 @@ Usage: bmux list-hot-path-overrides [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --session <SESSION>           
-      --context <CONTEXT>           
-      --target <connection_target>  Execute command against a configured target (local or remote)
+  -t, --tab <TAB>                   Name or id of the tab
   -j, --json                        
+      --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -17246,10 +16909,9 @@ Usage: bmux list-hot-path-overrides [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --session <SESSION>           
-      --context <CONTEXT>           
-      --target <connection_target>  Execute command against a configured target (local or remote)
+  -t, --tab <TAB>                   Name or id of the tab
   -j, --json                        
+      --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -17262,10 +16924,9 @@ Usage: bmux list-hot-path-overrides [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-      --session <SESSION>           
-      --context <CONTEXT>           
-      --target <connection_target>  Execute command against a configured target (local or remote)
+  -t, --tab <TAB>                   Name or id of the tab
   -j, --json                        
+      --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -20198,7 +19859,7 @@ Usage: bmux explain-spawn-directory [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --operation <pane|tab>        
-      --source-session <UUID>       
+      --source-tab <UUID>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --source-pane <UUID>          
@@ -20215,7 +19876,7 @@ Usage: bmux explain-spawn-directory [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --operation <pane|tab>        
-      --source-session <UUID>       
+      --source-tab <UUID>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --source-pane <UUID>          
@@ -20232,7 +19893,7 @@ Usage: bmux explain-spawn-directory [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --operation <pane|tab>        
-      --source-session <UUID>       
+      --source-tab <UUID>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --source-pane <UUID>          
@@ -20249,11 +19910,11 @@ Usage: bmux new-tab [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --source-pane <UUID>          
-      --source-session <UUID>       
+      --source-tab <UUID>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --cwd <ABSOLUTE_DIRECTORY>    
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
   -n, --name <NAME>                 
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -20267,11 +19928,11 @@ Usage: bmux new-tab [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --source-pane <UUID>          
-      --source-session <UUID>       
+      --source-tab <UUID>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --cwd <ABSOLUTE_DIRECTORY>    
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
   -n, --name <NAME>                 
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -20285,11 +19946,11 @@ Usage: bmux new-tab [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --source-pane <UUID>          
-      --source-session <UUID>       
+      --source-tab <UUID>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --cwd <ABSOLUTE_DIRECTORY>    
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
   -n, --name <NAME>                 
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -20402,11 +20063,11 @@ Usage: bmux tab new [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --source-pane <UUID>          
-      --source-session <UUID>       
+      --source-tab <UUID>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --cwd <ABSOLUTE_DIRECTORY>    
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
   -n, --name <NAME>                 
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -20420,11 +20081,11 @@ Usage: bmux tab new [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --source-pane <UUID>          
-      --source-session <UUID>       
+      --source-tab <UUID>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --cwd <ABSOLUTE_DIRECTORY>    
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
   -n, --name <NAME>                 
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -20438,11 +20099,11 @@ Usage: bmux tab new [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --source-pane <UUID>          
-      --source-session <UUID>       
+      --source-tab <UUID>           
       --target <connection_target>  Execute command against a configured target (local or remote)
       --cwd <ABSOLUTE_DIRECTORY>    
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
   -n, --name <NAME>                 
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -20497,7 +20158,7 @@ Usage: bmux tab list [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
   -j, --json                        
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20512,7 +20173,7 @@ Usage: bmux tab list [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
   -j, --json                        
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20527,7 +20188,7 @@ Usage: bmux tab list [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
   -j, --json                        
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20545,7 +20206,7 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --force-local                 
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20563,7 +20224,7 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --force-local                 
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20581,7 +20242,7 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --force-local                 
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20596,7 +20257,7 @@ Usage: bmux tab kill-all [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --force-local                 
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20611,7 +20272,7 @@ Usage: bmux tab kill-all [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --force-local                 
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20626,7 +20287,7 @@ Usage: bmux tab kill-all [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --force-local                 
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20644,7 +20305,7 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20662,7 +20323,7 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -20680,7 +20341,7 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -21703,7 +21364,7 @@ Usage: bmux list-tabs [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
   -j, --json                        
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -21718,7 +21379,7 @@ Usage: bmux list-tabs [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
   -j, --json                        
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -21733,7 +21394,7 @@ Usage: bmux list-tabs [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
   -j, --json                        
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -21751,7 +21412,7 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --force-local                 
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -21769,7 +21430,7 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --force-local                 
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -21787,7 +21448,7 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --force-local                 
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -21802,7 +21463,7 @@ Usage: bmux kill-all-tabs [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --force-local                 
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -21817,7 +21478,7 @@ Usage: bmux kill-all-tabs [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --force-local                 
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -21832,7 +21493,7 @@ Usage: bmux kill-all-tabs [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --force-local                 
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -21850,7 +21511,7 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -21868,7 +21529,7 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -21886,7 +21547,7 @@ Arguments:
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -s, --session <SESSION>           Session name or id
       --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
@@ -22766,7 +22427,7 @@ Usage: bmux focus-pane-in-direction [OPTIONS] --direction <DIRECTION>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --direction <DIRECTION>       [possible values: next, prev, left, right, up, down]
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22781,7 +22442,7 @@ Usage: bmux focus-pane-in-direction [OPTIONS] --direction <DIRECTION>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --direction <DIRECTION>       [possible values: next, prev, left, right, up, down]
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22796,7 +22457,7 @@ Usage: bmux focus-pane-in-direction [OPTIONS] --direction <DIRECTION>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --direction <DIRECTION>       [possible values: next, prev, left, right, up, down]
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22815,7 +22476,7 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
       --direction <DIRECTION>       [possible values: horizontal, vertical]
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22832,7 +22493,7 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
       --direction <DIRECTION>       [possible values: horizontal, vertical]
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22849,7 +22510,7 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
       --direction <DIRECTION>       [possible values: horizontal, vertical]
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22862,7 +22523,7 @@ Usage: bmux resize-pane [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --direction <DIRECTION>       [possible values: left, right, up, down, increase, decrease]
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22877,7 +22538,7 @@ Usage: bmux resize-pane [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --direction <DIRECTION>       [possible values: left, right, up, down, increase, decrease]
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22892,7 +22553,7 @@ Usage: bmux resize-pane [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --direction <DIRECTION>       [possible values: left, right, up, down, increase, decrease]
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22906,7 +22567,7 @@ Usage: bmux zoom-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22920,7 +22581,7 @@ Usage: bmux zoom-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22934,7 +22595,7 @@ Usage: bmux zoom-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -22952,7 +22613,7 @@ Options:
       --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22968,7 +22629,7 @@ Options:
       --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22984,7 +22645,7 @@ Options:
       --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -22997,7 +22658,7 @@ Usage: bmux rotate-panes [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --direction <DIRECTION>       Which place is next (default: next) [possible values: next, prev]
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23012,7 +22673,7 @@ Usage: bmux rotate-panes [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --direction <DIRECTION>       Which place is next (default: next) [possible values: next, prev]
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23027,58 +22688,7 @@ Usage: bmux rotate-panes [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --direction <DIRECTION>       Which place is next (default: next) [possible values: next, prev]
-  -s, --session <SESSION>           
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux select-layout --help
-exit 0 stdout
-Make the panes equally large, or arrange them in a named layout
-
-Usage: bmux select-layout [OPTIONS] <LAYOUT>
-
-Arguments:
-  <LAYOUT>  'equal' keeps the arrangement; 'next' and 'prev' go through the others [possible values: equal, columns, rows, main-left, main-top, grid, next, prev]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux select-layout -h
-exit 0 stdout
-Make the panes equally large, or arrange them in a named layout
-
-Usage: bmux select-layout [OPTIONS] <LAYOUT>
-
-Arguments:
-  <LAYOUT>  'equal' keeps the arrangement; 'next' and 'prev' go through the others [possible values: equal, columns, rows, main-left, main-top, grid, next, prev]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
-      --target <connection_target>  Execute command against a configured target (local or remote)
-      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
-  -h, --help                        Print help
-
-$ bmux help select-layout
-exit 0 stdout
-Make the panes equally large, or arrange them in a named layout
-
-Usage: bmux select-layout [OPTIONS] <LAYOUT>
-
-Arguments:
-  <LAYOUT>  'equal' keeps the arrangement; 'next' and 'prev' go through the others [possible values: equal, columns, rows, main-left, main-top, grid, next, prev]
-
-Options:
-      --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23092,7 +22702,7 @@ Usage: bmux connect [OPTIONS] [HOST] [SESSION]
 
 Arguments:
   [HOST]     Saved host (see `bmux remote hosts`)
-  [SESSION]  Session to attach to
+  [SESSION]  Session or tab to attach to
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -23113,7 +22723,7 @@ Usage: bmux connect [OPTIONS] [HOST] [SESSION]
 
 Arguments:
   [HOST]     Saved host (see `bmux remote hosts`)
-  [SESSION]  Session to attach to
+  [SESSION]  Session or tab to attach to
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -23134,7 +22744,7 @@ Usage: bmux connect [OPTIONS] [HOST] [SESSION]
 
 Arguments:
   [HOST]     Saved host (see `bmux remote hosts`)
-  [SESSION]  Session to attach to
+  [SESSION]  Session or tab to attach to
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -23144,6 +22754,57 @@ Options:
       --device-name <NAME>          Name this device shows to the host owner (with --pair)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --json                        Pair for a program: read the link from standard input, print JSON lines, do not attach
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux select-layout --help
+exit 0 stdout
+Make the panes equally large, or arrange them in a named layout
+
+Usage: bmux select-layout [OPTIONS] <LAYOUT>
+
+Arguments:
+  <LAYOUT>  'equal' keeps the arrangement; 'next' and 'prev' go through the others [possible values: equal, columns, rows, main-left, main-top, grid, next, prev]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux select-layout -h
+exit 0 stdout
+Make the panes equally large, or arrange them in a named layout
+
+Usage: bmux select-layout [OPTIONS] <LAYOUT>
+
+Arguments:
+  <LAYOUT>  'equal' keeps the arrangement; 'next' and 'prev' go through the others [possible values: equal, columns, rows, main-left, main-top, grid, next, prev]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help select-layout
+exit 0 stdout
+Make the panes equally large, or arrange them in a named layout
+
+Usage: bmux select-layout [OPTIONS] <LAYOUT>
+
+Arguments:
+  <LAYOUT>  'equal' keeps the arrangement; 'next' and 'prev' go through the others [possible values: equal, columns, rows, main-left, main-top, grid, next, prev]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23159,7 +22820,7 @@ Options:
       --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --stay                        Keep showing the tab the pane leaves
       --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23177,7 +22838,7 @@ Options:
       --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --stay                        Keep showing the tab the pane leaves
       --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23195,7 +22856,7 @@ Options:
       --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --stay                        Keep showing the tab the pane leaves
       --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23217,7 +22878,7 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
       --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           Session the pane is in
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --stay                        Keep showing the tab the pane leaves
       --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23239,7 +22900,7 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
       --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           Session the pane is in
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --stay                        Keep showing the tab the pane leaves
       --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23261,7 +22922,7 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
       --pane-id <PANE_ID>           Pane to move (default: this one, or the active one)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           Session the pane is in
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --stay                        Keep showing the tab the pane leaves
       --client <CLIENT_ID>          Attached client of yours to act on (default: the one that shows this pane, or your only one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23275,7 +22936,7 @@ Usage: bmux list-floating-panes [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23289,7 +22950,7 @@ Usage: bmux list-floating-panes [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23303,7 +22964,7 @@ Usage: bmux list-floating-panes [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23327,7 +22988,7 @@ Options:
       --y <Y>                       
       --w <WIDTH>                   
       --h <HEIGHT>                  
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23349,7 +23010,7 @@ Options:
       --y <Y>                       
       --w <WIDTH>                   
       --h <HEIGHT>                  
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23371,7 +23032,7 @@ Options:
       --y <Y>                       
       --w <WIDTH>                   
       --h <HEIGHT>                  
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23384,7 +23045,7 @@ Usage: bmux focus-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23399,7 +23060,7 @@ Usage: bmux focus-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23414,7 +23075,7 @@ Usage: bmux focus-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23429,7 +23090,7 @@ Usage: bmux raise-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23444,7 +23105,7 @@ Usage: bmux raise-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23459,7 +23120,7 @@ Usage: bmux raise-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23474,7 +23135,7 @@ Usage: bmux lower-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23489,7 +23150,7 @@ Usage: bmux lower-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23504,7 +23165,7 @@ Usage: bmux lower-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23518,7 +23179,7 @@ Usage: bmux focus-next-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23532,7 +23193,7 @@ Usage: bmux focus-next-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23546,7 +23207,7 @@ Usage: bmux focus-next-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23560,7 +23221,7 @@ Usage: bmux raise-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23574,7 +23235,7 @@ Usage: bmux raise-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23588,7 +23249,7 @@ Usage: bmux raise-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23602,7 +23263,7 @@ Usage: bmux lower-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23616,7 +23277,7 @@ Usage: bmux lower-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23630,7 +23291,7 @@ Usage: bmux lower-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23644,7 +23305,7 @@ Usage: bmux close-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23658,7 +23319,7 @@ Usage: bmux close-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23672,7 +23333,7 @@ Usage: bmux close-active-floating-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23691,7 +23352,7 @@ Options:
       --x <X>                       
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --y <Y>                       
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23708,7 +23369,7 @@ Options:
       --x <X>                       
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --y <Y>                       
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23725,7 +23386,7 @@ Options:
       --x <X>                       
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --y <Y>                       
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23742,7 +23403,7 @@ Options:
       --w <WIDTH>                   
       --h <HEIGHT>                  
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23759,7 +23420,7 @@ Options:
       --w <WIDTH>                   
       --h <HEIGHT>                  
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23776,7 +23437,7 @@ Options:
       --w <WIDTH>                   
       --h <HEIGHT>                  
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23792,7 +23453,7 @@ Options:
       --cells <CELLS>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23808,7 +23469,7 @@ Options:
       --cells <CELLS>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23824,7 +23485,7 @@ Options:
       --cells <CELLS>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23840,7 +23501,7 @@ Options:
       --cells <CELLS>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23856,7 +23517,7 @@ Options:
       --cells <CELLS>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23872,7 +23533,7 @@ Options:
       --cells <CELLS>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23888,7 +23549,7 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
       --z <Z>                       
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23904,7 +23565,7 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
       --z <Z>                       
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23920,7 +23581,7 @@ Options:
       --target <connection_target>  Execute command against a configured target (local or remote)
       --z <Z>                       
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23936,7 +23597,7 @@ Options:
       --layer <LAYER>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23952,7 +23613,7 @@ Options:
       --layer <LAYER>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23968,7 +23629,7 @@ Options:
       --layer <LAYER>               
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
@@ -23981,7 +23642,7 @@ Usage: bmux close-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -23996,7 +23657,7 @@ Usage: bmux close-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -24011,7 +23672,7 @@ Usage: bmux close-floating-pane [OPTIONS] --pane-id <PANE_ID>
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -24025,7 +23686,7 @@ Usage: bmux toggle-floating-panes [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -24039,7 +23700,7 @@ Usage: bmux toggle-floating-panes [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -24053,7 +23714,7 @@ Usage: bmux toggle-floating-panes [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -24068,7 +23729,7 @@ Usage: bmux toggle-pane-floating [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -24083,7 +23744,7 @@ Usage: bmux toggle-pane-floating [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -24098,7 +23759,7 @@ Usage: bmux toggle-pane-floating [OPTIONS]
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --pane-id <PANE_ID>           
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -24112,7 +23773,7 @@ Usage: bmux close-active-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -24126,7 +23787,7 @@ Usage: bmux close-active-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -24140,7 +23801,7 @@ Usage: bmux close-active-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -24154,7 +23815,7 @@ Usage: bmux restart-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -24168,7 +23829,7 @@ Usage: bmux restart-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -24182,7 +23843,7 @@ Usage: bmux restart-pane [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
-  -s, --session <SESSION>           
+  -t, --tab <TAB>                   Name or id of the tab (default: the current one)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
@@ -24419,6 +24080,54 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
+$ bmux activate-tab --help
+exit 0 stdout
+Activate an exact tab across workspaces
+
+Usage: bmux activate-tab [OPTIONS] <CONTEXT_ID>
+
+Arguments:
+  <CONTEXT_ID>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux activate-tab -h
+exit 0 stdout
+Activate an exact tab across workspaces
+
+Usage: bmux activate-tab [OPTIONS] <CONTEXT_ID>
+
+Arguments:
+  <CONTEXT_ID>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help activate-tab
+exit 0 stdout
+Activate an exact tab across workspaces
+
+Usage: bmux activate-tab [OPTIONS] <CONTEXT_ID>
+
+Arguments:
+  <CONTEXT_ID>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
 $ bmux workspace --help
 exit 0 stdout
 Usage: bmux workspace [OPTIONS] [COMMAND]
@@ -24432,7 +24141,7 @@ Commands:
   kill          Remove a workspace
   move-tab      Move a tab into a workspace
   next          Select the next workspace
-  previous      Select the previous workspace
+  prev          Select the previous workspace
   last          Return to the previous workspace
 
 Options:
@@ -24455,7 +24164,7 @@ Commands:
   kill          Remove a workspace
   move-tab      Move a tab into a workspace
   next          Select the next workspace
-  previous      Select the previous workspace
+  prev          Select the previous workspace
   last          Return to the previous workspace
 
 Options:
@@ -24478,7 +24187,7 @@ Commands:
   kill          Remove a workspace
   move-tab      Move a tab into a workspace
   next          Select the next workspace
-  previous      Select the previous workspace
+  prev          Select the previous workspace
   last          Return to the previous workspace
 
 Options:
@@ -24854,11 +24563,11 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux workspace previous --help
+$ bmux workspace prev --help
 exit 0 stdout
 Select the previous workspace
 
-Usage: bmux workspace previous [OPTIONS]
+Usage: bmux workspace prev [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -24867,11 +24576,11 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux workspace previous -h
+$ bmux workspace prev -h
 exit 0 stdout
 Select the previous workspace
 
-Usage: bmux workspace previous [OPTIONS]
+Usage: bmux workspace prev [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -24880,11 +24589,11 @@ Options:
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
 
-$ bmux help workspace previous
+$ bmux help workspace prev
 exit 0 stdout
 Select the previous workspace
 
-Usage: bmux workspace previous [OPTIONS]
+Usage: bmux workspace prev [OPTIONS]
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
@@ -24924,6 +24633,501 @@ exit 0 stdout
 Return to the previous workspace
 
 Usage: bmux workspace last [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux new-workspace --help
+exit 0 stdout
+Create and select a workspace
+
+Usage: bmux new-workspace [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -n, --name <NAME>                 
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux new-workspace -h
+exit 0 stdout
+Create and select a workspace
+
+Usage: bmux new-workspace [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -n, --name <NAME>                 
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help new-workspace
+exit 0 stdout
+Create and select a workspace
+
+Usage: bmux new-workspace [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+  -n, --name <NAME>                 
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux list-workspaces --help
+exit 0 stdout
+List workspaces
+
+Usage: bmux list-workspaces [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux list-workspaces -h
+exit 0 stdout
+List workspaces
+
+Usage: bmux list-workspaces [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help list-workspaces
+exit 0 stdout
+List workspaces
+
+Usage: bmux list-workspaces [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux switch-workspace --help
+exit 0 stdout
+Switch to a workspace
+
+Usage: bmux switch-workspace [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux switch-workspace -h
+exit 0 stdout
+Switch to a workspace
+
+Usage: bmux switch-workspace [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help switch-workspace
+exit 0 stdout
+Switch to a workspace
+
+Usage: bmux switch-workspace [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux rename-workspace --help
+exit 0 stdout
+Rename a workspace
+
+Usage: bmux rename-workspace [OPTIONS] <TARGET> <NAME>
+
+Arguments:
+  <TARGET>  
+  <NAME>    
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux rename-workspace -h
+exit 0 stdout
+Rename a workspace
+
+Usage: bmux rename-workspace [OPTIONS] <TARGET> <NAME>
+
+Arguments:
+  <TARGET>  
+  <NAME>    
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help rename-workspace
+exit 0 stdout
+Rename a workspace
+
+Usage: bmux rename-workspace [OPTIONS] <TARGET> <NAME>
+
+Arguments:
+  <TARGET>  
+  <NAME>    
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux kill-workspace --help
+exit 0 stdout
+Remove a workspace
+
+Usage: bmux kill-workspace [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux kill-workspace -h
+exit 0 stdout
+Remove a workspace
+
+Usage: bmux kill-workspace [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help kill-workspace
+exit 0 stdout
+Remove a workspace
+
+Usage: bmux kill-workspace [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux move-tab-to-workspace --help
+exit 0 stdout
+Move a tab into a workspace
+
+Usage: bmux move-tab-to-workspace [OPTIONS] <CONTEXT_ID> <TARGET>
+
+Arguments:
+  <CONTEXT_ID>  
+  <TARGET>      
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux move-tab-to-workspace -h
+exit 0 stdout
+Move a tab into a workspace
+
+Usage: bmux move-tab-to-workspace [OPTIONS] <CONTEXT_ID> <TARGET>
+
+Arguments:
+  <CONTEXT_ID>  
+  <TARGET>      
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help move-tab-to-workspace
+exit 0 stdout
+Move a tab into a workspace
+
+Usage: bmux move-tab-to-workspace [OPTIONS] <CONTEXT_ID> <TARGET>
+
+Arguments:
+  <CONTEXT_ID>  
+  <TARGET>      
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux next-workspace --help
+exit 0 stdout
+Select the next workspace
+
+Usage: bmux next-workspace [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux next-workspace -h
+exit 0 stdout
+Select the next workspace
+
+Usage: bmux next-workspace [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help next-workspace
+exit 0 stdout
+Select the next workspace
+
+Usage: bmux next-workspace [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux prev-workspace --help
+exit 0 stdout
+Select the previous workspace
+
+Usage: bmux prev-workspace [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux prev-workspace -h
+exit 0 stdout
+Select the previous workspace
+
+Usage: bmux prev-workspace [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help prev-workspace
+exit 0 stdout
+Select the previous workspace
+
+Usage: bmux prev-workspace [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux last-workspace --help
+exit 0 stdout
+Return to the previous workspace
+
+Usage: bmux last-workspace [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux last-workspace -h
+exit 0 stdout
+Return to the previous workspace
+
+Usage: bmux last-workspace [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help last-workspace
+exit 0 stdout
+Return to the previous workspace
+
+Usage: bmux last-workspace [OPTIONS]
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux switch-session --help
+exit 0 stdout
+Go to the tab used last in another session
+
+Usage: bmux switch-session [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux switch-session -h
+exit 0 stdout
+Go to the tab used last in another session
+
+Usage: bmux switch-session [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help switch-session
+exit 0 stdout
+Go to the tab used last in another session
+
+Usage: bmux switch-session [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux rename-session --help
+exit 0 stdout
+Name a session
+
+Usage: bmux rename-session [OPTIONS] <TARGET> <NAME>
+
+Arguments:
+  <TARGET>  
+  <NAME>    
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux rename-session -h
+exit 0 stdout
+Name a session
+
+Usage: bmux rename-session [OPTIONS] <TARGET> <NAME>
+
+Arguments:
+  <TARGET>  
+  <NAME>    
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help rename-session
+exit 0 stdout
+Name a session
+
+Usage: bmux rename-session [OPTIONS] <TARGET> <NAME>
+
+Arguments:
+  <TARGET>  
+  <NAME>    
 
 Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)

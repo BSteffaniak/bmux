@@ -16,7 +16,7 @@ Server-backed terminal multiplexer CLI
 
 **Subcommands:**
 
-- `attach` — Attach to a session by name or UUID
+- `attach` — Attach to a session, or to one of its tabs
 - `server` — Server lifecycle and status tools
 - `logs` — Logging diagnostics and utilities
 - `config` — Configuration management and inspection
@@ -32,7 +32,7 @@ Server-backed terminal multiplexer CLI
 
 ### `bmux attach`
 
-Attach to a session by name or UUID
+Attach to a session, or to one of its tabs
 
 **Usage:** `bmux attach [TARGET] [OPTIONS]`
 
@@ -40,7 +40,7 @@ Attach to a session by name or UUID
 
 | Name | Description | Required |
 |------|-------------|----------|
-| `target` | Session name or UUID | no |
+| `target` | Name or id of a session or a tab | no |
 
 **Options:**
 
@@ -54,8 +54,8 @@ Attach to a session by name or UUID
 | `--web-port` | Browser port (default 8080); zero selects an ephemeral port |  |  |
 | `--web-auth` | Browser access: none (default) or token (opt-in) | `none`, `token` |  |
 | `--web-only` | Attach without terminal input/output; the first browser controls this view's viewport | `true`, `false` |  |
-| `--follow` | Follow target client UUID and attach to its selected session |  |  |
-| `--global` | Keep following across target session switches (requires --follow) | `true`, `false` |  |
+| `--follow` | Follow target client UUID and attach to the tab it shows |  |  |
+| `--global` | Keep following as the target switches tabs and sessions (requires --follow) | `true`, `false` |  |
 
 ### `bmux server`
 
