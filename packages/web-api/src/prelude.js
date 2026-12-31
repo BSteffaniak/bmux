@@ -1884,7 +1884,9 @@
     get title() { return this.getAttribute("title") || ""; }
     set title(v) { this.setAttribute("title", v); }
     get lang() { return this.getAttribute("lang") || ""; }
-    get dir() { return this.getAttribute("dir") || ""; }
+    set lang(v) { this.setAttribute("lang", v); }
+    get dir() { return (this.getAttribute("dir") || "").toLowerCase(); }
+    set dir(v) { this.setAttribute("dir", v); }
     get tabIndex() {
       const v = this.getAttribute("tabindex");
       if (v !== null && /^-?\d+$/.test(v.trim())) return parseInt(v, 10);
@@ -1899,9 +1901,27 @@
     get offsetTop() { const r = clientRect(this); const p = this.offsetParent; return p ? r.top - clientRect(p).top : r.top; }
     get offsetLeft() { const r = clientRect(this); const p = this.offsetParent; return p ? r.left - clientRect(p).left : r.left; }
     get offsetParent() { const b = G.document.body; return this === b ? null : b; }
-    get contentEditable() { return "inherit"; }
+    get contentEditable() {
+      const v = this.getAttribute("contenteditable");
+      if (v === null) return "inherit";
+      return v === "" ? "true" : /^(true|false|plaintext-only)$/i.test(v) ? v.toLowerCase() : "inherit";
+    }
+    set contentEditable(v) {
+      v = String(v).toLowerCase();
+      if (v === "inherit") this.removeAttribute("contenteditable");
+      else if (/^(true|false|plaintext-only)$/.test(v)) this.setAttribute("contenteditable", v);
+      else throw new DOMException("The value provided ('" + v + "') is not one of 'true', 'false', 'plaintext-only', or 'inherit'.", "SyntaxError");
+    }
     get isContentEditable() { return false; }
-    get draggable() { return false; }
+    get draggable() {
+      const v = (this.getAttribute("draggable") || "").toLowerCase();
+      return v === "true" || (v !== "false" && (this.localName === "img" || (this.localName === "a" && this.hasAttribute("href"))));
+    }
+    set draggable(v) { this.setAttribute("draggable", v ? "true" : "false"); }
+    get spellcheck() { return (this.getAttribute("spellcheck") || "").toLowerCase() !== "false"; }
+    set spellcheck(v) { this.setAttribute("spellcheck", v ? "true" : "false"); }
+    get translate() { return (this.getAttribute("translate") || "").toLowerCase() !== "no"; }
+    set translate(v) { this.setAttribute("translate", v ? "yes" : "no"); }
     click() { activateElement(this); }
   }
 
@@ -1936,6 +1956,51 @@
     }
   }
 
+  // Accessors for `names` that share a getter and a setter, which are given the name.
+  function sharedAccessors(cls, names, get, set) {
+    if (B) { B.accessors(cls.prototype, names, "", get, set); return; }
+    for (const name of names) {
+      Object.defineProperty(cls.prototype, name, {
+        get() { return get.call(this, name); },
+        set(v) { set.call(this, name, v); },
+        enumerable: true, configurable: true,
+      });
+    }
+  }
+  // Whole numbers, and what they are without a (valid) attribute when not 0.
+  const NUMBERS = { colSpan: 1, rowSpan: 1, span: 1, start: 1, maxLength: -1, minLength: -1 };
+  function numberGet(name) {
+    const found = /^[\t\n\f\r ]*([+-]?\d+)/.exec(this.getAttribute(name.toLowerCase()) || "");
+    const n = found ? parseInt(found[1], 10) : NaN;
+    const other = name === "size" && this.localName === "input" ? 20 : NUMBERS[name] || 0;
+    if (!(n >= -2147483648 && n <= 2147483647)) return other;
+    // (Only a list counts with negative numbers.)
+    return n < 0 && name !== "start" && name !== "value" ? other : (name === "colSpan" || name === "span") && n === 0 ? 1 : n;
+  }
+  function numberSet(name, v) {
+    v |= 0;
+    if (v < 0 && (name === "maxLength" || name === "minLength")) throw new DOMException("The value provided (" + v + ") is negative.", "IndexSizeError");
+    this.setAttribute(name.toLowerCase(), String(v));
+  }
+  function reflectNumber(cls, names) { sharedAccessors(cls, names, numberGet, numberSet); }
+  function urlGet(name) {
+    const v = this.getAttribute(name.toLowerCase());
+    if (v === null || (v === "" && name !== "formAction")) return "";
+    try { return new URL(v, baseHref()).href; } catch (e) { return v; }
+  }
+  function urlSet(name, v) { this.setAttribute(name.toLowerCase(), v); }
+  function reflectUrl(cls, names) { sharedAccessors(cls, names, urlGet, urlSet); }
+  // `ariaLabel` and the like, `null` without their attribute.
+  const ariaName = (name) => name === "role" ? name : "aria-" + name.slice(4).toLowerCase();
+  function ariaGet(name) { return this.getAttribute(ariaName(name)); }
+  function ariaSet(name, v) { if (v === null || v === undefined) this.removeAttribute(ariaName(name)); else this.setAttribute(ariaName(name), v); }
+  sharedAccessors(Element, ["role", ...("Atomic AutoComplete BrailleLabel BrailleRoleDescription Busy Checked ColCount ColIndex ColIndexText ColSpan "
+    + "Current Description Disabled Expanded HasPopup Hidden Invalid KeyShortcuts Label Level Live Modal MultiLine MultiSelectable "
+    + "Orientation Placeholder PosInSet Pressed ReadOnly Relevant Required RoleDescription RowCount RowIndex RowIndexText RowSpan "
+    + "Selected SetSize Sort ValueMax ValueMin ValueNow ValueText").split(" ").map((name) => "aria" + name)], ariaGet, ariaSet);
+  reflect(HTMLElement, ["accessKey", "autocapitalize", "enterKeyHint", "inputMode", "nonce"]);
+  reflectBool(HTMLElement, ["autofocus"]);
+
   // URL decomposition (`link.pathname`, `link.hash`, ...) of an `href`.
   const URL_PARTS = ["protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"];
   function hyperlinkPartGet(part) { const h = this.getAttribute("href"); if (h === null) return ""; try { return new URL(h, baseHref())[part]; } catch (e) { return ""; } }
@@ -1960,6 +2025,7 @@
   }
   hyperlinkParts(HTMLAnchorElement);
   reflect(HTMLAnchorElement, ["name", "target", "rel", "download", "hreflang", "type"]);
+  reflect(HTMLAnchorElement, ["referrerPolicy", "ping"]);
   htmlClass("a", HTMLAnchorElement);
 
   function formOf(el) {
@@ -2012,8 +2078,12 @@
     get validity() { return { valid: this.checkValidity(), valueMissing: this.required && !this.value }; }
     get willValidate() { return true; }
   }
-  reflect(HTMLInputElement, ["name", "placeholder", "min", "max", "step", "pattern", "accept", "autocomplete", "inputMode"]);
-  reflectBool(HTMLInputElement, ["disabled", "required", "readOnly", "multiple", "autofocus"]);
+  reflect(HTMLInputElement, ["name", "placeholder", "min", "max", "step", "pattern", "accept", "autocomplete"]);
+  reflectBool(HTMLInputElement, ["disabled", "required", "readOnly", "multiple"]);
+  reflect(HTMLInputElement, ["alt", "formMethod", "formEnctype", "formTarget"]);
+  reflectBool(HTMLInputElement, ["formNoValidate"]);
+  reflectNumber(HTMLInputElement, ["maxLength", "minLength", "size", "width", "height"]);
+  reflectUrl(HTMLInputElement, ["src", "formAction"]);
   htmlClass("input", HTMLInputElement);
 
   function uncheckRadioGroup(input) {
@@ -2052,7 +2122,9 @@
     checkValidity() { return !(this.required && !this.value); }
   }
   reflect(HTMLTextAreaElement, ["name", "placeholder", "rows", "cols", "wrap"]);
-  reflectBool(HTMLTextAreaElement, ["disabled", "required", "readOnly", "autofocus"]);
+  reflectBool(HTMLTextAreaElement, ["disabled", "required", "readOnly"]);
+  reflect(HTMLTextAreaElement, ["autocomplete"]);
+  reflectNumber(HTMLTextAreaElement, ["maxLength", "minLength"]);
   htmlClass("textarea", HTMLTextAreaElement);
 
   class HTMLOptionElement extends HTMLElement {
@@ -2124,7 +2196,9 @@
     checkValidity() { return true; }
   }
   reflect(HTMLSelectElement, ["name"]);
-  reflectBool(HTMLSelectElement, ["disabled", "required", "multiple", "autofocus"]);
+  reflectBool(HTMLSelectElement, ["disabled", "required", "multiple"]);
+  reflect(HTMLSelectElement, ["autocomplete"]);
+  reflectNumber(HTMLSelectElement, ["size"]);
   htmlClass("select", HTMLSelectElement);
 
   class HTMLButtonElement extends HTMLElement {
@@ -2136,7 +2210,10 @@
     get labels() { return labelsOf(this); }
   }
   reflect(HTMLButtonElement, ["name"]);
-  reflectBool(HTMLButtonElement, ["disabled", "autofocus"]);
+  reflectBool(HTMLButtonElement, ["disabled"]);
+  reflect(HTMLButtonElement, ["formMethod", "formEnctype", "formTarget"]);
+  reflectBool(HTMLButtonElement, ["formNoValidate"]);
+  reflectUrl(HTMLButtonElement, ["formAction"]);
   htmlClass("button", HTMLButtonElement);
 
   class HTMLFormElement extends HTMLElement {
@@ -2167,6 +2244,11 @@
   }
   reflect(HTMLFormElement, ["name", "target", "enctype"]);
   reflectBool(HTMLFormElement, ["noValidate"]);
+  reflect(HTMLFormElement, ["autocomplete", "rel"]);
+  Object.defineProperties(HTMLFormElement.prototype, {
+    encoding: { get() { return this.enctype; }, set(v) { this.enctype = v; }, enumerable: true, configurable: true },
+    acceptCharset: { get() { return this.getAttribute("accept-charset") || ""; }, set(v) { this.setAttribute("accept-charset", v); }, enumerable: true, configurable: true },
+  });
   htmlClass("form", HTMLFormElement);
 
   function submitForm(form, submitter) {
@@ -2188,8 +2270,12 @@
 
   class HTMLDetailsElement extends HTMLElement {}
   reflectBool(HTMLDetailsElement, ["open"]);
+  reflect(HTMLDetailsElement, ["name"]);
   htmlClass("details", HTMLDetailsElement);
+  const returned = new WeakMap();
   class HTMLDialogElement extends HTMLElement {
+    get returnValue() { return returned.get(this) || ""; }
+    set returnValue(v) { returned.set(this, String(v)); }
     show() { this.setAttribute("open", ""); }
     showModal() { this.setAttribute("open", ""); }
     close(v) { this.removeAttribute("open"); if (v !== undefined) this.returnValue = v; fire(this, new Event("close")); }
@@ -2231,6 +2317,8 @@
     }
   }
   reflect(HTMLImageElement, ["name", "alt", "crossOrigin", "loading", "decoding", "srcset", "sizes"]);
+  reflect(HTMLImageElement, ["fetchPriority", "referrerPolicy", "useMap"]);
+  reflectBool(HTMLImageElement, ["isMap"]);
   htmlClass("img", HTMLImageElement);
   // What waits for images that did not come yet.
   const waitingImages = [];
@@ -2266,6 +2354,7 @@
     }
   }
   reflect(HTMLScriptElement, ["type", "charset", "crossOrigin", "integrity"]);
+  reflect(HTMLScriptElement, ["fetchPriority", "referrerPolicy"]);
   reflectBool(HTMLScriptElement, ["async", "defer", "noModule"]);
   // Inserted scripts run in no order, unless a page asks for one with `async = false`.
   const inOrder = new Set();
@@ -2352,9 +2441,11 @@
   }
 
   class HTMLStyleElement extends HTMLElement { get sheet() { return { cssRules: [], insertRule() { return 0; }, deleteRule() {} }; } }
+  reflect(HTMLStyleElement, ["media", "type"]);
   htmlClass("style", HTMLStyleElement);
   class HTMLLinkElement extends HTMLElement {}
   reflect(HTMLLinkElement, ["rel", "href", "type", "media", "as"]);
+  reflect(HTMLLinkElement, ["crossOrigin", "integrity", "hreflang", "imageSrcset", "imageSizes", "fetchPriority", "referrerPolicy"]);
   htmlClass("link", HTMLLinkElement);
   class HTMLMetaElement extends HTMLElement {}
   reflect(HTMLMetaElement, ["name", "content", "media", "scheme"]);
@@ -2388,8 +2479,12 @@
   class HTMLUListElement extends HTMLElement {}
   htmlClass("ul", HTMLUListElement);
   class HTMLOListElement extends HTMLElement {}
+  reflect(HTMLOListElement, ["type"]);
+  reflectBool(HTMLOListElement, ["reversed"]);
+  reflectNumber(HTMLOListElement, ["start"]);
   htmlClass("ol", HTMLOListElement);
   class HTMLLIElement extends HTMLElement {}
+  reflectNumber(HTMLLIElement, ["value"]);
   htmlClass("li", HTMLLIElement);
   class HTMLDListElement extends HTMLElement {}
   htmlClass("dl", HTMLDListElement);
@@ -2423,12 +2518,15 @@
   htmlClass("picture", HTMLPictureElement);
   class HTMLSourceElement extends HTMLElement {}
   reflect(HTMLSourceElement, ["src", "srcset", "sizes", "type", "media"]);
+  reflectNumber(HTMLSourceElement, ["width", "height"]);
   htmlClass("source", HTMLSourceElement);
   class HTMLTableSectionElement extends HTMLElement {}
   htmlClass("thead tbody tfoot", HTMLTableSectionElement);
   class HTMLTableRowElement extends HTMLElement {}
   htmlClass("tr", HTMLTableRowElement);
   class HTMLTableCellElement extends HTMLElement {}
+  reflect(HTMLTableCellElement, ["headers", "abbr", "scope"]);
+  reflectNumber(HTMLTableCellElement, ["colSpan", "rowSpan"]);
   htmlClass("td th", HTMLTableCellElement);
   class HTMLTemplateElement extends HTMLElement {
     get content() { return wrap(H.contents(this[ID])); }
@@ -2457,6 +2555,144 @@
     }
   }
   htmlClass("iframe", HTMLIFrameElement);
+  reflect(HTMLIFrameElement, ["allow", "width", "height", "loading", "referrerPolicy"]);
+  reflectBool(HTMLIFrameElement, ["allowFullscreen"]);
+  class HTMLTableColElement extends HTMLElement {}
+  reflectNumber(HTMLTableColElement, ["span"]);
+  htmlClass("col colgroup", HTMLTableColElement);
+  class HTMLOptGroupElement extends HTMLElement {}
+  reflect(HTMLOptGroupElement, ["label"]);
+  reflectBool(HTMLOptGroupElement, ["disabled"]);
+  htmlClass("optgroup", HTMLOptGroupElement);
+  class HTMLFieldSetElement extends HTMLElement {
+    get type() { return "fieldset"; }
+    get form() { return this.closest("form"); }
+  }
+  reflect(HTMLFieldSetElement, ["name"]);
+  reflectBool(HTMLFieldSetElement, ["disabled"]);
+  htmlClass("fieldset", HTMLFieldSetElement);
+  class HTMLOutputElement extends HTMLElement {
+    get type() { return "output"; }
+    get form() { return this.closest("form"); }
+    get value() { return this.textContent; }
+    set value(v) { this.textContent = v; }
+  }
+  reflect(HTMLOutputElement, ["name"]);
+  htmlClass("output", HTMLOutputElement);
+  class HTMLDataElement extends HTMLElement {}
+  reflect(HTMLDataElement, ["value"]);
+  htmlClass("data", HTMLDataElement);
+  class HTMLMapElement extends HTMLElement {
+    get areas() { return this.getElementsByTagName("area"); }
+  }
+  reflect(HTMLMapElement, ["name"]);
+  htmlClass("map", HTMLMapElement);
+  class HTMLAreaElement extends HTMLElement {}
+  reflect(HTMLAreaElement, ["alt", "coords", "shape", "target", "rel", "download", "ping", "referrerPolicy"]);
+  reflectUrl(HTMLAreaElement, ["href"]);
+  htmlClass("area", HTMLAreaElement);
+  class HTMLEmbedElement extends HTMLElement {}
+  reflect(HTMLEmbedElement, ["type", "width", "height"]);
+  reflectUrl(HTMLEmbedElement, ["src"]);
+  htmlClass("embed", HTMLEmbedElement);
+  class HTMLObjectElement extends HTMLElement {}
+  reflect(HTMLObjectElement, ["type", "name", "width", "height", "useMap"]);
+  reflectUrl(HTMLObjectElement, ["data"]);
+  htmlClass("object", HTMLObjectElement);
+  // A number of `el`'s attribute, or `other`.
+  const measure = (el, name, other) => { const n = parseFloat(el.getAttribute(name)); return Number.isFinite(n) ? n : other; };
+  const between = (n, low, high) => Math.max(low, Math.min(n, high));
+  const setMeasure = (el, name, v) => {
+    v = Number(v);
+    if (!Number.isFinite(v)) throw new TypeError("The provided double value is non-finite.");
+    el.setAttribute(name, String(v));
+  };
+  class HTMLProgressElement extends HTMLElement {
+    get max() { const n = measure(this, "max", 1); return n > 0 ? n : 1; }
+    set max(v) { if (!(Number(v) <= 0)) setMeasure(this, "max", v); }
+    get value() { return between(measure(this, "value", 0), 0, this.max); }
+    set value(v) { setMeasure(this, "value", v); }
+    get position() { return this.hasAttribute("value") ? this.value / this.max : -1; }
+  }
+  htmlClass("progress", HTMLProgressElement);
+  class HTMLMeterElement extends HTMLElement {
+    get min() { return measure(this, "min", 0); }
+    set min(v) { setMeasure(this, "min", v); }
+    get max() { return Math.max(measure(this, "max", 1), this.min); }
+    set max(v) { setMeasure(this, "max", v); }
+    get value() { return between(measure(this, "value", 0), this.min, this.max); }
+    set value(v) { setMeasure(this, "value", v); }
+    get low() { return between(measure(this, "low", this.min), this.min, this.max); }
+    set low(v) { setMeasure(this, "low", v); }
+    get high() { return between(measure(this, "high", this.max), this.low, this.max); }
+    set high(v) { setMeasure(this, "high", v); }
+    get optimum() { return between(measure(this, "optimum", (this.min + this.max) / 2), this.min, this.max); }
+    set optimum(v) { setMeasure(this, "optimum", v); }
+  }
+  htmlClass("meter", HTMLMeterElement);
+  // Nothing can be played here: a page that asks hears so, and shows what it has instead.
+  class HTMLMediaElement extends HTMLElement {
+    get currentSrc() { return ""; }
+    get paused() { return true; }
+    get ended() { return false; }
+    get seeking() { return false; }
+    get readyState() { return 0; }
+    get networkState() { return this.hasAttribute("src") ? 3 : 0; }
+    get duration() { return NaN; }
+    get error() { return null; }
+    get currentTime() { return 0; }
+    set currentTime(v) {}
+    canPlayType() { return ""; }
+    play() { return Promise.reject(new DOMException("The element has no supported sources.", "NotSupportedError")); }
+    pause() {}
+    load() {}
+  }
+  const mediaState = new WeakMap();
+  const MEDIA = { volume: 1, playbackRate: 1, defaultPlaybackRate: 1 };
+  sharedAccessors(HTMLMediaElement, Object.keys(MEDIA), function (name) {
+    const state = mediaState.get(this);
+    return state && name in state ? state[name] : MEDIA[name];
+  }, function (name, v) {
+    v = Number(v);
+    if (name === "volume" && !(v >= 0 && v <= 1)) throw new DOMException("The volume provided (" + v + ") is outside the range [0, 1].", "IndexSizeError");
+    mediaState.set(this, Object.assign(mediaState.get(this) || {}, { [name]: v }));
+  });
+  Object.defineProperty(HTMLMediaElement.prototype, "muted", {
+    get() { const state = mediaState.get(this); return state && "muted" in state ? state.muted : this.hasAttribute("muted"); },
+    set(v) { mediaState.set(this, Object.assign(mediaState.get(this) || {}, { muted: !!v })); },
+    enumerable: true, configurable: true,
+  });
+  Object.defineProperty(HTMLMediaElement.prototype, "defaultMuted", {
+    get() { return this.hasAttribute("muted"); },
+    set(v) { this.toggleAttribute("muted", !!v); },
+    enumerable: true, configurable: true,
+  });
+  reflect(HTMLMediaElement, ["preload", "crossOrigin"]);
+  reflectBool(HTMLMediaElement, ["controls", "autoplay", "loop"]);
+  reflectUrl(HTMLMediaElement, ["src"]);
+  G.HTMLMediaElement = HTMLMediaElement;
+  class HTMLVideoElement extends HTMLMediaElement {
+    get videoWidth() { return 0; }
+    get videoHeight() { return 0; }
+  }
+  reflectBool(HTMLVideoElement, ["playsInline"]);
+  reflectNumber(HTMLVideoElement, ["width", "height"]);
+  reflectUrl(HTMLVideoElement, ["poster"]);
+  htmlClass("video", HTMLVideoElement);
+  class HTMLAudioElement extends HTMLMediaElement {}
+  htmlClass("audio", HTMLAudioElement);
+  G.Audio = function (src) {
+    const audio = G.document.createElement("audio");
+    audio.preload = "auto";
+    if (src !== undefined) audio.src = src;
+    return audio;
+  };
+  G.Audio.prototype = HTMLAudioElement.prototype;
+  class HTMLTrackElement extends HTMLElement {}
+  reflect(HTMLTrackElement, ["kind", "srclang", "label"]);
+  reflectBool(HTMLTrackElement, ["default"]);
+  reflectUrl(HTMLTrackElement, ["src"]);
+  htmlClass("track", HTMLTrackElement);
   class HTMLUnknownElement extends HTMLElement {}
   G.HTMLUnknownElement = HTMLUnknownElement;
 

@@ -389,3 +389,52 @@ fn observers_hear_what_they_asked_for() {
         );
     }
 }
+
+#[test]
+fn elements_have_the_properties_of_their_attributes() {
+    for engine in engines() {
+        let document = load(engine, "<!DOCTYPE html><p id=at></p>");
+        let missing = eval(
+            &document,
+            r#"
+            const names = {
+              div: "title lang dir hidden accessKey draggable spellcheck autocapitalize enterKeyHint inputMode contentEditable tabIndex nonce translate autofocus role ariaLabel ariaHidden ariaExpanded",
+              a: "referrerPolicy ping", img: "fetchPriority referrerPolicy useMap isMap loading decoding",
+              input: "maxLength minLength size src alt formAction formMethod formNoValidate formTarget width height autofocus inputMode",
+              button: "formAction formMethod autofocus", form: "encoding enctype autocomplete acceptCharset rel", script: "referrerPolicy fetchPriority",
+              link: "crossOrigin integrity hreflang imageSrcset imageSizes referrerPolicy fetchPriority", iframe: "allow allowFullscreen width height loading",
+              video: "src controls autoplay loop muted defaultMuted preload poster width height playsInline crossOrigin volume", textarea: "maxLength minLength autocomplete",
+              select: "size autocomplete", td: "colSpan rowSpan headers abbr", th: "scope", ol: "start reversed type", li: "value", details: "name", dialog: "returnValue open",
+              progress: "value max", meter: "value min max low high optimum", source: "width height", style: "media type", output: "name value", object: "data type name width height",
+              track: "kind src srclang label default", col: "span", optgroup: "label disabled", fieldset: "name disabled", area: "alt coords shape href target rel",
+              data: "value", embed: "src type width height", map: "name", audio: "src loop",
+            };
+            Object.entries(names).flatMap(([tag, all]) => { const el = document.createElement(tag);
+              return all.split(" ").filter((name) => !(name in el)).map((name) => tag + "." + name); }).join(" ")"#,
+        );
+        assert_eq!(missing, "");
+        let values = eval(
+            &document,
+            r#"
+            const make = (tag, set) => Object.assign(document.createElement(tag), set || {});
+            const thrown = (f) => { try { f(); return "none"; } catch (e) { return e.name; } };
+            const td = make("td", { colSpan: 3 }), input = make("input"), li = make("li", { value: -2 });
+            const bar = make("progress", { max: 4, value: 9 }), video = make("video", { src: "a.mp4", muted: true });
+            const p = make("p", { ariaLabel: "x", role: "note" }), label = p.outerHTML;
+            p.ariaLabel = null;
+            [td.outerHTML, td.rowSpan, input.maxLength, input.size, li.value, make("ol").start,
+             thrown(() => { input.maxLength = -5; }), bar.value, bar.position, make("progress").position,
+             video.src, video.getAttribute("src"), video.muted, video.hasAttribute("muted"), video.canPlayType("video/mp4"),
+             label, p.outerHTML, p.ariaLabel, make("div", { lang: "de", draggable: true, contentEditable: "true" }).outerHTML,
+             thrown(() => { p.contentEditable = "maybe"; }), make("img").draggable, make("div").draggable].join("\n")"#,
+        );
+        assert_eq!(
+            values,
+            "<td colspan=\"3\"></td>\n1\n-1\n20\n-2\n1\nIndexSizeError\n4\n1\n-1\n\
+             https://pages.local/a.mp4\na.mp4\ntrue\nfalse\n\n\
+             <p aria-label=\"x\" role=\"note\"></p>\n<p role=\"note\"></p>\n\n\
+             <div lang=\"de\" draggable=\"true\" contenteditable=\"true\"></div>\n\
+             SyntaxError\ntrue\nfalse"
+        );
+    }
+}
