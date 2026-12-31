@@ -402,7 +402,11 @@ keybindings.global."alt+z" = "no-such-secret"
     // The outcome of one is not taken for that of the next.
     press_alt(&first, 'b');
     press_alt(&first, 't');
-    eventually("the profile", || first.shows("active profile: two")).await;
+    // With what the change of profile brings, which would hide it if it came by itself.
+    eventually("the profile", || {
+        first.shows("active profile: two; general.server_timeout: takes effect after a restart")
+    })
+    .await;
     eventually("the mouse given back", || {
         [&first, &second]
             .iter()

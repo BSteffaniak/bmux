@@ -99,8 +99,9 @@ pub struct AttachConfig {
 
 /// What [`AttachConfig::next`] waited for.
 pub enum Next {
-    /// This profile is selected in the file, or why it is not.
-    Switched(Result<String>),
+    /// This profile is selected in the file, and what that changed, if it is read already. Or why
+    /// the profile is not selected.
+    Switched(Result<(String, Option<Update<BmuxConfig>>)>),
     Changed(Update<BmuxConfig>),
 }
 
@@ -109,6 +110,24 @@ pub enum Next {
 pub struct Notice {
     pub text: String,
     pub ttl: Duration,
+}
+
+impl Notice {
+    /// That `profile` is selected, and with it what there is to say about the change it made: one
+    /// after the other, the second would take the place of the first before anybody read it.
+    pub fn selected(profile: &str, change: Option<Self>) -> Self {
+        let text = format!("active profile: {profile}");
+        match change {
+            Some(change) => Self {
+                text: format!("{text}; {}", change.text),
+                ttl: change.ttl,
+            },
+            None => Self {
+                text,
+                ttl: super::super::ATTACH_TRANSIENT_STATUS_TTL,
+            },
+        }
+    }
 }
 
 impl AttachConfig {
@@ -206,7 +225,8 @@ impl AttachConfig {
         if let Some(switching) = &mut self.switching {
             let switched = switching.await;
             self.switching = None;
-            return Next::Switched(switched.context("the switch broke off").flatten());
+            let switched = switched.context("the switch broke off").flatten();
+            return Next::Switched(switched.map(|profile| (profile, self.changes.try_changed())));
         }
         Next::Changed(self.changed().await)
     }
@@ -216,8 +236,7 @@ impl AttachConfig {
     }
 
     /// Select the profile `id` in the configuration file, on a thread of its own: the disk may
-    /// take its time. [`Self::next`] says how it went; the configuration has the profile with its
-    /// next change.
+    /// take its time. [`Self::next`] says how it went, and what changed.
     ///
     /// # Errors
     /// This attachment does not follow a file.

@@ -10042,37 +10042,41 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                 }
             }
             // The configuration files changed: go on with what they say now, or say why not.
-            next = configuration.next() => match next {
-                super::live_config::Next::Changed(update) => {
-                    if update.is_new {
-                        perf_emitter.follow_config(&view_state.config, &update.snapshot);
-                        if let Some(keys) = take_over_configuration(
-                            &update.snapshot,
-                            terminal,
-                            attach_plugins.registry(),
-                            &mut attach_input_processor,
-                            &mut view_state,
-                            &attach_alerts,
-                        )? {
-                            (attach_keymap, attach_help_lines) = keys;
-                        }
-                        attach_plugins.configure(&update.snapshot, &mut view_state);
+            next = configuration.next() => {
+                let (profile, update) = match next {
+                    super::live_config::Next::Changed(update) => (None, Some(update)),
+                    super::live_config::Next::Switched(Ok((profile, update))) => {
+                        view_state.mouse.clear_pointer_gestures();
+                        (Some(profile), update)
                     }
-                    if let Some(notice) = configuration.notice(&update) {
-                        view_state.set_transient_status(notice.text, switchy_time::instant_now(), notice.ttl);
+                    super::live_config::Next::Switched(Err(error)) => {
+                        profile_switch_failed(&error, &mut view_state);
+                        (None, None)
                     }
+                };
+                if let Some(update) = update.as_ref().filter(|update| update.is_new) {
+                    perf_emitter.follow_config(&view_state.config, &update.snapshot);
+                    if let Some(keys) = take_over_configuration(
+                        &update.snapshot,
+                        terminal,
+                        attach_plugins.registry(),
+                        &mut attach_input_processor,
+                        &mut view_state,
+                        &attach_alerts,
+                    )? {
+                        (attach_keymap, attach_help_lines) = keys;
+                    }
+                    attach_plugins.configure(&update.snapshot, &mut view_state);
                 }
-                // The configuration has the profile with its next change.
-                super::live_config::Next::Switched(Ok(profile)) => {
-                    view_state.mouse.clear_pointer_gestures();
-                    view_state.set_transient_status(
-                        format!("active profile: {profile}"),
-                        switchy_time::instant_now(),
-                        ATTACH_TRANSIENT_STATUS_TTL,
-                    );
+                let notice = update.and_then(|update| configuration.notice(&update));
+                let notice = match profile {
+                    Some(profile) => Some(super::live_config::Notice::selected(&profile, notice)),
+                    None => notice,
+                };
+                if let Some(notice) = notice {
+                    view_state.set_transient_status(notice.text, switchy_time::instant_now(), notice.ttl);
                 }
-                super::live_config::Next::Switched(Err(error)) => profile_switch_failed(&error, &mut view_state),
-            },
+            }
             // Output of terminals plugins drive, for the embeds showing them.
             () = terminal_output_wake.notified() => {
                 feed_terminal_outputs(&mut view_state);
