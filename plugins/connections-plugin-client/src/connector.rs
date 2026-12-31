@@ -134,18 +134,19 @@ impl SavedHostConnector {
             relay: known.relay.clone(),
         };
         let compression = load_config(&self.paths)?.behavior.compression.policy();
-        let (stream, path) = open_stream(&manager, &route, CONNECT_TIMEOUT)
+        let (greeted, path) = manager
+            .greet(&route, CONNECT_TIMEOUT, |stream| {
+                BmuxClient::connect_with_bridge_stream(
+                    bmux_ipc::transport::ErasedIpcStream::new(Box::new(stream)),
+                    HELLO_TIMEOUT,
+                    client_name.to_owned(),
+                    known.principal,
+                    ConnectionLocality::Remote(compression),
+                )
+            })
             .await
             .map_err(|error| explain(alias, error))?;
-        let client = match BmuxClient::connect_with_bridge_stream(
-            stream,
-            HELLO_TIMEOUT,
-            client_name.to_owned(),
-            known.principal,
-            ConnectionLocality::Remote(compression),
-        )
-        .await
-        {
+        let client = match greeted {
             Ok(client) => client,
             Err(error) => {
                 // The host closes refused connections right after the handshake.
@@ -171,19 +172,6 @@ impl SavedHostConnector {
         }
         Ok(client)
     }
-}
-
-/// One new bmux stream to `route`, plus the path in use.
-pub async fn open_stream(
-    manager: &ConnectionManager,
-    route: &HostRoute,
-    timeout: Duration,
-) -> Result<(bmux_ipc::transport::ErasedIpcStream, &'static str)> {
-    let (stream, path) = manager.open_stream(route, timeout).await?;
-    Ok((
-        bmux_ipc::transport::ErasedIpcStream::new(Box::new(stream)),
-        path,
-    ))
 }
 
 /// Turn a dial failure into a distinct, actionable message.

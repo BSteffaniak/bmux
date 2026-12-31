@@ -91,9 +91,19 @@ fn session_limits() -> quic::TransportLimits {
     }
 }
 
+/// How long a greeting on a connection from before may stay unanswered until the host is greeted
+/// on a new one as well (see [`ConnectionManager::greet`]). A round trip takes a small part of it.
+const GREETING_PATIENCE: Duration = Duration::from_secs(1);
+
 /// A session stream to a host: one QUIC stream of a plain connection, or a
 /// resumable stream over a link.
 pub type SessionStream = Box<dyn Duplex>;
+
+/// What session streams are opened on.
+enum Carrier {
+    Link(Arc<super::links::HostLink>),
+    Connection(quic::Connection),
+}
 
 /// How to reach one host.
 #[derive(Clone, Debug)]
@@ -599,6 +609,80 @@ impl ConnectionManager {
             }
         }
         unreachable!("loop returns")
+    }
+
+    /// What `route`'s host answers to `greet`, which greets it over a new session stream, and the
+    /// path in use.
+    ///
+    /// A host process that was killed leaves a connection that looks open until
+    /// [`SESSION_IDLE_TIMEOUT`]. The process that took its place does not know the connection, and
+    /// answers nothing on it, to a new stream either. So a host that leaves a greeting unanswered
+    /// on a connection from before is greeted on a new one as well, and the first answer counts:
+    /// `greet` may reach the host twice.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open_stream`]. The inner result is that of `greet`.
+    pub async fn greet<T, E, G>(
+        &self,
+        route: &HostRoute,
+        timeout: Duration,
+        greet: impl Fn(SessionStream) -> G + Send + Sync,
+    ) -> Result<(std::result::Result<T, E>, &'static str)>
+    where
+        G: Future<Output = std::result::Result<T, E>> + Send,
+        T: Send,
+        E: Send,
+    {
+        let attempt = || async {
+            let (stream, path) = self.open_stream(route, timeout).await?;
+            Ok((greet(stream).await, path))
+        };
+        let from_before = self.open_carrier(route).await;
+        let mut first = std::pin::pin!(attempt());
+        let Some(carrier) = from_before else {
+            return first.await;
+        };
+        if let Ok(answer) = rt::time::timeout(GREETING_PATIENCE, &mut first).await {
+            return answer;
+        }
+        switchy_log::debug!(host = %route.host_key.fmt_short(), "connections.greeting.unanswered");
+        match &carrier {
+            Carrier::Link(link) => self.dialer().await?.forget(route, link),
+            Carrier::Connection(connection) => self.forget(route, connection).await,
+        }
+        let mut second = std::pin::pin!(attempt());
+        // The other one may still be answered when one fails.
+        switchy_async::select! {
+            answer = &mut first => match answer {
+                Ok((Ok(_), _)) => answer,
+                failed => match second.await {
+                    Ok((Ok(answer), path)) => Ok((Ok(answer), path)),
+                    _ => failed,
+                },
+            },
+            answer = &mut second => match answer {
+                Ok((Ok(_), _)) => answer,
+                _ => first.await,
+            },
+        }
+    }
+
+    /// What there is open to `route`'s host now, which asks nobody.
+    async fn open_carrier(&self, route: &HostRoute) -> Option<Carrier> {
+        let link = self.dialer.get().and_then(|dialer| dialer.existing(route));
+        if let Some(link) = link.filter(|link| !link.is_closed()) {
+            return Some(Carrier::Link(link));
+        }
+        let connection = self
+            .connections
+            .lock()
+            .await
+            .get(&(route.host_key, Protocol::Session))
+            .cloned();
+        connection
+            .filter(|connection| connection.close_reason().is_none())
+            .map(Carrier::Connection)
     }
 
     /// The links of this process, binding an endpoint for every home after

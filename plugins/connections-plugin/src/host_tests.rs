@@ -210,7 +210,7 @@ async fn echo_once(
     manager: &ConnectionManager,
     fixture: &mut Fixture,
 ) -> Arc<StreamAdmissionBinding> {
-    let (mut stream, path) = crate::connector::open_stream(manager, &route(fixture), HANG_GUARD)
+    let (mut stream, path) = open_stream(manager, &route(fixture), HANG_GUARD)
         .await
         .unwrap();
     assert_eq!(path, "direct");
@@ -464,11 +464,7 @@ async fn a_reset_host_is_a_new_host() {
         let devices = fixture.host.list_devices(&fixture.grants).unwrap();
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].state, DeviceState::Revoked);
-        assert!(
-            crate::connector::open_stream(&manager, &after, HANG_GUARD)
-                .await
-                .is_err()
-        );
+        assert!(open_stream(&manager, &after, HANG_GUARD).await.is_err());
         blocking(|| fixture.host.stop()).unwrap();
     })
     .await;
@@ -540,9 +536,7 @@ async fn a_changed_host_key_is_reported_as_such() {
         let manager = device();
         let mut wrong = route(&fixture);
         wrong.host_key = bmux_plugin_sdk::rt::quic::SecretKey::generate().public();
-        let error = crate::connector::open_stream(&manager, &wrong, HANG_GUARD)
-            .await
-            .unwrap_err();
+        let error = open_stream(&manager, &wrong, HANG_GUARD).await.unwrap_err();
         let explained = crate::connector::explain("desk", error).to_string();
         assert!(explained.contains("different host key"), "{explained}");
         assert!(explained.contains("bmux remote forget desk"));
@@ -613,7 +607,7 @@ async fn open_and_send(
     manager: &ConnectionManager,
     fixture: &Fixture,
 ) -> bmux_ipc::transport::ErasedIpcStream {
-    let (mut stream, _) = crate::connector::open_stream(manager, &route(fixture), HANG_GUARD)
+    let (mut stream, _) = open_stream(manager, &route(fixture), HANG_GUARD)
         .await
         .unwrap();
     let envelope = bmux_ipc::Envelope::new(1, bmux_ipc::EnvelopeKind::Request, b"x".to_vec());
@@ -644,10 +638,9 @@ async fn remote_streams_are_bounded_per_connection_and_in_total() {
             );
         }
         let waiting = tokio::time::timeout(Duration::from_secs(1), async {
-            let (mut stream, _) =
-                crate::connector::open_stream(&first, &route(&fixture), HANG_GUARD)
-                    .await
-                    .unwrap();
+            let (mut stream, _) = open_stream(&first, &route(&fixture), HANG_GUARD)
+                .await
+                .unwrap();
             let envelope =
                 bmux_ipc::Envelope::new(1, bmux_ipc::EnvelopeKind::Request, b"x".to_vec());
             stream.send_envelope(&envelope).await
@@ -688,6 +681,19 @@ async fn remote_streams_are_bounded_per_connection_and_in_total() {
         blocking(|| fixture.host.stop()).unwrap();
     })
     .await;
+}
+
+/// One new bmux stream to `route`, plus the path in use.
+async fn open_stream(
+    manager: &ConnectionManager,
+    route: &HostRoute,
+    timeout: Duration,
+) -> bmux_error::Result<(bmux_ipc::transport::ErasedIpcStream, &'static str)> {
+    let (stream, path) = manager.open_stream(route, timeout).await?;
+    Ok((
+        bmux_ipc::transport::ErasedIpcStream::new(Box::new(stream)),
+        path,
+    ))
 }
 
 fn loopback_transport() -> crate::transport::manager::ClientTransport {
@@ -754,7 +760,7 @@ async fn two_processes_of_one_device_connect_at_once_as_that_device() {
             assert!(refusal(connection).unwrap().contains("revoked"));
         }
         for manager in [&first, &second] {
-            let error = crate::connector::open_stream(manager, &route(&fixture), HANG_GUARD)
+            let error = open_stream(manager, &route(&fixture), HANG_GUARD)
                 .await
                 .unwrap_err();
             let refused = error
@@ -775,7 +781,7 @@ async fn an_unpaired_device_is_refused_on_session_v2() {
     host_scope(async move {
         let fixture = hosting();
         let manager = device();
-        let error = crate::connector::open_stream(&manager, &route(&fixture), HANG_GUARD)
+        let error = open_stream(&manager, &route(&fixture), HANG_GUARD)
             .await
             .unwrap_err();
         let refused = error
@@ -911,6 +917,81 @@ async fn a_host_without_session_v2_is_dialed_as_the_device() {
         // Later dials go straight to `bmux/session/1`.
         manager.forget(&route, &connection).await;
         connection.close(0, b"done");
+        endpoint.close().await;
+    })
+    .await;
+}
+
+/// The connection a killed host process leaves looks open for a while, and nothing answers on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_no_longer_answers_on_a_connection_is_greeted_on_a_new_one() {
+    host_scope(async move {
+        let host_key = bmux_plugin_sdk::rt::quic::SecretKey::generate();
+        let endpoint =
+            bmux_plugin_sdk::rt::quic::Endpoint::bind(&bmux_plugin_sdk::rt::quic::EndpointConfig {
+                alpns: vec![crate::transport::SESSION_ALPN.to_vec()],
+                ..crate::transport::config(
+                    &host_key,
+                    &RelayPolicy::Disabled,
+                    Some("127.0.0.1:0".parse().unwrap()),
+                    &[],
+                )
+            })
+            .await
+            .unwrap();
+        let route = HostRoute {
+            host_key: host_key.public(),
+            addrs: endpoint.bound_sockets(),
+            relay: None,
+        };
+        // Answers each greeting with the number of its connection; on the first connection, only
+        // the first greeting.
+        let host = bmux_plugin_sdk::rt::spawn({
+            let endpoint = endpoint.clone();
+            async move {
+                let mut connections = Vec::new();
+                loop {
+                    let incoming = endpoint.accept().await.unwrap().unwrap();
+                    let Ok(connection) = incoming.accept().await else {
+                        continue;
+                    };
+                    let number = u8::try_from(connections.len()).unwrap();
+                    connections.push(connection.clone());
+                    bmux_plugin_sdk::rt::spawn(async move {
+                        let mut unanswered = Vec::new();
+                        while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+                            let mut greeting = [0; 2];
+                            recv.read_exact(&mut greeting).await.unwrap();
+                            if number > 0 || unanswered.is_empty() {
+                                send.write_all(&[number]).await.unwrap();
+                                send.flush().await.unwrap();
+                            }
+                            unanswered.push((send, recv));
+                        }
+                    });
+                }
+            }
+        });
+        let device_key = bmux_plugin_sdk::rt::quic::SecretKey::generate();
+        let manager = ConnectionManager::separate_process(&device_key, &loopback_transport());
+        let greeted = || async {
+            let greet = |mut stream: crate::transport::manager::SessionStream| async move {
+                stream.write_all(b"hi").await?;
+                stream.flush().await?;
+                stream.read_u8().await
+            };
+            let answer = manager.greet(&route, HANG_GUARD, greet);
+            tokio::time::timeout(HANG_GUARD, answer)
+                .await
+                .expect("the host answers")
+                .unwrap()
+                .0
+                .unwrap()
+        };
+        assert_eq!(greeted().await, 0);
+        assert_eq!(greeted().await, 1, "on a new connection");
+        assert_eq!(greeted().await, 1, "which is the one used from then on");
+        host.abort();
         endpoint.close().await;
     })
     .await;
@@ -1287,7 +1368,7 @@ async fn a_linked_device_streams_over_a_link_until_revoked() {
             link.close_code(),
             Some(u64::from(crate::transport::close::REVOKED))
         );
-        let error = crate::connector::open_stream(&manager, &route(&fixture), HANG_GUARD)
+        let error = open_stream(&manager, &route(&fixture), HANG_GUARD)
             .await
             .map(|_| ())
             .unwrap_err();
