@@ -1233,3 +1233,69 @@ fn what_nobody_waits_for_goes_on_without_the_page() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// What a document is started for is what its first scripts see, and stylesheets that come one
+/// after the other, in another order than theirs, give the page the styles that they give
+/// together.
+#[test]
+fn a_started_document_knows_its_viewport_and_takes_its_sheets_as_they_come() {
+    let viewport = Viewport::new(100, 40);
+    let sheets = [
+        (
+            "a.css",
+            "@layer one, two; p { color: rgb(1, 1, 1); width: 50px }",
+        ),
+        (
+            "b.css",
+            "@layer two { i { width: 20px } } @property --p { syntax: '*'; inherits: false;
+             initial-value: 7px } b { padding-left: var(--p) }",
+        ),
+        (
+            "c.css",
+            "@layer one { i { width: 10px } } * { margin-top: 3px } p { width: 60px }",
+        ),
+        ("d.css", "p { height: 9px } b { --p: 8px }"),
+        (
+            "e.js",
+            "log(innerWidth, ...['p', 'i', 'b'].map((name) => {
+                const style = getComputedStyle(document.querySelector(name));
+                return [style.width, style.height, style.color, style.marginTop,
+                    style.paddingLeft, style.getPropertyValue('--p')].join();
+            }))",
+        ),
+    ];
+    let names = ["a.css", "b.css", "c.css", "d.css"];
+    let links: String = names
+        .iter()
+        .map(|name| format!("<link rel=stylesheet href={name}>"))
+        .collect();
+    let html = format!(
+        "<!doctype html>{links}<p>one</p><i style='display: block'>two</i><b>three</b>{LOG}\
+         <script src=e.js defer></script>"
+    );
+    let logged = |order: &[&'static str]| {
+        let site = Site::new(&sheets, &names);
+        let document = load(&site, &html, true, &[]);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for name in order {
+                    std::thread::sleep(Duration::from_millis(20));
+                    site.release(name);
+                }
+            });
+            assert!(document.start(viewport).unwrap());
+        });
+        settle(&document, is_quiet);
+        log(&document)
+    };
+    let expected = logged(&names);
+    let width = u32::from(viewport.cols) * u32::from(viewport.cell_px.width);
+    assert!(expected.contains(&width.to_string()), "{expected}");
+    for order in [
+        ["d.css", "c.css", "b.css", "a.css"],
+        ["b.css", "d.css", "a.css", "c.css"],
+        ["c.css", "a.css", "d.css", "b.css"],
+    ] {
+        assert_eq!(logged(&order), expected, "{order:?}");
+    }
+}

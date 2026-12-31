@@ -53,12 +53,23 @@ pub fn cell_stylesheet(cell: CellPixels, family: Option<&str>, force_metrics: bo
     } else {
         ("*", String::new())
     };
-    format!(
-        "{all} {{
+    // Without forced metrics the backend takes outlines away itself too: a rule for every
+    // element would give each a style of its own here, where most have the page's.
+    let every = if force_metrics {
+        format!(
+            "{all} {{
 {family}{metrics}  font-variant-ligatures: none !important;
   outline-width: 0 !important;
 }}
-{generated}/* Unstyled text keeps the host's foreground: this sentinel stands for it
+"
+        )
+    } else if family.is_empty() {
+        String::new()
+    } else {
+        format!("{all} {{\n{family}}}\n")
+    };
+    format!(
+        "{every}{generated}/* Unstyled text keeps the host's foreground: this sentinel stands for it
    (see `style::rgba`). */
 :root {{ color: rgb(1, 2, 3); }}
 /* Tables draw one grid: cells keep their own borders without spacing and

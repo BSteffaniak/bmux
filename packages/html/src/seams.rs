@@ -436,6 +436,20 @@ pub trait StyleEngine: Dom {
         let _ = (node, property);
         None
     }
+
+    /// The same without what only a layout tells: a size or a margin is as the style has it
+    /// (`auto`, `50%`). By default [`Self::computed_property`].
+    fn property_before_layout(&mut self, node: NodeId, property: &str) -> Option<String> {
+        self.computed_property(node, property)
+    }
+
+    /// A number that elements have in common only when [`Self::property_before_layout`] is the
+    /// same for them, for every property, until the document changes. `None` when that is not
+    /// known.
+    fn style_identity(&mut self, node: NodeId) -> Option<u64> {
+        let _ = node;
+        None
+    }
 }
 
 /// Layout on the terminal cell grid.

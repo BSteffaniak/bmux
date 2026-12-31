@@ -707,8 +707,16 @@ impl Styles {
         let reached = dom
             .document_element(dom.document())
             .and_then(|root| Hinted::new(dom, root, &self.style_gate))
-            .map_or_default(|root| self.stylist.elements_reached(&root, &rules));
-        self.restyle_these(dom, &reached);
+            .map_or_default(|root| {
+                self.stylist
+                    .invalidate_reached(&root, &rules, &mut self.map)
+            });
+        for bits in reached {
+            self.page_map.invalidate(bits, RestyleHint::SELF);
+            if let Some(element) = Id::from_bits(bits) {
+                dom.mark_for_restyle(element, false);
+            }
+        }
     }
 
     /// Gets the rules of the stylesheets ready that came, for a document that nothing was styled
@@ -975,6 +983,21 @@ impl Styles {
             .or_insert_with(|| assets.allows_inline_in(element, InlineType::Style, nonce, text))
     }
 
+    /// The computed value of a property of an element with `style`, as CSS text (`used`: the
+    /// size it was laid out with, if that is the value).
+    pub fn property(
+        &self,
+        style: &ComputedValues,
+        name: &str,
+        used: Option<f32>,
+    ) -> Option<String> {
+        let name = name.trim();
+        if name.starts_with("--") {
+            return self.stylist.custom_property(style, name);
+        }
+        serialize_property(style, name, used)
+    }
+
     /// Whether linked stylesheets came that the styles were made without.
     pub fn has_arrivals(&self, assets: &AssetLoader) -> bool {
         self.awaited.is_due(|key| assets.is_here(key))
@@ -1145,10 +1168,11 @@ impl Styles {
             let before = pseudo(&PseudoElement::Before);
             let after = pseudo(&PseudoElement::After);
             let marker = if primary.reset.display.is_list_item() {
-                Some(
-                    pseudo(&PseudoElement::Marker)
-                        .unwrap_or_else(|| normalize_pseudo(&primary, cell, cache)),
-                )
+                Some(pseudo(&PseudoElement::Marker).unwrap_or_else(|| {
+                    let mut marker = normalize_pseudo(&primary, cell, cache);
+                    without_outline(&mut marker);
+                    marker
+                }))
             } else {
                 None
             };
@@ -1651,6 +1675,13 @@ fn cell_metrics(style: &mut ComputedValues, cell: CellPixels, cache: &mut Metric
     cache.insert(key, (source, Arc::clone(&style.inherited)));
 }
 
+/// Outlines are not drawn on the cell grid.
+fn without_outline(style: &mut ComputedValues) {
+    if style.reset.outline_width != 0.0 {
+        Arc::make_mut(&mut style.reset).outline_width = 0.0;
+    }
+}
+
 /// A pseudo-element's layout style: cell font metrics.
 fn normalize_pseudo(
     style: &ComputedValues,
@@ -1764,6 +1795,7 @@ fn normalize(
     let (width, height) = (f32::from(cell.width), f32::from(cell.height));
     let mut out = style.clone();
     cell_metrics(&mut out, cell, cache);
+    without_outline(&mut out);
     if on_grid(style, cell, body) {
         return (out, [false; 4], None);
     }
@@ -2311,9 +2343,6 @@ pub fn serialize_property(
 ) -> Option<String> {
     let r = &style.reset;
     let property = property.trim().to_ascii_lowercase();
-    if property.starts_with("--") {
-        return style.custom_property(&property);
-    }
     if let Some(used) = used {
         return Some(px(used));
     }

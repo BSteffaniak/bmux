@@ -194,8 +194,15 @@ impl Hosted {
             if has_styles && !self.loading.scripts_unfinished && !self.awaits_source() {
                 return;
             }
-            if !has_styles && let Some(viewport) = viewport {
-                self.page.borrow_mut().prepare_styles(viewport);
+            // What will be done when it is shown is done while it waits.
+            if let Some(viewport) = viewport {
+                let mut page = self.page.borrow_mut();
+                if !has_styles {
+                    page.prepare_styles(viewport);
+                } else if page.needs_layout() {
+                    // (The layout that shows it says what went wrong.)
+                    let _ = page.layout(viewport);
+                }
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() || !self.assets.wait_for_arrival(seen, left) {
@@ -659,6 +666,18 @@ impl Document {
     /// * The engine has crashed.
     pub fn scripts_running(&self) -> Result<bool, HtmlError> {
         self.with_page(|hosted| hosted.script.is_some())
+    }
+
+    /// Starts the document, which will be shown in `viewport`: gives what loads beside it a
+    /// moment to come, and runs the scripts that can run, as the first use of it does (which
+    /// knows of no viewport, except for [`Self::layout`]). Returns whether its scripts are
+    /// running ([`Self::scripts_running`]).
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn start(&self, viewport: Viewport) -> Result<bool, HtmlError> {
+        self.run(Some(viewport), |hosted| hosted.script.is_some())
     }
 
     /// Activations scripts requested outside [`Self::dispatch`] (from timers,

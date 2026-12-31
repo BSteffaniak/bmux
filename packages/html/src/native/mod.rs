@@ -219,6 +219,8 @@ pub struct NativePage {
     dispatches: BTreeMap<u64, (bmux_dom::Dispatcher, bmux_dom::Event)>,
     next_dispatch: u64,
     laid: Option<Laid>,
+    /// The most stylesheets that the document waited for at a time, before it was laid out.
+    most_awaited: usize,
     /// What the latest layout showed: DOM version, style generation, image loads, viewport.
     laid_key: Option<(u64, u64, u64, Viewport)>,
     /// The latest print's pages kept for drawing them in pixels (until the next print or
@@ -354,6 +356,7 @@ impl NativePage {
             dispatches: BTreeMap::new(),
             next_dispatch: 1,
             laid: None,
+            most_awaited: 0,
             laid_key: None,
             printed: Vec::new(),
             viewport: Viewport::new(80, 24),
@@ -2706,6 +2709,21 @@ impl StyleEngine for NativePage {
             .set_attribute(node, "style", &declarations.join(" "))
     }
 
+    fn property_before_layout(&mut self, node: NodeId, property: &str) -> Option<String> {
+        let id = self.id(node)?;
+        self.restyle(self.viewport);
+        let style = Arc::clone(self.styles.cascaded(&self.native.dom, id)?);
+        self.styles.property(&style, property, None)
+    }
+
+    fn style_identity(&mut self, node: NodeId) -> Option<u64> {
+        let id = self.id(node)?;
+        self.restyle(self.viewport);
+        let style = self.styles.cascaded(&self.native.dom, id)?;
+        // (The styles are kept until the next restyle: no other is at the address.)
+        u64::try_from(Arc::as_ptr(style).addr()).ok()
+    }
+
     fn computed_property(&mut self, node: NodeId, property: &str) -> Option<String> {
         let id = self.id(node)?;
         let property_lower = property.trim().to_ascii_lowercase();
@@ -2771,7 +2789,7 @@ impl StyleEngine for NativePage {
         } else {
             None
         };
-        style::serialize_property(&style, property, used)
+        self.styles.property(&style, property, used)
     }
 }
 
@@ -3191,6 +3209,13 @@ impl Page for NativePage {
             &self.assets,
             viewport,
         );
+        // What is styled with half of the stylesheets is mostly right: those that follow
+        // only change the elements that their rules are for.
+        let awaited = self.assets.outstanding(bmux_web_fetch::Destination::Style);
+        self.most_awaited = self.most_awaited.max(awaited);
+        if awaited * 2 <= self.most_awaited && !self.is_held {
+            self.restyle(viewport);
+        }
     }
 
     fn tick(&mut self, _now: Duration) -> Dirty {
