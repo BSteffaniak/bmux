@@ -4380,6 +4380,12 @@ struct NativeAttachment {
 }
 
 impl NativeAttachment {
+    /// Takes what panes copy, which [`Self::output`] does each time. A refused copy shows a
+    /// message, and taking that down later wakes an attachment that is otherwise idle.
+    async fn with_clipboard() -> Self {
+        Self::start(|_| Ok(None)).await
+    }
+
     async fn start(
         clipboard: impl FnMut(NativeClipboardRequest) -> Result<Option<String>> + Send + 'static,
     ) -> Self {
@@ -4997,7 +5003,7 @@ async fn a_view_is_drawn_when_something_says_that_it_is_seen() {
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_window_that_only_seems_hidden_is_drawn_now_and_then_if_there_is_news() {
     use bmux_clients_plugin_api::clients_view_visibility_v1::client::SetViewVisibleRequest;
-    let attachment = NativeAttachment::start(no_clipboard).await;
+    let attachment = NativeAttachment::with_clipboard().await;
     attachment.output(1, "seen").await;
     eventually("the view", || attachment.shows().1.contains("seen")).await;
     attachment.send(NativeAttachEvent::Visibility {
@@ -5036,7 +5042,7 @@ async fn a_window_that_only_seems_hidden_is_drawn_now_and_then_if_there_is_news(
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_window_sleeps_shown_hidden_and_on_a_new_connection() {
-    let attachment = NativeAttachment::start(no_clipboard).await;
+    let attachment = NativeAttachment::with_clipboard().await;
     attachment.settle().await;
     let passes = idle_passes(&attachment.watch.passes, "a window").await;
     assert!(passes <= 2, "{passes}");
