@@ -4,17 +4,14 @@
 //! Looking changes nothing. No server is started, stopped or asked to do anything but tell.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use bmux_contexts_plugin_api::contexts_state::{self, ContextSummary};
 use bmux_error::{Context as _, Result};
-use bmux_pane_runtime_plugin_api::{pane_runtime_readiness_v1, pane_runtime_state};
-use bmux_sessions_plugin_api::sessions_state;
+use bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1;
 use bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope;
-use bmux_start_screen::{Color, Pane, Picture, Text};
-use bmux_tabs_plugin_api::tabs_catalog_v1;
-use bmux_workspaces_plugin_api::whole_sessions_state_v1;
+use bmux_start_screen::{Pane, Picture};
+use bmux_start_sessions::{Arrangement, Open, Tab, USUAL, Whole, grouped, program_name};
 use serde::Deserialize;
 use switchy_uuid::Uuid;
 
@@ -24,15 +21,8 @@ use crate::runtime_selection::ManagedTargetIdentity;
 
 /// How long one server may take to answer: a hung one must not hold up the others' sessions.
 const ANSWER: Duration = Duration::from_millis(1500);
-/// How many tabs of a session are asked what they show; no more are ever seen at once. Of the
-/// others it is only known what runs in them.
-const READ: usize = 6;
 /// The file in which every build's server saves its layout.
 const SAVED: &str = "bmux-managed-snapshots-v1.json";
-/// The attribute of a context that says which panes it shows.
-pub(crate) const BACKED_BY: &str = "bmux.session_id";
-/// A picture's size where nobody said how large the session was.
-const USUAL: (u16, u16) = (120, 36);
 
 /// Where a session is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,55 +42,24 @@ pub enum Home {
     },
 }
 
-/// A session one could go to: everything open together, or that was when its server saved it. It
-/// has at least one tab. A server can have several.
+/// A session one could go to and where it is.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
     pub home: Home,
-    /// What somebody named it.
-    pub name: Option<String>,
-    /// In their order, those of a workspace together.
-    pub tabs: Vec<Tab>,
+    pub open: Open,
 }
 
-impl Found {
-    /// The tab used last, where one goes on.
-    ///
-    /// # Panics
-    /// There is no tab, which nobody finds.
-    #[must_use]
-    pub fn front(&self) -> &Tab {
-        let front = self.tabs.iter().min_by_key(|tab| tab.later);
-        front.expect("a session has a tab")
-    }
-
-    #[must_use]
-    pub fn has(&self, tab: Uuid) -> bool {
-        self.tabs.iter().any(|known| known.id == tab)
-    }
-
-    /// When any of it was used last, in milliseconds of the epoch, if that was noted.
-    #[must_use]
-    pub fn used(&self) -> Option<u64> {
-        self.tabs.iter().filter_map(|tab| tab.used).max()
+impl std::ops::Deref for Found {
+    type Target = Open;
+    fn deref(&self) -> &Open {
+        &self.open
     }
 }
 
-/// A tab of a session, by the id of what runs in it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Tab {
-    pub id: Uuid,
-    pub workspace: Option<String>,
-    pub name: Option<String>,
-    /// How many tabs were used after it.
-    pub later: usize,
-    /// Where its focused pane is, or its first one.
-    pub cwd: Option<PathBuf>,
-    /// When it was used last, in milliseconds of the epoch, if that was noted.
-    pub used: Option<u64>,
-    /// How many windows show it now.
-    pub clients: u32,
-    pub picture: Picture,
+impl std::ops::DerefMut for Found {
+    fn deref_mut(&mut self) -> &mut Open {
+        &mut self.open
+    }
 }
 
 /// A server that runs.
@@ -110,35 +69,6 @@ pub struct Server {
     pub identity: Option<ManagedTargetIdentity>,
     /// None where nothing is open.
     pub sessions: Vec<Found>,
-}
-
-/// Which workspaces go together on a server, by its own account.
-struct Whole {
-    name: Option<String>,
-    workspaces: Vec<Uuid>,
-}
-
-/// The sessions that `tabs`, each with its workspace, belong to. All are one where nobody tells
-/// of several: older servers have no others.
-fn grouped(home: &Home, wholes: &[Whole], tabs: Vec<(Option<Uuid>, Tab)>) -> Vec<Found> {
-    let mut found: Vec<(usize, Found)> = Vec::new();
-    for (workspace, tab) in tabs {
-        let mut all = wholes.iter();
-        let of = workspace.and_then(|id| all.position(|whole| whole.workspaces.contains(&id)));
-        let of = of.unwrap_or(0);
-        match found.iter_mut().find(|(at, _)| *at == of) {
-            Some((_, session)) => session.tabs.push(tab),
-            None => found.push((
-                of,
-                Found {
-                    home: home.clone(),
-                    name: wholes.get(of).and_then(|whole| whole.name.clone()),
-                    tabs: vec![tab],
-                },
-            )),
-        }
-    }
-    found.into_iter().map(|(_, session)| session).collect()
 }
 
 /// The sessions of every running companion of the installation that `roots` belong to, and of
@@ -207,172 +137,19 @@ async fn ask(roots: &RuntimeRoots, arranged: &BTreeMap<Uuid, Arrangement>) -> Re
         Ok::<_, bmux_error::Error>((identity.artifact_set_sha256.clone(), identity.target_id()?))
     };
     let build = identity.as_ref().map(build).transpose()?;
-    // Those used last come first.
-    let contexts = contexts_state::client::list_contexts(&mut client).await?;
-    // Every tab in its order. An older server may not tell; it has them all the same.
-    let places = tabs_catalog_v1::client::list_tabs(&mut client).await;
-    let places = places.ok().and_then(Result::ok).unwrap_or_default();
-    let wholes = whole_sessions_state_v1::client::list_sessions(&mut client).await;
-    let wholes = wholes.ok().and_then(Result::ok).unwrap_or_default();
-    let wholes = wholes.into_iter().map(|whole| Whole {
-        name: whole.name,
-        workspaces: whole.workspace_ids,
-    });
-    let wholes: Vec<_> = wholes.collect();
-    let mut tabs = Vec::new();
-    for session in sessions_state::client::list_sessions(&mut client).await? {
-        let holds = |context: &ContextSummary| {
-            context.attributes.get(BACKED_BY) == Some(&session.id.to_string())
-        };
-        let later = contexts.iter().position(holds);
-        let context = later.map(|at| &contexts[at]);
-        let place = context.and_then(|context| {
-            let id = context.id.to_string();
-            places.iter().position(|place| place.id == id)
-        });
-        let later = later.unwrap_or(contexts.len());
-        let listed = pane_runtime_state::client::list_panes(&mut client, Some(session.id)).await?;
-        let panes = listed.map(|listed| listed.panes).unwrap_or_default();
-        let focused = panes.iter().find(|pane| pane.focused).or(panes.first());
-        let cwd = focused.and_then(|pane| pane.cwd.clone());
-        let mut shown = Vec::new();
-        for pane in &panes {
-            let text = if later < READ {
-                pane_runtime_state::client::pane_screen_text(&mut client, session.id, pane.id)
-                    .await?
-                    .map(|screen| screen.text)
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
-            let program = pane.active_command.as_deref().unwrap_or(&pane.shell);
-            shown.push(Shown {
-                id: pane.id,
-                program: program_name(program),
-                text,
-            });
-        }
-        let tab = Tab {
-            id: session.id,
-            workspace: place.map(|at| places[at].workspace.clone()),
-            name: context
-                .and_then(|context| context.name.clone())
-                .or(session.name),
-            later,
-            cwd: cwd.map(PathBuf::from),
-            used: None,
-            clients: session.client_count,
-            picture: arranged
-                .get(&session.id)
-                .and_then(|arranged| arranged.picture(&shown))
-                .unwrap_or_else(|| beside(&shown)),
-        };
-        // What has no place comes last.
-        tabs.push((place.unwrap_or(usize::MAX), tab));
-    }
-    tabs.sort_by_key(|(place, _)| *place);
     let home = Home::Running {
         build,
         roots: roots.clone(),
     };
-    let tabs = tabs.into_iter().map(|(place, tab)| {
-        let place = places.get(place);
-        (place.map(|place| place.workspace_id), tab)
+    let sessions = bmux_start_sessions::tell(&mut client, arranged).await?;
+    let sessions = sessions.into_iter().map(|open| Found {
+        home: home.clone(),
+        open,
     });
     Ok(Server {
         identity,
-        sessions: grouped(&home, &wholes, tabs.collect()),
+        sessions: sessions.collect(),
     })
-}
-
-/// A pane of a session that runs.
-struct Shown {
-    id: Uuid,
-    program: String,
-    text: String,
-}
-
-impl Shown {
-    fn pane(&self, [column, row, columns, rows]: [u16; 4]) -> Pane {
-        Pane {
-            column,
-            row,
-            columns,
-            rows,
-            program: self.program.clone(),
-            text: lines(&self.text, columns, rows),
-            cursor: None,
-        }
-    }
-}
-
-/// Where a session's panes stand: column, row, columns and rows of each.
-struct Arrangement {
-    columns: u16,
-    rows: u16,
-    panes: Vec<(Uuid, [u16; 4])>,
-}
-
-impl Arrangement {
-    /// The session with what is in its panes now, unless it has others than when this was saved.
-    fn picture(&self, shown: &[Shown]) -> Option<Picture> {
-        let same = self.panes.len() == shown.len();
-        let place = |shown: &Shown| {
-            let mut panes = self.panes.iter();
-            Some(shown.pane(panes.find(|(id, _)| *id == shown.id)?.1))
-        };
-        let panes: Option<Vec<_>> = shown.iter().map(place).collect();
-        Some(Picture {
-            columns: self.columns,
-            rows: self.rows,
-            panes: panes.filter(|_| same)?,
-        })
-    }
-}
-
-/// Panes whose arrangement is not known, side by side in rows of at most three.
-fn beside(panes: &[Shown]) -> Picture {
-    let (columns, rows) = USUAL;
-    let across = u16::try_from(panes.len().clamp(1, 3)).unwrap_or(1);
-    let down = u16::try_from(panes.len().div_ceil(3).max(1)).unwrap_or(1);
-    let (width, height) = (columns / across, (rows / down).max(1));
-    let shown = (0_u16..)
-        .zip(panes)
-        .map(|(at, pane)| pane.pane([at % across * width, at / across * height, width, height]));
-    Picture {
-        columns,
-        rows,
-        panes: shown.collect(),
-    }
-}
-
-/// The last lines of `text` that fit, as a shell shows them.
-fn lines(text: &str, columns: u16, rows: u16) -> Vec<Text> {
-    let all: Vec<&str> = text.trim_end().lines().collect();
-    let room = usize::from(rows.saturating_sub(1));
-    let kept = &all[all.len().saturating_sub(room)..];
-    let wide = usize::from(columns.saturating_sub(2));
-    let shown = (0_u16..)
-        .zip(kept)
-        .filter(|(_, line)| !line.trim().is_empty());
-    shown
-        .map(|(row, line)| Text {
-            column: 1,
-            row,
-            text: line.chars().take(wide).collect(),
-            color: Color(201, 209, 217),
-        })
-        .collect()
-}
-
-/// `command` without where it is and what it was given.
-fn program_name(command: &str) -> String {
-    let first = command.split_whitespace().next().unwrap_or(command);
-    let name = Path::new(first).file_name();
-    name.map_or_else(
-        || first.to_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    )
 }
 
 #[derive(Deserialize)]
@@ -612,7 +389,12 @@ fn layout(envelope: &CombinedSnapshotEnvelope, home: &Home) -> Option<Vec<Found>
         let workspace = workspaces.get(workspace);
         (workspace.map(|workspace| workspace.id), tab)
     });
-    Some(grouped(home, &wholes(&workspaces), tabs.collect()))
+    let sessions = grouped(&wholes(&workspaces), tabs.collect());
+    let sessions = sessions.into_iter().map(|open| Found {
+        home: home.clone(),
+        open,
+    });
+    Some(sessions.collect())
 }
 
 /// The sessions of saved workspaces.
@@ -757,10 +539,6 @@ mod tests {
 
     #[test]
     fn a_server_has_as_many_sessions_as_its_workspaces_belong_to() {
-        let home = Home::Saved {
-            target: "a".into(),
-            roots: RuntimeRoots::from_root(std::env::temp_dir().join("bterm-wholes")).unwrap(),
-        };
         let tab = |at: u128, workspace: u128| {
             let tab = Tab {
                 id: id(at),
@@ -784,7 +562,7 @@ mod tests {
         .unwrap();
         let tabs = vec![tab(10, 0), tab(11, 1), tab(12, 2), tab(13, 3)];
         let told = |wholes: &[Whole]| -> Vec<(Option<String>, Vec<u128>)> {
-            grouped(&home, wholes, tabs.clone())
+            grouped(wholes, tabs.clone())
                 .into_iter()
                 .map(|found| {
                     let tabs = found.tabs.iter().map(|tab| tab.id.as_u128());
@@ -979,37 +757,5 @@ mod tests {
         let root = bmux_test_tmp::FixtureDir::create("bterm-sessions-none").unwrap();
         let roots = RuntimeRoots::from_root(root.path().to_path_buf()).unwrap();
         assert!(saved(&roots, SCOPE, &BTreeSet::new()).unwrap().is_empty());
-    }
-
-    #[test]
-    fn panes_that_run_stand_where_they_were_saved_unless_there_are_others_now() {
-        let shown = |at: u128| Shown {
-            id: id(at),
-            program: "nvim".into(),
-            text: "text".into(),
-        };
-        let saved = Arrangement {
-            columns: 100,
-            rows: 40,
-            panes: vec![(id(1), [0, 0, 30, 40]), (id(2), [30, 0, 70, 40])],
-        };
-        let picture = saved.picture(&[shown(2), shown(1)]).unwrap();
-        assert_eq!((picture.columns, picture.rows), (100, 40));
-        assert_eq!(
-            (picture.panes[0].column, picture.panes[0].columns),
-            (30, 70)
-        );
-        assert!(saved.picture(&[shown(1)]).is_none());
-        assert!(saved.picture(&[shown(1), shown(3)]).is_none());
-    }
-
-    #[test]
-    fn long_output_shows_its_end() {
-        let text = lines("one\ntwo\n\nthree and more\n\n", 7, 4);
-        let shown: Vec<_> = text
-            .iter()
-            .map(|text| (text.row, text.text.as_str()))
-            .collect();
-        assert_eq!(shown, [(0, "two"), (2, "three")]);
     }
 }

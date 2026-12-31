@@ -123,7 +123,7 @@ fn start(
     let managed = request.is_managed();
     // The window opens while this goes on, and shows how far it is.
     let captured = configuration.clone();
-    let memory = crate::start_memory::StartMemory::path(&configuration.inputs.paths.state_dir);
+    let memory = bmux_start_sessions::StartMemory::path(&configuration.inputs.paths.state_dir);
     let seen_before = memory.exists();
     let new_window = arguments.another_window();
     // Whoever says what to open is not asked.

@@ -77,6 +77,11 @@ impl Idle {
             configure(&idle.root),
         )
         .expect("write the configuration");
+        std::fs::write(
+            idle.root.join("inner/state/start.json"),
+            r#"{"on_launch": "continue"}"#,
+        )
+        .expect("write it");
         // One that does not come back whole, so that there is something to tell whoever attaches.
         let saved = idle.saved();
         std::fs::create_dir_all(&saved).expect("create the snapshot's directory");

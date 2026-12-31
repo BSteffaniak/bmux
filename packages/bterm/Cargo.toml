@@ -38,6 +38,7 @@ bmux_pane_runtime_plugin_api = { workspace = true }
 bmux_sessions_plugin_api     = { workspace = true }
 bmux_snapshot_plugin_api     = { workspace = true }
 bmux_start_screen            = { workspace = true }
+bmux_start_sessions          = { workspace = true }
 bterm_start_scenes           = { workspace = true }
 bmux_contexts_plugin_api     = { workspace = true }
 bmux_tabs_plugin_api         = { workspace = true }

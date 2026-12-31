@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use bmux_config::{BmuxConfig, ConfigFamily, ConfigScopeTarget, ConfigSource};
 use bmux_error::{Context as _, Result, ensure};
+use bmux_start_sessions::OnLaunch;
 use serde::{Deserialize, Serialize};
 use switchy_digest::Sha256;
 
@@ -540,20 +541,6 @@ pub struct StartConfiguration {
     /// The start screen's scene, by name, or `random` for another one each time. Without it, the
     /// one that was switched to last.
     pub scene: Option<String>,
-}
-
-/// What a launch does.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum OnLaunch {
-    /// Show the start screen.
-    Ask,
-    /// Go on in the session used last: one that runs, else a saved one.
-    Continue,
-    /// Bring back the session saved last.
-    Saved,
-    /// Start a new session.
-    Fresh,
 }
 
 impl StartConfiguration {

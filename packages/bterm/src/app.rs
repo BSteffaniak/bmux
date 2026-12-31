@@ -24,9 +24,9 @@ mod pane_binding;
 mod pointer;
 mod recovery;
 mod shader_turn;
-mod startup;
 mod start;
 mod start_view;
+mod startup;
 mod startup_screen;
 mod telemetry;
 mod worker;
@@ -705,8 +705,15 @@ impl<W: AttachWorker> Application<W> {
             let seen = self.start_seen_before || self.start.is_some();
             self.start = Some(start_view::StartView::new(screen, seen, now));
         }
-        let ready = self.output.as_ref().is_some_and(NativeOutputReceiver::waiting);
-        if self.start.as_ref().is_some_and(|start| start.done(ready, now)) {
+        let ready = self
+            .output
+            .as_ref()
+            .is_some_and(NativeOutputReceiver::waiting);
+        if self
+            .start
+            .as_ref()
+            .is_some_and(|start| start.done(ready, now))
+        {
             self.start = None;
             startup_timing::mark("start_screen_done");
         }

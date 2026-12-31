@@ -510,6 +510,11 @@ impl<'a> NestedBmux<'a> {
             ));
         }
         std::fs::write(root.join("config/bmux.toml"), config).expect("write nested config");
+        std::fs::write(
+            root.join("state/start.json"),
+            r#"{"on_launch": "continue"}"#,
+        )
+        .expect("write it");
         let nested = Self { home, env };
 
         let bmux = stable_executable::cargo_bin(env!("CARGO_BIN_EXE_bmux"));

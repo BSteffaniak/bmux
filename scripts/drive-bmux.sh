@@ -78,6 +78,8 @@ start() {
     mkdir -m 700 "$STATE/$dir"
   done
   write_clipboard_commands
+  # Straight into a session; `-- --start-screen` shows the start screen.
+  echo '{"on_launch": "continue"}' >"$STATE/state/start.json"
   if [[ -n "$config" ]]; then
     cp "$config" "$STATE/config/bmux.toml"
   fi

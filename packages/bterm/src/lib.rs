@@ -22,7 +22,6 @@ pub mod runtime_launch;
 pub mod runtime_paths;
 pub mod runtime_selection;
 pub mod sessions;
-pub mod start_memory;
 mod startup_timing;
 pub mod typography;
 pub mod window;

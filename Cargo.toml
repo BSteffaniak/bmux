@@ -165,6 +165,8 @@ members = [
     "packages/text",
     "packages/dom",
     "packages/start-screen",
+    "packages/start-screen-cells",
+    "packages/start-sessions",
     "packages/svg",
     "packages/layout",
     "packages/js",
@@ -497,6 +499,8 @@ bmux_session_state = { version = "0.0.1-alpha.5", default-features = false, path
 bmux_session_terminal = { version = "0.0.1-alpha.5", default-features = false, path = "packages/session-terminal" }
 bmux_shader_control = { version = "0.0.1-alpha.5", default-features = false, path = "packages/shader-control" }
 bmux_start_screen = { version = "0.0.1-alpha.5", default-features = false, path = "packages/start-screen" }
+bmux_start_screen_cells = { version = "0.0.1-alpha.5", default-features = false, path = "packages/start-screen-cells" }
+bmux_start_sessions = { version = "0.0.1-alpha.5", default-features = false, path = "packages/start-sessions" }
 bmux_shader_graph = { version = "0.0.1-alpha.5", default-features = false, path = "packages/shader-graph" }
 bmux_share_relay = { version = "0.0.1-alpha.5", default-features = false, path = "packages/share-relay" }
 bmux_simvar_tui = { version = "0.0.1-alpha.5", default-features = false, path = "packages/simvar-tui" }

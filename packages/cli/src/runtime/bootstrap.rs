@@ -39,18 +39,24 @@ use super::{
 use crate::runtime::diagnostics_layer::OperationalDiagnosticsLayer;
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct DefaultAttachOptions;
+pub(super) struct DefaultAttachOptions {
+    /// Ask, whatever a start was set to always do.
+    pub start_screen: bool,
+}
 
 #[allow(clippy::too_many_lines)] // Default attach bootstrap is a linear lifecycle; splitting would obscure cleanup ordering.
 pub(super) async fn run_default_server_attach(
-    _options: DefaultAttachOptions,
+    options: DefaultAttachOptions,
     connection_context: ConnectionContext<'_>,
 ) -> Result<u8> {
     switchy_log::info!("attach.bootstrap.default_start");
-    if let Ok(config) = BmuxConfig::load() {
+    let settings = if let Ok(config) = BmuxConfig::load() {
         super::priority::apply_process_interactive_priority(&config.performance.scheduling);
         super::render_cli::limit_simd(&config.rendering);
-    }
+        config.start
+    } else {
+        bmux_config::StartConfig::default()
+    };
     // Bare `bmux` attaches locally unless `--target` is given explicitly;
     // `BMUX_TARGET` and `connections.default_target` do not redirect it.
     let attach_connection_context = connection_context
@@ -87,7 +93,10 @@ pub(super) async fn run_default_server_attach(
         // remote host runs its own build.
         selected.connect("bmux-cli-default-attach").await?
     };
-    let target = resolve_default_attach_target(&mut client).await?;
+    let Some(target) = super::start::choose(&mut client, &settings, options.start_screen).await?
+    else {
+        return Ok(0);
+    };
     switchy_log::info!(session_id = %target, "attach.bootstrap.target_resolved");
     let target = target.to_string();
     // A connector-backed client reconnects through its connector.
@@ -219,7 +228,9 @@ pub(super) async fn resolve_default_attach_target(client: &mut BmuxClient) -> Re
 /// `BmuxClient::invoke_service_raw`. Replaces the deprecated
 /// `BmuxClient::list_sessions` convenience method that predated the
 /// typed plugin contract.
-async fn typed_list_sessions_for_bootstrap(client: &mut BmuxClient) -> Result<Vec<SessionSummary>> {
+pub(super) async fn typed_list_sessions_for_bootstrap(
+    client: &mut BmuxClient,
+) -> Result<Vec<SessionSummary>> {
     sessions_state::client::list_sessions(client)
         .await
         .context("sessions-state list-sessions dispatch failed")

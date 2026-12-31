@@ -1,20 +1,30 @@
 //! What the start screen remembers between launches: what to always do, which scene it was in,
 //! and when each session was used.
 //!
-//! Small JSON in Bterm's state directory. Losing it costs a question, so a file that cannot be
+//! Small JSON in the program's state directory. Losing it costs a question, so a file that cannot be
 //! read counts as empty.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use bmux_config::OnLaunch;
+use bmux_start_screen::Always;
 use serde::{Deserialize, Serialize};
 use switchy_uuid::Uuid;
-
-use crate::configuration::OnLaunch;
 
 const FILE_NAME: &str = "start.json";
 /// Sessions whose last use is kept: far more than anybody chooses among.
 const KEPT: usize = 200;
+
+/// What to do at every start for somebody who ticked "always" on `chosen`.
+#[must_use]
+pub const fn always(chosen: Always) -> OnLaunch {
+    match chosen {
+        Always::Continue => OnLaunch::Continue,
+        Always::BringBack => OnLaunch::Saved,
+        Always::Fresh => OnLaunch::Fresh,
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,7 +45,7 @@ impl StartMemory {
 
     #[must_use]
     pub fn load(path: &Path) -> Self {
-        let text = std::fs::read(path).ok();
+        let text = switchy_fs::sync::read(path).ok();
         text.and_then(|text| serde_json::from_slice(&text).ok())
             .unwrap_or_default()
     }
@@ -58,12 +68,12 @@ impl StartMemory {
     /// The state directory or file cannot be written.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            switchy_fs::sync::create_dir_all(parent)?;
         }
         // Windows opened at once do not write the same file.
-        let staged = path.with_extension(format!("json.{}.tmp", std::process::id()));
-        std::fs::write(&staged, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(staged, path)
+        let staged = path.with_extension(format!("json.{}.tmp", Uuid::new_v4()));
+        switchy_fs::sync::write(&staged, serde_json::to_vec_pretty(self)?)?;
+        switchy_fs::sync::rename(staged, path)
     }
 }
 

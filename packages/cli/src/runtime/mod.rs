@@ -78,6 +78,7 @@ mod shaders_cli;
 mod shutdown_signals;
 pub mod slot;
 mod slot_cli;
+mod start;
 mod startup_ownership;
 mod terminal_doctor;
 mod terminal_protocol;
@@ -356,7 +357,10 @@ pub async fn run(runtime_owner: Option<crate::runtime_owner::RuntimeOwner>) -> R
                 .await;
             }
 
-            run_default_server_attach(DefaultAttachOptions, connection_context).await
+            let options = DefaultAttachOptions {
+                start_screen: cli.start_screen,
+            };
+            run_default_server_attach(options, connection_context).await
         }
         ParsedRuntimeCli::Plugin {
             target,

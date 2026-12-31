@@ -1202,6 +1202,53 @@ pub struct BmuxConfig {
     /// Sandbox workflow defaults for cleanup and isolation operations
     #[config_doc(nested)]
     pub sandbox: SandboxConfig,
+    /// What `bmux` without a command does, and how its start screen looks
+    #[config_doc(nested)]
+    pub start: StartConfig,
+}
+
+/// What `bmux` without a command does, and how its start screen looks.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ConfigDoc)]
+#[config_doc(section = "start", reload = "restart")]
+#[serde(default)]
+pub struct StartConfig {
+    /// What a start does. Unset, it is what "Always do this" was ticked for on the start screen,
+    /// which is shown until then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_launch: Option<OnLaunch>,
+    /// The start screen's scene: `living-light`, `deep-space`, `retro-glass`, or `random` for
+    /// another each time. Unset, it is the one it was left in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+    /// How much moves on the start screen. Unset, the sky stands still over SSH.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion: Option<StartMotion>,
+}
+
+/// What a start does.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ConfigDocEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum OnLaunch {
+    /// Show the start screen.
+    #[default]
+    Ask,
+    /// Go on in the session used last: one that runs, else a saved one.
+    Continue,
+    /// Bring back the session saved last.
+    Saved,
+    /// Start a new session.
+    Fresh,
+}
+
+/// How much moves on the start screen.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ConfigDocEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum StartMotion {
+    #[default]
+    Full,
+    /// Only what somebody moves.
+    Calm,
+    Off,
 }
 
 /// Declarative defaults consumed by the presenter plugin, not core runtime behavior.

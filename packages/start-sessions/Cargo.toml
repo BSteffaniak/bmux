@@ -1,0 +1,40 @@
+[package]
+authors     = { workspace = true }
+categories  = ["command-line-interface", "gui"]
+description = "What is open on a bmux server, for the start screen"
+edition     = { workspace = true }
+keywords    = ["bmux", "session", "terminal"]
+license     = { workspace = true }
+name        = "bmux_start_sessions"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_client = { workspace = true }
+bmux_config = { workspace = true }
+bmux_contexts_plugin_api = { workspace = true }
+bmux_error = { workspace = true }
+bmux_pane_runtime_plugin_api = { workspace = true }
+bmux_sessions_plugin_api = { workspace = true }
+bmux_start_screen = { workspace = true }
+bmux_tabs_plugin_api = { workspace = true }
+bmux_workspaces_plugin_api = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+switchy_fs = { workspace = true, features = ["std"] }
+switchy_uuid = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = [
+    "bmux_client/fail-on-warnings",
+    "bmux_config/fail-on-warnings",
+    "bmux_contexts_plugin_api/fail-on-warnings",
+    "bmux_error/fail-on-warnings",
+    "bmux_pane_runtime_plugin_api/fail-on-warnings",
+    "bmux_sessions_plugin_api/fail-on-warnings",
+    "bmux_start_screen/fail-on-warnings",
+    "bmux_tabs_plugin_api/fail-on-warnings",
+    "bmux_workspaces_plugin_api/fail-on-warnings",
+]

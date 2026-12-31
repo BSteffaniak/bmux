@@ -1,0 +1,32 @@
+[package]
+authors     = { workspace = true }
+categories  = ["command-line-interface"]
+description = "bmux's start screen drawn with the character cells of a terminal"
+edition     = { workspace = true }
+keywords    = ["bmux", "session", "terminal", "tui"]
+license     = { workspace = true }
+name        = "bmux_start_screen_cells"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[dependencies]
+bmux_keyboard     = { workspace = true }
+bmux_start_screen = { workspace = true }
+bmux_terminal     = { workspace = true }
+bmux_tui          = { workspace = true, features = ["terminal-io"] }
+libm              = { workspace = true }
+switchy_async     = { workspace = true, features = ["futures", "macros", "time"] }
+switchy_time      = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+switchy_async = { workspace = true, features = ["rt-multi-thread", "tokio"] }
+
+[features]
+default          = []
+fail-on-warnings = [
+    "bmux_keyboard/fail-on-warnings",
+    "bmux_start_screen/fail-on-warnings",
+    "bmux_terminal/fail-on-warnings",
+    "bmux_tui/fail-on-warnings",
+]

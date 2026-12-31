@@ -207,6 +207,9 @@ pub struct Cli {
 
     pub command: Option<Command> [subcommand],
 
+    /// Show the start screen, whatever a start was set to always do
+    pub start_screen: bool [.long()],
+
     /// Enable verbose logging
     pub verbose: bool [.short().long()],
 

@@ -334,6 +334,13 @@ pub static DOC_PAGES: &[DocPage] = &[
         nav_label: "Bterm Configuration",
     },
     docs_markdown_page! {
+        source: "docs/start-screen.md",
+        route: "/docs/start-screen",
+        title: "Start Screen",
+        section: USAGE,
+        nav_label: "Start Screen",
+    },
+    docs_markdown_page! {
         source: "docs/bterm-shaders.md",
         route: "/docs/bterm-shaders",
         title: "Bterm Shaders",
