@@ -36,13 +36,16 @@ pub struct Costs {
     effects: HashMap<EffectKey, Cost>,
     pub budget: Option<Budget>,
     /// Milliseconds of all passes of the frame taken in last, if all are known.
+    pub newest: Option<f32>,
+    /// Those of the last frame of which they are known.
     pub last: Option<f32>,
 }
 
 impl Costs {
     /// Takes in one frame's times, as far as they are known.
     fn add(&mut self, timed: &[(EffectKey, usize)], ms: &[Option<f32>]) {
-        self.last = ms.iter().copied().sum();
+        self.newest = ms.iter().copied().sum();
+        self.last = self.newest.or(self.last);
         let mut sums: Vec<(EffectKey, Option<f32>)> = Vec::new();
         for ((key, pass), ms) in timed.iter().zip(ms) {
             let sum = match sums.iter_mut().find(|(one, _)| one == key) {
@@ -189,9 +192,10 @@ mod tests {
         }
         // One that is not known is no quick one.
         costs.add(&timed, &[Some(1.0), None]);
-        assert_eq!((costs.last, costs.exceeded().count()), (None, 0));
+        assert_eq!((costs.newest, costs.exceeded().count()), (None, 0));
+        assert!(costs.last.is_some(), "of the frame before");
         costs.add(&timed, &[Some(3.0), Some(3.0)]);
-        assert_eq!(costs.last, Some(6.0));
+        assert_eq!((costs.newest, costs.last), (Some(6.0), Some(6.0)));
         assert_eq!(costs.exceeded().collect::<Vec<_>>(), [key]);
         let passes = costs.of(key).unwrap();
         assert!(passes[0] > 2.0 && passes[0] < 3.0, "{passes:?}");

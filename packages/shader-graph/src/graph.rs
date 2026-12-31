@@ -368,7 +368,7 @@ impl Graph {
     /// that cannot time passes. For measuring: a window has no time to wait.
     pub fn wait_for_times(&mut self, longest: Duration) -> Option<f32> {
         let timing = self.timing.as_mut()?;
-        self.costs.last = Some(0.0);
+        self.costs.newest = Some(0.0);
         let started = Instant::now();
         while timing.waits() && started.elapsed() < longest {
             timing.collect(&mut self.costs);
@@ -376,7 +376,7 @@ impl Graph {
         if timing.waits() {
             return None;
         }
-        self.costs.last
+        self.costs.newest
     }
 
     /// Whether to go over to passes with an effect's parameters built in once these stay as they
