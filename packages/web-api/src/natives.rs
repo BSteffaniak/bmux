@@ -824,6 +824,18 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         }
         JsResult::Ok(out)
     });
+    // hyphenated(id) -> the HTML elements at and below it whose name has a hyphen
+    native!("hyphenated", |s, rt, a| JsResult::Ok(
+        a.node(0)?.map_or_default(|n| ids(s.host.hyphenated(n)))
+    ));
+    // contains(id, other) -> whether `other` is `id` or below it
+    native!("contains", |s, rt, a| {
+        let (above, mut at) = (a.node(0)?, a.node(1)?);
+        while at.is_some() && at != above {
+            at = at.and_then(|n| s.host.parent(n));
+        }
+        JsResult::Ok(at.is_some())
+    });
     // The roots of the trees outside the document that hold the nodes given, each once.
     native!("detachedRoots", |s, rt, a| {
         let mut seen = BTreeSet::new();

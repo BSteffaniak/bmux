@@ -948,6 +948,29 @@ impl Dom {
             .is_some_and(|data| data.name.ns == Ns::Html && data.name.local == local)
     }
 
+    /// The HTML elements at and below `root` whose name has a hyphen, as the names of all custom
+    /// elements do, in tree order; what is in a shadow tree comes before its host's children.
+    #[must_use]
+    pub fn hyphenated_elements(&self, root: NodeId) -> Vec<NodeId> {
+        let mut found = Vec::new();
+        let mut next = vec![root];
+        while let Some(node) = next.pop() {
+            let data = self.element_data(node);
+            if data.is_some_and(|data| {
+                data.name.ns == Ns::Html && self.atoms.resolve(data.name.local).contains('-')
+            }) {
+                found.push(node);
+            }
+            let mut child = self.last_child(node);
+            while let Some(at) = child {
+                next.push(at);
+                child = self.previous_sibling(at);
+            }
+            next.extend(data.and_then(|data| data.shadow_root));
+        }
+        found
+    }
+
     /// Whether `node` is an element in the HTML namespace.
     #[must_use]
     pub fn is_html_namespace(&self, node: NodeId) -> bool {

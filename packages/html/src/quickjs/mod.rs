@@ -580,6 +580,10 @@ impl WebHost for PageHost {
         self.page.borrow().children(node)
     }
 
+    fn hyphenated(&self, root: NodeId) -> Vec<NodeId> {
+        self.page.borrow().hyphenated(root)
+    }
+
     fn first_child(&self, node: NodeId) -> Option<NodeId> {
         self.page.borrow().first_child(node)
     }

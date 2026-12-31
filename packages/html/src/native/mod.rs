@@ -2425,6 +2425,10 @@ impl Dom for NativePage {
         self.native.children(node)
     }
 
+    fn hyphenated(&self, root: NodeId) -> Vec<NodeId> {
+        self.native.hyphenated(root)
+    }
+
     fn kind(&self, node: NodeId) -> Option<NodeKind> {
         self.native.kind(node)
     }

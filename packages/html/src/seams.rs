@@ -93,6 +93,23 @@ pub trait Dom {
     /// A node's children in document order.
     fn children(&self, node: NodeId) -> Vec<NodeId>;
 
+    /// The HTML elements at and below `root` whose name has a hyphen, in tree order; what is in
+    /// a shadow tree comes before its host's children.
+    fn hyphenated(&self, root: NodeId) -> Vec<NodeId> {
+        let mut found = Vec::new();
+        let mut next = vec![root];
+        while let Some(node) = next.pop() {
+            if self.tag_name(node).is_some_and(|name| name.contains('-'))
+                && self.namespace(node).as_deref() == Some("http://www.w3.org/1999/xhtml")
+            {
+                found.push(node);
+            }
+            next.extend(self.children(node).into_iter().rev());
+            next.extend(self.shadow_root(node));
+        }
+        found
+    }
+
     /// A node's first child.
     fn first_child(&self, node: NodeId) -> Option<NodeId> {
         self.children(node).first().copied()

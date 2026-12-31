@@ -68,6 +68,13 @@ impl Dom for NativeDom {
             .map_or_default(|id| self.dom.children(id).map(ext).collect())
     }
 
+    fn hyphenated(&self, root: NodeId) -> Vec<NodeId> {
+        let found = self
+            .id(root)
+            .map_or_default(|id| self.dom.hyphenated_elements(id));
+        found.into_iter().map(ext).collect()
+    }
+
     fn first_child(&self, node: NodeId) -> Option<NodeId> {
         self.dom.first_child(self.id(node)?).map(ext)
     }

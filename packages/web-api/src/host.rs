@@ -172,6 +172,9 @@ pub trait WebHost {
     fn parent(&self, node: NodeId) -> Option<NodeId>;
     /// A node's children in tree order.
     fn children(&self, node: NodeId) -> Vec<NodeId>;
+    /// The HTML elements at and below `root` whose name has a hyphen, as the names of all custom
+    /// elements do, in tree order; what is in a shadow tree comes before its host's children.
+    fn hyphenated(&self, root: NodeId) -> Vec<NodeId>;
     /// The number of a new range before the first child of `node`. The host moves the two ends
     /// of a range as the DOM standard says when the tree or a text changes.
     fn create_range(&self, node: NodeId) -> u64;

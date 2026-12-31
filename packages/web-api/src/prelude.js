@@ -385,11 +385,11 @@
     let any = false;
     for (const obs of observers) {
       for (const [target, opts] of obs._targets) {
-        if (!(target === record.target || (opts.subtree && target.contains && target.contains(record.target)))) continue;
         if (record.type === "attributes" && !opts.attributes) continue;
-        if (record.type === "attributes" && opts.attributeFilter && !opts.attributeFilter.includes(record.attributeName)) continue;
         if (record.type === "childList" && !opts.childList) continue;
         if (record.type === "characterData" && !opts.characterData) continue;
+        if (!(target === record.target || (opts.subtree && target.contains && target.contains(record.target)))) continue;
+        if (record.type === "attributes" && opts.attributeFilter && !opts.attributeFilter.includes(record.attributeName)) continue;
         const copy = Object.assign({}, record);
         if (!(opts.attributeOldValue || opts.characterDataOldValue)) copy.oldValue = null;
         obs._records.push(copy);
@@ -1157,8 +1157,7 @@
     }
     contains(o) {
       if (!o || o[ID] === undefined) return false;
-      for (let id = o[ID]; id >= 0; id = H.parent(id)) if (id === this[ID]) return true;
-      return false;
+      return H.contains(this[ID], o[ID]);
     }
     getRootNode() { let r = this[ID]; for (let p = H.parent(r); p >= 0; p = H.parent(r)) r = p; return wrap(r); }
     compareDocumentPosition(o) {
@@ -4462,16 +4461,9 @@
   // The ids of the elements at and below `rootId` that have a definition, those in shadow
   // trees too, in tree order.
   function customIds(rootId) {
-    const out = [], next = [rootId];
-    while (next.length > 0) {
-      const id = next.pop();
-      const isElement = H.kind(id) === 1;
-      if (isElement && ceDefinitions.has(H.tag(id)) && H.ns(id) === XHTML) out.push(id);
-      const children = H.children(id);
-      for (let i = children.length - 1; i >= 0; i--) next.push(children[i]);
-      const shadow = isElement ? H.shadowRoot(id) : -1;
-      if (shadow >= 0) next.push(shadow);
-    }
+    // (The host looks for names with a hyphen: all that can be defined have one.)
+    const out = [];
+    for (const id of H.hyphenated(rootId)) if (ceDefinitions.has(H.tag(id))) out.push(id);
     return out;
   }
   // The custom elements there: what leaves the document.

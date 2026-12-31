@@ -307,3 +307,42 @@ fn alpine_follows_its_data() {
         );
     }
 }
+
+#[cfg(feature = "native")]
+#[test]
+fn custom_elements_hear_of_coming_and_going_in_tree_order() {
+    let document = load(
+        HtmlEngine::native(),
+        "<!DOCTYPE html><div id=at></div><script>
+          const log = [];
+          const define = (name, inside) => customElements.define(name, class extends HTMLElement {
+            constructor() {
+              super();
+              if (inside) this.attachShadow({ mode: 'open' }).innerHTML = inside;
+            }
+            connectedCallback() { log.push('+' + (this.id || this.localName)); }
+            disconnectedCallback() { log.push('-' + (this.id || this.localName)); }
+          });
+          define('x-in');
+          define('x-out', '<p><x-in></x-in></p>');
+        </script>",
+    );
+    // (An unknown name with a hyphen, and one in another namespace, are left alone.)
+    let log = eval(
+        &document,
+        "const at = document.getElementById('at'), tree = document.createElement('section');
+         tree.innerHTML = '<x-out id=a><b><x-in id=b></x-in></b></x-out><x-none></x-none>'
+           + '<svg><x-in></x-in></svg><x-in id=c></x-in>';
+         at.append(tree); const came = log.splice(0).join(' ');
+         tree.remove(); came + ' | ' + log.splice(0).join(' ')",
+    );
+    // (The shadow tree is filled in the constructor, before its host hears of it.)
+    assert_eq!(log, "+x-in +a +b +c | -a -x-in -b -c");
+    let contains = eval(
+        &document,
+        "const a = tree.querySelector('#a'), b = tree.querySelector('#b');
+         [tree.contains(b), tree.contains(tree), b.contains(tree), at.contains(b),
+          tree.contains(null), a.contains(a.shadowRoot.firstChild)].join()",
+    );
+    assert_eq!(contains, "true,true,false,false,false,false");
+}
