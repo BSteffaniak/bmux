@@ -300,6 +300,7 @@ dependencies = [
  "bmux_terminal_protocol",
  "bmux_tui",
  "futures",
+ "serde",
  "serde_json",
  "sim_support",
  "simvar",

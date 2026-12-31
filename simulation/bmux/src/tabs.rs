@@ -1,4 +1,4 @@
-//! The tab bar of an attached `bmux`, which names the sessions there are and shows the one
+//! The tab bar of an attached `bmux`, which names the tabs there are and shows the one
 //! someone clicks.
 
 use std::time::Duration;
@@ -30,7 +30,7 @@ pub fn wanted() -> bool {
     below(2) == 0
 }
 
-/// The bar in `window` names the session shown, `shown`.
+/// The bar in `window` names the tab shown, `shown`.
 pub async fn named(person: &Person<'_>, window: &Window, shown: &str) -> Option<()> {
     checked(Invariant::Tabs);
     if wait(|| find(window, shown).is_some()).await {
@@ -43,13 +43,13 @@ pub async fn named(person: &Person<'_>, window: &Window, shown: &str) -> Option<
     None
 }
 
-/// Whether the bar in `window` has room to name all of `sessions` beside what else it shows.
-pub fn room<'a>(window: &Window, sessions: impl Iterator<Item = &'a String>) -> bool {
-    let names: usize = sessions.map(|name| name.len() + 5).sum();
+/// Whether the bar in `window` has room to name all of `tabs` beside what else it shows.
+pub fn room<'a>(window: &Window, tabs: impl Iterator<Item = &'a String>) -> bool {
+    let names: usize = tabs.map(|name| name.len() + 5).sum();
     names + STATUS <= window.width()
 }
 
-/// Click one of the `others`, sessions by id and name, on the bar in `window`. Returns its id, or
+/// Click one of the `others`, tabs by id and name, on the bar in `window`. Returns its id, or
 /// `None` if the bar has no room for any.
 pub async fn click<'a>(
     person: &Person<'_>,

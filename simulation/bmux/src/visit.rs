@@ -28,10 +28,10 @@ pub async fn visit(host: &mut Person<'_>, guest: &Person<'_>, relays: &mut Relay
     checked(Invariant::Reaches);
     let (there, here) = (host.name(), guest.name());
     let listed = guest.listed_at(Some(there)).await?;
-    if &listed != host.sessions() {
+    if &listed != host.open() {
         guest.wrong(
             Invariant::Reaches,
-            format!("{there} lists {listed:?}, and has {:?}", host.sessions()),
+            format!("{there} lists {listed:?}, and has {:?}", host.open()),
         );
         return None;
     }

@@ -11,16 +11,17 @@ use crate::{
     machine::{Machine, PROMPT, Ran},
     one_in, tabs, themes,
     trouble::{self, Relays, Trouble},
+    whole,
     window::Window,
 };
 
-/// How long after a session was created or killed a crash may still undo it: the server saves
+/// How long after a tab was created or killed a crash may still undo it: the server saves
 /// what changed once nothing did for a second, or ten seconds later while changes go on.
 const SAVED_AFTER: Duration = Duration::from_secs(12);
 
 /// How long someone waits for the screen to show what it should.
 pub const PATIENCE: Duration = Duration::from_mins(1);
-/// How someone left a session.
+/// How someone left.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Left {
     /// They detached.
@@ -50,22 +51,30 @@ const GLANCE: Duration = Duration::from_millis(20);
 /// The keys that detach.
 const DETACH: &str = "\x01d";
 
-/// The sessions the server said it has, by id, with their names.
-pub type Sessions = BTreeMap<String, String>;
+/// What `bmux list-tabs --json` says.
+#[derive(serde::Deserialize)]
+struct List {
+    tabs: Vec<serde_json::Value>,
+}
+
+/// The tabs the server said it has, by id, with their names.
+pub type Tabs = BTreeMap<String, String>;
 
 /// Someone who uses `bmux` from a shell.
 pub struct Person<'a> {
     machine: &'a Machine,
     violations: &'a Violations,
-    sessions: Sessions,
-    /// Every session there ever was, its name, and when it was last created or killed.
+    open: Tabs,
+    /// Every tab there ever was, its name, and when it was last created or killed.
     ever: BTreeMap<String, (String, switchy_time::Instant)>,
     /// When the last server crashed, if it did.
     crashed: Option<switchy_time::Instant>,
-    /// The last line typed into each session since the server started, by session.
+    /// The last line typed into each tab since the server started, by tab.
     typed: BTreeMap<String, String>,
     /// How many lines were typed.
     lines: u32,
+    /// How many sessions of their own they made.
+    wholes: u32,
     /// The theme windows start with.
     theme: themes::Kept,
 }
@@ -75,11 +84,12 @@ impl<'a> Person<'a> {
         Self {
             machine,
             violations,
-            sessions: Sessions::new(),
+            open: Tabs::new(),
             ever: BTreeMap::new(),
             crashed: None,
             typed: BTreeMap::new(),
             lines: 0,
+            wholes: 0,
             theme: None,
         }
     }
@@ -89,9 +99,9 @@ impl<'a> Person<'a> {
         self.machine.name()
     }
 
-    /// The sessions of its server.
-    pub const fn sessions(&self) -> &Sessions {
-        &self.sessions
+    /// The tabs of its server.
+    pub const fn open(&self) -> &Tabs {
+        &self.open
     }
 
     /// Note that `invariant` was violated here.
@@ -117,6 +127,9 @@ impl<'a> Person<'a> {
                 4 | 5 => self.attach().await?,
                 _ => self.list().await?,
             }
+            if whole::wanted() {
+                whole::comes_and_goes(self).await?;
+            }
         }
         self.alone(HERE).await?;
         if one_in(3) {
@@ -129,7 +142,7 @@ impl<'a> Person<'a> {
 
     /// Ask the server to stop.
     pub async fn stop(&mut self) -> Option<()> {
-        // A server started again starts the sessions' shells again.
+        // A server started again starts the tabs' shells again.
         self.typed.clear();
         self.says(&["server", "stop"], "stop").await?;
         Some(())
@@ -146,30 +159,48 @@ impl<'a> Person<'a> {
         }
     }
 
-    /// Create a session, and return its name.
+    /// Note that the tab `id`, called `name`, was just created or killed.
+    pub fn changed(&mut self, id: String, name: String) {
+        self.ever.insert(id, (name, switchy_time::Instant::now()));
+    }
+
+    /// The tab `id` was just killed.
+    pub fn killed(&mut self, id: &str) {
+        if let Some((_, changed)) = self.ever.get_mut(id) {
+            *changed = switchy_time::Instant::now();
+        }
+    }
+
+    /// The number of the next session of its own.
+    pub const fn next_whole(&mut self) -> u32 {
+        self.wholes += 1;
+        self.wholes
+    }
+
+    /// Create a tab, and return its name.
     pub async fn create(&mut self) -> Option<String> {
         let name = format!("work-{}", self.ever.len());
         let said = self
-            .says(&["new-session", "--name", &name], "created session: ")
+            .says(&["new-tab", "--name", &name], "created tab context: ")
             .await?;
-        let id = after(&said, "created session: ");
+        let id = after(&said, "created tab context: ");
         self.ever
             .insert(id.clone(), (name.clone(), switchy_time::Instant::now()));
-        self.sessions.insert(id, name.clone());
+        self.open.insert(id, name.clone());
         Some(name)
     }
 
     async fn kill(&mut self) -> Option<()> {
-        let which = usize::try_from(draw(self.sessions.len() as u64)).ok()?;
-        let Some((id, name)) = self.sessions.iter().nth(which) else {
+        let which = usize::try_from(draw(self.open.len() as u64)).ok()?;
+        let Some((id, name)) = self.open.iter().nth(which) else {
             return Some(());
         };
         let (id, name) = (id.clone(), name.clone());
         let target = if one_in(2) { &id } else { &name };
         let said = self
-            .says(&["kill-session", target], "killed session: ")
+            .says(&["kill-tab", target], "killed tab context: ")
             .await?;
-        let killed = after(&said, "killed session: ");
+        let killed = after(&said, "killed tab context: ");
         if killed != id {
             self.wrong(
                 Invariant::Sessions,
@@ -177,12 +208,12 @@ impl<'a> Person<'a> {
             );
             return None;
         }
-        self.sessions.remove(&id);
+        self.open.remove(&id);
         self.ever.insert(id, (name, switchy_time::Instant::now()));
         Some(())
     }
 
-    /// Attach to a session in a window of its own, use it, and leave it.
+    /// Attach to a tab in a window of its own, use it, and leave it.
     pub async fn attach(&mut self) -> Option<()> {
         let Some((id, target)) = self.pick() else {
             return Some(());
@@ -192,7 +223,7 @@ impl<'a> Person<'a> {
         Some(())
     }
 
-    /// Have `guest`, at another machine, attach to a session here, use it, and leave it.
+    /// Have `guest`, at another machine, attach to a tab here, use it, and leave it.
     pub async fn attach_from(&mut self, guest: &Person<'_>) -> Option<Left> {
         let Some((id, target)) = self.pick() else {
             return Some(Left::Detached);
@@ -201,7 +232,7 @@ impl<'a> Person<'a> {
         self.uses(guest.machine, id, window).await
     }
 
-    /// Have `guest`, at another machine, attach to a session here and go on using it through
+    /// Have `guest`, at another machine, attach to a tab here and go on using it through
     /// `troubles`, as `bmux` finds its way back on its own.
     pub async fn attach_through(
         &mut self,
@@ -281,10 +312,10 @@ impl<'a> Person<'a> {
         Some(line)
     }
 
-    /// One of the sessions, and its id or name to call it by.
+    /// One of the tabs, and its id or name to call it by.
     fn pick(&self) -> Option<(String, String)> {
-        let which = usize::try_from(draw(self.sessions.len() as u64)).ok()?;
-        let (id, name) = self.sessions.iter().nth(which)?;
+        let which = usize::try_from(draw(self.open.len() as u64)).ok()?;
+        let (id, name) = self.open.iter().nth(which)?;
         let target = if one_in(2) { id } else { name };
         sim_support::event("attach", target.clone(), Tone::Info);
         Some((id.clone(), target.clone()))
@@ -298,12 +329,12 @@ impl<'a> Person<'a> {
             .ok()
     }
 
-    /// Use the session `id` in `window`, which is attached to it and at the machine `at`, and
+    /// Use the tab `id` in `window`, which is attached to it and at the machine `at`, and
     /// leave it.
     async fn uses(&mut self, at: &Machine, mut id: String, mut window: Window) -> Option<Left> {
         checked(Invariant::Shows);
         self.sees(&mut window, &self.last_shown(&id)).await?;
-        if let Some(name) = self.sessions.get(&id) {
+        if let Some(name) = self.open.get(&id) {
             tabs::named(self, &window, name).await?;
         }
         themes::look(self, &window, self.theme).await?;
@@ -315,10 +346,10 @@ impl<'a> Person<'a> {
                 self.does(Invariant::Shows, window.resize(size))?;
                 continue;
             }
-            // From a shell in another window, while this one shows a session here.
+            // From a shell in another window, while this one shows a tab here.
             if at.name() == self.name() && tabs::wanted() {
                 let made = self.create().await?;
-                if tabs::room(&window, self.sessions.values()) {
+                if tabs::room(&window, self.open.values()) {
                     tabs::named(self, &window, &made).await?;
                 }
             }
@@ -344,12 +375,12 @@ impl<'a> Person<'a> {
         self.leave(window).await
     }
 
-    /// Click the tab of another session than `id` in `window`, which shows that one then. Returns
+    /// Click another tab than `id` in `window`, which shows that one then. Returns
     /// the one shown: still `id` if there is no other, or no telling them apart.
     async fn goes_to_another(&self, id: String, window: &mut Window) -> Option<String> {
         let left = self.typed.get(&id);
         let others: Vec<_> = self
-            .sessions
+            .open
             .iter()
             .filter(|(other, _)| {
                 **other != id && (left.or_else(|| self.typed.get(*other))).is_some()
@@ -360,7 +391,7 @@ impl<'a> Person<'a> {
         };
         self.shows(window, &self.last_shown(other), Invariant::Tabs)
             .await?;
-        // A session nothing was typed into shows no more than the last one did.
+        // A tab nothing was typed into shows no more than the last one did.
         if let Some(left) = left.map(|line| answer(line)) {
             let shows_left = || {
                 let lines = window.lines();
@@ -382,7 +413,7 @@ impl<'a> Person<'a> {
         Some(other.clone())
     }
 
-    /// What the session `id` shows last.
+    /// What the tab `id` shows last.
     fn last_shown(&self, id: &str) -> String {
         self.typed
             .get(id)
@@ -456,21 +487,21 @@ impl<'a> Person<'a> {
         result.map_err(|error| self.wrong(invariant, error)).ok()
     }
 
-    /// The sessions listed are those there are.
+    /// The tabs listed are those there are.
     async fn list(&self) -> Option<()> {
         checked(Invariant::Sessions);
         let listed = self.listed_at(None).await?;
-        if listed != self.sessions {
+        if listed != self.open {
             self.wrong(
                 Invariant::Sessions,
-                format!("it lists {listed:?}, and there are {:?}", self.sessions),
+                format!("it lists {listed:?}, and there are {:?}", self.open),
             );
             return None;
         }
         Some(())
     }
 
-    /// The sessions a server has after the last one `crashed`: those there were, but for what
+    /// The tabs a server has after the last one `crashed`: those there were, but for what
     /// changed just before.
     async fn recover(&mut self, crashed: switchy_time::Instant) -> Option<()> {
         checked(Invariant::Sessions);
@@ -481,12 +512,12 @@ impl<'a> Person<'a> {
             })
         };
         let lost = self
-            .sessions
+            .open
             .iter()
             .find(|(id, _)| !listed.contains_key(*id) && !unsaved(id));
         let wrong = listed.iter().find(|(id, name)| {
             self.ever.get(*id).is_none_or(|(known, _)| known != *name)
-                || !(self.sessions.contains_key(*id) || unsaved(id))
+                || !(self.open.contains_key(*id) || unsaved(id))
         });
         if lost.is_some() || wrong.is_some() {
             self.wrong(
@@ -494,25 +525,24 @@ impl<'a> Person<'a> {
                 format!(
                     "after a crash it lists {listed:?}, and there were {:?}: {lost:?} was saved, \
                      and {wrong:?} should not be there",
-                    self.sessions
+                    self.open
                 ),
             );
             return None;
         }
-        self.sessions = listed;
+        self.open = listed;
         Some(())
     }
 
-    /// The sessions `bmux` lists here, or those of the paired host `there`.
-    pub async fn listed_at(&self, there: Option<&str>) -> Option<Sessions> {
+    /// The tabs `bmux` lists here, or those of the paired host `there`.
+    pub async fn listed_at(&self, there: Option<&str>) -> Option<Tabs> {
         let mut args = there.map_or_else(Vec::new, |there| vec!["--target", there]);
-        args.extend(["list-sessions", "--json"]);
-        let said = self.says(&args, "[").await?;
-        let listed = serde_json::from_str::<Vec<serde_json::Value>>(&said).map(|sessions| {
+        args.extend(["list-tabs", "--json"]);
+        let said = self.says(&args, "{").await?;
+        let listed = serde_json::from_str::<List>(&said).map(|List { tabs }| {
             let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
-            sessions
-                .iter()
-                .map(|session| (text(&session["id"]), text(&session["name"])))
+            tabs.iter()
+                .map(|tab| (text(&tab["id"]), text(&tab["name"])))
                 .collect()
         });
         match listed {
@@ -520,7 +550,7 @@ impl<'a> Person<'a> {
             Err(error) => {
                 self.wrong(
                     Invariant::Answers,
-                    format!("bmux list-sessions --json said {said:?}: {error}"),
+                    format!("bmux list-tabs --json said {said:?}: {error}"),
                 );
                 None
             }
@@ -531,7 +561,7 @@ impl<'a> Person<'a> {
     /// the machine loses power.
     pub async fn crash(&mut self) -> Option<()> {
         self.crashed = Some(switchy_time::Instant::now());
-        // A server started again starts the sessions' shells again.
+        // A server started again starts the tabs' shells again.
         self.typed.clear();
         if trouble::one_in(2) {
             sim_support::event("crash", format!("{} loses power", self.name()), Tone::Bad);
@@ -556,7 +586,7 @@ impl<'a> Person<'a> {
         self.machine.kill_server().await;
     }
 
-    /// Wait until no crash undoes what was done to the sessions.
+    /// Wait until no crash undoes what was done to the tabs.
     pub async fn saved(&self) {
         let changed = self.ever.values().map(|(_, changed)| *changed).max();
         if let Some(changed) = changed {
@@ -569,9 +599,12 @@ impl<'a> Person<'a> {
         checked(Invariant::Detaches);
         let deadline = switchy_time::Instant::now() + patience;
         loop {
-            let said = self.says(&["list-sessions", "--json"], "[").await?;
-            let counts = serde_json::from_str::<Vec<serde_json::Value>>(&said).unwrap_or_default();
-            if counts.iter().all(|session| session["client_count"] == 0) {
+            let said = self.says(&["client", "list", "--json"], "[").await?;
+            let clients = serde_json::from_str::<Vec<serde_json::Value>>(&said).unwrap_or_default();
+            if clients
+                .iter()
+                .all(|client| client["selected_session_id"].is_null())
+            {
                 return Some(());
             }
             if deadline.remaining().is_zero() {
@@ -696,7 +729,7 @@ pub fn drawn_size() -> PtySize {
 }
 
 /// The word after `before` in `said`.
-fn after(said: &str, before: &str) -> String {
+pub fn after(said: &str, before: &str) -> String {
     said.split(before)
         .nth(1)
         .and_then(|rest| rest.split_whitespace().next())

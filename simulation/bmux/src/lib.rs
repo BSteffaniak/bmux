@@ -12,13 +12,14 @@
 //! 1. A command does what it was asked, says so, and exits with 0.
 //! 2. A server that was started runs until it is asked to stop.
 //! 3. A server that was stopped is gone, with everything it ran, and another one can start.
-//! 4. The sessions a server lists are those people created and did not kill, also after a restart.
-//!    A crash may undo what changed in its last seconds.
-//! 5. What someone types into an attached session reaches its shell, and the screen shows the
+//! 4. The tabs a server lists are those people created and did not kill, also after a restart.
+//!    A crash may undo what changed in its last seconds. A session has the workspaces and tabs
+//!    people made in it, by name and by id, and ends with all of them and none of another's.
+//! 5. What someone types into an attached tab reaches its shell, and the screen shows the
 //!    answer; attaching again shows what was there.
 //! 6. An attached `bmux` ends when it is detached or its window is closed, and leaves the
 //!    terminal as it found it. The server then counts it as attached no more.
-//! 7. Someone paired with a host reaches its sessions from another machine, as if there.
+//! 7. Someone paired with a host reaches its tabs from another machine, as if there.
 //! 8. A host serves nobody it revoked, and a cluster no machine that left it.
 //! 9. Someone attached from another machine goes on after broken links, failed relays, and a
 //!    server or machine that went down and came back, without doing anything about it. What they
@@ -27,9 +28,9 @@
 //! 10. Machines that joined are one cluster: each lists the same members and workspaces, and what
 //!     someone types into a workspace at any of them reaches its shell, on whichever it runs.
 //! 11. Every simulated thread ends with the run.
-//! 12. What someone copies from a session is on the clipboard of the machine they sit at, or given
+//! 12. What someone copies from a tab is on the clipboard of the machine they sit at, or given
 //!     to their terminal if that machine has none.
-//! 13. The tab bar of an attached `bmux` names the session it shows, and clicking another one there
+//! 13. The tab bar of an attached `bmux` names the tab it shows, and clicking another one there
 //!     shows that one, as it was left.
 //! 14. The theme someone keeps is that of the window, and of every one opened later, also after the
 //!     server was started again. One they only tried is gone once they leave the panel, also if
@@ -46,6 +47,7 @@ mod tabs;
 mod themes;
 mod trouble;
 mod visit;
+mod whole;
 mod window;
 
 use std::{io, time::Duration};
@@ -113,7 +115,7 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::Answers => "a command does what it was asked, and says so",
             Self::StaysUp => "a started server runs until it is asked to stop",
             Self::Stops => "a stopped server is gone, and another one can start",
-            Self::Sessions => "the sessions listed are those there are",
+            Self::Sessions => "the sessions and tabs listed are those there are",
             Self::Shows => "an attached session shows what was typed and answered",
             Self::Detaches => "an attached bmux ends when asked, leaving the terminal as it was",
             Self::Reaches => "someone paired with a host reaches its sessions",
