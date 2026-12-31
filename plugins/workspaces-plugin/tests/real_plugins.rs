@@ -688,13 +688,19 @@ async fn closing_a_session_ends_only_its_tabs(mode: Mode, data: &Path) -> author
     fixture.workspace(ALICE, "tests").await?;
 
     // From inside: its client goes to another one first.
-    let went = ok(fixture.whole(ALICE).kill_session(named("side"), false).await?)?;
+    let went = ok(fixture
+        .whole(ALICE)
+        .kill_session(named("side"), false)
+        .await?)?;
     assert!(went.selected_context_id.is_some());
     assert_eq!(fixture.session_listing(ALICE).await?, ["*-:1:1"]);
     assert_eq!(fixture.listing(ALICE).await?, ["*default:1"]);
 
     // The last one leaves an empty one.
-    ok(fixture.whole(ALICE).kill_session(main_session(), false).await?)?;
+    ok(fixture
+        .whole(ALICE)
+        .kill_session(main_session(), false)
+        .await?)?;
     assert_eq!(fixture.session_listing(ALICE).await?, ["*-:1:0"]);
     fixture.host.shutdown().await
 }
