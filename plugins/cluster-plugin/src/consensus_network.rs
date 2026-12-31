@@ -2446,7 +2446,7 @@ impl bmux_cluster_plugin_api::cluster_consensus_snapshot::ClusterConsensusSnapsh
 // staging is refused until it has an owner-SID check.
 #[cfg(all(test, unix))]
 #[path = "consensus_network_tests.rs"]
-mod forwarding_tests;
+pub(crate) mod forwarding_tests;
 
 #[cfg(test)]
 mod tests {

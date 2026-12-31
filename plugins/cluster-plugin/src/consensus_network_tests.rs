@@ -242,7 +242,7 @@ async fn consensus_rpc_dispatch_reports_a_stopped_node_without_progress() {
     assert_eq!(client.append(request).await, Err(RpcError::Stopped));
 }
 
-struct ForwardingCaller {
+pub struct ForwardingCaller {
     // Retain the selected durable scope for the whole forwarding fixture.
     _root: TempDir,
     connection: bmux_plugin_sdk::HostConnectionInfo,
@@ -615,7 +615,7 @@ fn command(id: u128, workspace: u128) -> ControlCommand {
 
 /// A leader's and a joined member's callers; the member joins with
 /// `capabilities` (the default join role when `None`).
-fn enrolled_forwarding_callers(
+pub fn enrolled_forwarding_callers(
     capabilities: Option<bmux_cluster_plugin_api::cluster_types::ClusterNodeCapabilities>,
 ) -> (
     Arc<ForwardingCaller>,
