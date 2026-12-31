@@ -3,10 +3,10 @@
 //! Winning declarations are picked by origin, importance, layer, specificity and order,
 //! with `revert` / `revert-layer`, then values are computed in dependency order.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::media::{ColorScheme, Device};
+use crate::names::NameMap;
 use crate::properties::custom::{
     CustomDeclarationValue, Registered, WithInitial, compute_custom_properties, substitute,
 };
@@ -276,15 +276,12 @@ pub fn cascade(
     let parent = inputs.parent.unwrap_or(&initial);
 
     // Pass 1: custom properties, writing-mode and direction.
-    let mut custom_slots: BTreeMap<Arc<str>, Slot<'_>> = BTreeMap::new();
+    let mut custom_slots: NameMap<Slot<'_>> = NameMap::default();
     let mut early_slots = [Slot::default(); 2];
     for (declaration, entry) in descending(declarations) {
         match declaration {
             PropertyDeclaration::Custom(name, _) => {
-                custom_slots
-                    .entry(name.clone())
-                    .or_default()
-                    .offer(declaration, entry);
+                custom_slots.of(name).offer(declaration, entry);
             }
             other => match other.id() {
                 Some(LonghandId::WritingMode) => {

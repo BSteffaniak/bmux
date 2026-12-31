@@ -275,6 +275,7 @@ impl Stylist {
         let mut data = CascadeData::default();
         let mut collector = Collector {
             data: &mut data,
+            is_brief: true,
             is_host: false,
             device: &self.device,
             quirks: self.quirks_mode == QuirksMode::Quirks,

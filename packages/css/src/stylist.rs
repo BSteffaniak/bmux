@@ -12,6 +12,7 @@ use crate::cascade::{
     ApplicableDeclaration, CascadeInputs, FontMetricsProvider, LayerPosition, cascade, cascade_rank,
 };
 use crate::media::{ContainerCondition, Device, Kleene, QueryContainer, evaluate_container};
+use crate::names::NameMap;
 use crate::properties::values::{ContainerType, Content};
 use crate::properties::{ComputedValues, LonghandId, PropertyDeclarationBlock};
 use crate::selectors::bloom::{class_hash, id_hash, type_hash};
@@ -151,15 +152,82 @@ struct RuleEntry {
     is_host: bool,
 }
 
+/// Something that an element which a compound matches has.
+enum RuleKey<'a> {
+    Id(&'a Arc<str>),
+    Class(&'a Arc<str>),
+    /// (In lowercase, as attributes are.)
+    Type(&'a Arc<str>),
+    Attribute(&'a Arc<str>),
+}
+
+/// Adds the keys to find the elements by that `compound` matches: each of them has one. `false`
+/// (and none) when there are no such keys.
+fn add_keys<'a>(compound: &'a [SimpleSelector], keys: &mut Vec<RuleKey<'a>>) -> bool {
+    let own = |of: fn(&'a SimpleSelector) -> Option<RuleKey<'a>>| compound.iter().find_map(of);
+    let key = own(|simple| match simple {
+        SimpleSelector::Id(id) => Some(RuleKey::Id(id)),
+        _ => None,
+    })
+    .or_else(|| {
+        own(|simple| match simple {
+            SimpleSelector::Class(class) => Some(RuleKey::Class(class)),
+            _ => None,
+        })
+    })
+    .or_else(|| {
+        own(|simple| match simple {
+            SimpleSelector::Type { lower_name, .. } => Some(RuleKey::Type(lower_name)),
+            _ => None,
+        })
+    });
+    if let Some(key) = key {
+        keys.push(key);
+        return true;
+    }
+    let is_kept_apart = |simple: &SimpleSelector| {
+        // The first two are for the slot or the host, not for the element.
+        matches!(
+            simple,
+            SimpleSelector::Slotted(_)
+                | SimpleSelector::Part(_)
+                | SimpleSelector::PseudoClass(PseudoClass::Root)
+        )
+    };
+    if compound.iter().any(is_kept_apart) {
+        return false;
+    }
+    // One of a list matches: design systems have most of their rules in a `:where()`.
+    let before = keys.len();
+    for simple in compound {
+        if let SimpleSelector::PseudoClass(PseudoClass::Is(list) | PseudoClass::Where(list)) =
+            simple
+        {
+            let mut all = list.selectors().iter();
+            if all.len() > 0 && all.all(|selector| add_keys(selector.subject(), keys)) {
+                return true;
+            }
+            keys.truncate(before);
+        }
+    }
+    let attribute = own(|simple| match simple {
+        SimpleSelector::Attribute(attribute) => Some(RuleKey::Attribute(&attribute.lower_name)),
+        _ => None,
+    });
+    let is_found = attribute.is_some();
+    keys.extend(attribute);
+    is_found
+}
+
 /// Rules bucketed by the most selective key of their subject compound.
 #[derive(Debug, Clone, Default)]
 struct RuleMap {
-    by_id: BTreeMap<Arc<str>, Vec<u32>>,
-    by_class: BTreeMap<Arc<str>, Vec<u32>>,
-    by_name: BTreeMap<Arc<str>, Vec<u32>>,
+    by_id: NameMap<Vec<u32>>,
+    by_class: NameMap<Vec<u32>>,
+    by_name: NameMap<Vec<u32>>,
     /// By an attribute the element must have (names in lowercase, also those of elements that
     /// tell cases apart: the selector itself does then).
-    by_attribute: BTreeMap<Arc<str>, Vec<u32>>,
+    by_attribute: NameMap<Vec<u32>>,
     /// Those for the root element.
     root: Vec<u32>,
     universal: Vec<u32>,
@@ -176,55 +244,38 @@ impl RuleMap {
     }
 
     fn insert(&mut self, selector: &Selector, index: u32, quirks: bool) {
-        let key = |s: &str| -> Arc<str> {
+        let add = |map: &mut NameMap<Vec<u32>>, name: &Arc<str>| {
             if quirks {
-                Arc::from(s.to_ascii_lowercase().as_str())
+                map.of_str(&name.to_ascii_lowercase()).push(index);
             } else {
-                Arc::from(s)
+                map.of(name).push(index);
             }
         };
         let subject = selector.subject();
-        if let Some(id) = subject.iter().find_map(|s| match s {
-            SimpleSelector::Id(id) => Some(id),
-            _ => None,
-        }) {
-            self.by_id.entry(key(id)).or_default().push(index);
-        } else if let Some(class) = subject.iter().find_map(|s| match s {
-            SimpleSelector::Class(class) => Some(class),
-            _ => None,
-        }) {
-            self.by_class.entry(key(class)).or_default().push(index);
-        } else if let Some(name) = subject.iter().find_map(|s| match s {
-            SimpleSelector::Type { lower_name, .. } => Some(lower_name.clone()),
-            _ => None,
-        }) {
-            self.by_name.entry(name).or_default().push(index);
-        } else if subject
-            .iter()
-            .any(|s| matches!(s, SimpleSelector::Slotted(_) | SimpleSelector::Part(_)))
-        {
-            // The compound is for the slot or the host, not for the element.
-            self.universal.push(index);
-        } else if subject
-            .iter()
-            .any(|s| matches!(s, SimpleSelector::PseudoClass(PseudoClass::Root)))
-        {
+        let is_root =
+            |s: &SimpleSelector| matches!(s, SimpleSelector::PseudoClass(PseudoClass::Root));
+        let mut keys = Vec::new();
+        if add_keys(subject, &mut keys) {
+            for key in keys {
+                match key {
+                    RuleKey::Id(id) => add(&mut self.by_id, id),
+                    RuleKey::Class(class) => add(&mut self.by_class, class),
+                    RuleKey::Type(name) => self.by_name.of(name).push(index),
+                    RuleKey::Attribute(name) => self.by_attribute.of(name).push(index),
+                }
+            }
+        } else if subject.iter().any(is_root) {
             self.root.push(index);
-        } else if let Some(name) = subject.iter().find_map(|s| match s {
-            SimpleSelector::Attribute(attribute) => Some(&attribute.name),
-            _ => None,
-        }) {
-            let name = name.to_ascii_lowercase().into();
-            self.by_attribute.entry(name).or_default().push(index);
         } else {
             self.universal.push(index);
         }
     }
 
+    /// The rules that `element` may match; one with several keys can be there more than once.
     fn candidates<E: Element>(&self, element: &E, quirks: bool, out: &mut Vec<u32>) {
         // Keys are stored lowercase in quirks mode; elsewhere they match exactly, so look
         // them up without allocating.
-        let lookup = |map: &BTreeMap<Arc<str>, Vec<u32>>, key: &str, out: &mut Vec<u32>| {
+        let lookup = |map: &NameMap<Vec<u32>>, key: &str, out: &mut Vec<u32>| {
             let list = if quirks && key.bytes().any(|b| b.is_ascii_uppercase()) {
                 map.get(key.to_ascii_lowercase().as_str())
             } else {
@@ -432,9 +483,9 @@ const LEVELS_LOOKED_AT: usize = 64;
 struct InvalidationMap {
     /// The siblings child list changes reach, for [`Self::structural`]'s `CHILDREN`.
     reach: SiblingReach,
-    ids: BTreeMap<Arc<str>, Dependents>,
-    classes: BTreeMap<Arc<str>, Dependents>,
-    attributes: BTreeMap<Arc<str>, Dependents>,
+    ids: NameMap<Dependents>,
+    classes: NameMap<Dependents>,
+    attributes: NameMap<Dependents>,
     states: Vec<(ElementState, RestyleHint, u32)>,
     /// The rules that `deep_structural` is for.
     structural_beyond: Vec<u32>,
@@ -460,9 +511,9 @@ impl InvalidationMap {
             (&mut self.classes, &other.classes),
             (&mut self.attributes, &other.attributes),
         ] {
-            for (key, hint) in source {
+            for (key, hint) in source.iter() {
                 // (The rules are those of another tree: which they are is not known here.)
-                let entry = target.entry(key.clone()).or_default();
+                let entry = target.of(key);
                 entry.hint = entry.hint.union(hint.hint);
             }
         }
@@ -665,14 +716,14 @@ impl InvalidationMap {
         nested: bool,
         rule: u32,
     ) {
-        let merge = |map: &mut BTreeMap<Arc<str>, Dependents>, key: Arc<str>| {
-            map.entry(key).or_default().add(hint, rule);
+        let merge = |map: &mut NameMap<Dependents>, key: &Arc<str>| {
+            map.of(key).add(hint, rule);
         };
         match simple {
-            SimpleSelector::Id(id) => merge(&mut self.ids, id.clone()),
-            SimpleSelector::Class(class) => merge(&mut self.classes, class.clone()),
+            SimpleSelector::Id(id) => merge(&mut self.ids, id),
+            SimpleSelector::Class(class) => merge(&mut self.classes, class),
             SimpleSelector::Attribute(attribute) => {
-                merge(&mut self.attributes, attribute.lower_name.clone());
+                merge(&mut self.attributes, &attribute.lower_name);
             }
             SimpleSelector::PseudoClass(pseudo) => match pseudo {
                 PseudoClass::Is(list) | PseudoClass::Where(list) | PseudoClass::Not(list) => {
@@ -745,10 +796,10 @@ impl InvalidationMap {
                 PseudoClass::State(state) => self.states.push((*state, hint, rule)),
                 PseudoClass::Link | PseudoClass::AnyLink => {
                     self.states.push((ElementState::VISITED, hint, rule));
-                    merge(&mut self.attributes, Arc::from("href"));
+                    self.attributes.of_str("href").add(hint, rule);
                 }
-                PseudoClass::Lang(_) => merge(&mut self.attributes, Arc::from("lang")),
-                PseudoClass::Dir(_) => merge(&mut self.attributes, Arc::from("dir")),
+                PseudoClass::Lang(_) => self.attributes.of_str("lang").add(hint, rule),
+                PseudoClass::Dir(_) => self.attributes.of_str("dir").add(hint, rule),
                 _ => {}
             },
             _ => {}
@@ -840,6 +891,8 @@ impl CascadeData {
 
 struct Collector<'a> {
     data: &'a mut CascadeData,
+    /// Whether nothing asks what a change in the document does with these rules.
+    is_brief: bool,
     is_host: bool,
     device: &'a Device,
     quirks: bool,
@@ -1010,9 +1063,11 @@ impl Collector<'_> {
         let layer_node = layer.filter(|&node| node != root);
         for selector in selectors.selectors() {
             let index = u32::try_from(self.data.entries.len()).unwrap_or(u32::MAX);
-            self.data
-                .invalidation
-                .add_selector(selector, RestyleHint::NONE, index);
+            if !self.is_brief {
+                self.data
+                    .invalidation
+                    .add_selector(selector, RestyleHint::NONE, index);
+            }
             let asks_has = selector.asks_has();
             let shadow = selector.subject().iter().find_map(|simple| match simple {
                 SimpleSelector::Slotted(_) => Some(0),
@@ -1580,6 +1635,7 @@ impl Stylist {
             kept.unwrap_or_else(|| (Collected::default(), (0..sheets.len()).collect()));
         let mut collector = Collector {
             data: &mut data,
+            is_brief: false,
             is_host: false,
             device: &self.device,
             quirks,
@@ -1666,6 +1722,7 @@ impl Stylist {
         let mut data = CascadeData::default();
         let mut collector = Collector {
             data: &mut data,
+            is_brief: false,
             is_host: false,
             device: &self.device,
             quirks: self.quirks_mode == QuirksMode::Quirks,

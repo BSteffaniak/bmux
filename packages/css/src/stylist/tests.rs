@@ -982,3 +982,81 @@ fn a_style_is_the_same_one_only_when_its_pseudo_elements_are_too() {
     assert!(!Arc::ptr_eq(&had, has));
     assert_eq!(had, *has);
 }
+
+/// The rules an element is found to match by what it has are those it matches when it is asked
+/// about each, however their subjects are written.
+#[test]
+fn rules_are_found_by_what_an_element_has() {
+    let mut state = 7_u64;
+    let mut pick = |n: usize| {
+        state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(11);
+        usize::try_from(state >> 33).unwrap() % n
+    };
+    let simple = [
+        ".a",
+        ".B",
+        ".c",
+        "#i",
+        "#J",
+        "p",
+        "SPAN",
+        "[data-x]",
+        "[DATA-Y=v]",
+        ":root",
+        "*",
+        ":first-child",
+        ":empty",
+        ":not(.a)",
+        ":not([data-x])",
+    ];
+    let mut rules = Vec::new();
+    for _ in 0..1_500 {
+        let compound = |pick: &mut dyn FnMut(usize) -> usize| {
+            let part = |pick: &mut dyn FnMut(usize) -> usize| match pick(4) {
+                0 => format!("div {}", simple[pick(simple.len())]),
+                1 => format!(":is(.c, {})", simple[pick(simple.len())]),
+                _ => simple[pick(simple.len())].to_owned(),
+            };
+            match pick(4) {
+                0 => simple[pick(simple.len())].to_owned(),
+                1 => format!(":where({})", part(pick)),
+                2 => format!(":is({}, {})", part(pick), part(pick)),
+                _ => format!(
+                    "*:where({}):is({}, {}):not(.q)",
+                    part(pick),
+                    part(pick),
+                    part(pick)
+                ),
+            }
+        };
+        let above = if pick(3) == 0 { "div > " } else { "" };
+        rules.push(format!("{above}{} {{ color: red }}", compound(&mut pick)));
+    }
+    let tree = Tree::parse(
+        "div#i.a { p.B[data-x] { span#J.a.B[data-y=v] em } div.c[data-x][data-y=w] { p span.q.a } }",
+    );
+    for quirks in [QuirksMode::NoQuirks, QuirksMode::Quirks] {
+        let mut stylist = Stylist::without_user_agent_sheet(Device::with_viewport(800.0, 600.0));
+        stylist.set_quirks_mode(quirks);
+        stylist.add_stylesheet(sheet(&rules.join("\n"), Origin::Author));
+        let data = &stylist.data;
+        assert_eq!(data.entries.len(), 1_500);
+        let context = MatchingContext::new(quirks);
+        for index in 0..tree.len() {
+            let element = tree.node(index);
+            let found = stylist.matched_in(data, &element, &data.rules, &context, &|_| true);
+            let all: Vec<u32> = (0..1_500)
+                .filter(|&rule: &u32| {
+                    matches_selector(&data.entries[rule as usize].selector, &element, &context)
+                })
+                .collect();
+            assert_eq!(found, all, "element {index}");
+        }
+        // (Those that say nothing of what an element has are few.)
+        assert!(
+            data.rules.universal.len() < 800,
+            "{}",
+            data.rules.universal.len()
+        );
+    }
+}
