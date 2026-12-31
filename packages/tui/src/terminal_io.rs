@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use bmux_terminal::cursor;
 use bmux_terminal::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event as TerminalEvent, EventStream, KeyEvent as TerminalKeyEvent,
@@ -46,7 +47,8 @@ const fn size_from_dimensions(width: u16, height: u16) -> Size {
 /// RAII guard for raw mode and alternate-screen lifecycle.
 ///
 /// The guard enables raw mode and enters the alternate screen on creation. On
-/// drop it attempts to leave the alternate screen and disable raw mode.
+/// drop it attempts to leave the alternate screen, show the cursor that a drawn
+/// frame may have hidden, and disable raw mode.
 pub struct TerminalGuard<W: Write> {
     writer: Option<W>,
     active: bool,
@@ -162,7 +164,8 @@ impl<W: Write> TerminalGuard<W> {
                     writer,
                     DisableBracketedPaste,
                     DisableMouseCapture,
-                    LeaveAlternateScreen
+                    LeaveAlternateScreen,
+                    cursor::Show
                 )?;
             }
             Ok(())
@@ -184,7 +187,8 @@ impl<W: Write> Drop for TerminalGuard<W> {
                     writer,
                     DisableBracketedPaste,
                     DisableMouseCapture,
-                    LeaveAlternateScreen
+                    LeaveAlternateScreen,
+                    cursor::Show
                 );
             }
             let _ = disable_raw_mode();

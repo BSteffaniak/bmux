@@ -152,6 +152,10 @@ write_config() {
 [keybindings]
 initial_mode = "normal"
 
+# No start screen: straight into a shell.
+[start]
+on_launch = "continue"
+
 [general]
 scrollback_limit = 10000
 server_timeout = 5000

@@ -253,6 +253,8 @@ impl View {
             let here = at == chosen;
             if here {
                 canvas.cover(row, colors.accent, 0.72);
+                // For a terminal without colors, too.
+                canvas.write(row.x, y, 1, "›", colors.bright, true);
             }
             let (mark, title, more) = match &cards[index] {
                 Card::Session(session) => (mark(session), session.name.clone(), told(session)),

@@ -103,6 +103,19 @@ fn listen(asked: &Arc<Asked>) {
     }
 }
 
+/// Run `screen`, which owns the process's terminal and restores it when it is dropped, until it
+/// ends or the process is asked to.
+///
+/// # Errors
+/// The status to end the process with, once it was asked to.
+pub async fn or_asked<F: Future>(asked: &Asked, screen: F) -> std::result::Result<F::Output, u8> {
+    let _attached = Attached::new(asked);
+    switchy_async::select! {
+        ended = screen => Ok(ended),
+        () = asked.wait() => Err(asked.status().unwrap_or(1)),
+    }
+}
+
 /// Run `attach`, which owns the process's terminal and restores it when it ends or is dropped,
 /// until it ends or the process is asked to.
 ///

@@ -450,6 +450,7 @@ fn shown(found: &[Found], own: Option<&str>, now: u64) -> Vec<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bmux_start_screen::Always;
     use bmux_start_sessions::Open;
 
     fn found(id: u128, name: &str, saved: bool) -> Found {

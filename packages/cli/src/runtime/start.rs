@@ -10,6 +10,7 @@ use bmux_start_sessions::{Open, StartMemory, Telling};
 use std::collections::BTreeMap;
 use switchy_uuid::Uuid;
 
+use super::attach::ending;
 use super::bootstrap::{resolve_default_attach_target, typed_list_sessions_for_bootstrap};
 
 /// The tab to attach to, by what runs in it; `None` for somebody who only looked. `ask` shows
@@ -49,8 +50,11 @@ pub(super) async fn choose(
             screen
         };
         let motion = motion(settings.motion);
-        let (outcome, scene) =
-            bmux_start_screen_cells::choose(switchy_process::stdout(), screen, motion).await?;
+        let deciding = bmux_start_screen_cells::choose(switchy_process::stdout(), screen, motion);
+        let (outcome, scene) = match ending::or_asked(&ending::asked(), deciding).await {
+            Ok(decided) => decided?,
+            Err(status) => switchy_process::exit(i32::from(status)),
+        };
         let (chosen, always) = match outcome {
             None => return Ok(None),
             Some(Outcome::Fresh { always }) => (None, always),

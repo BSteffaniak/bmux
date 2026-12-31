@@ -88,7 +88,7 @@ run_case() {
     sandbox="$(mktemp -d "${TMPDIR:-/tmp}/bmux-smoke.XXXXXX")"
     SMOKE_SANDBOXES+=("$sandbox")
     mkdir -p -m 700 "$sandbox"/{home,config,data,runtime,state,logs,tmp}
-    printf '[keybindings]\ninitial_mode = "normal"\n' >"$sandbox/smoke.toml"
+    printf '[keybindings]\ninitial_mode = "normal"\n[start]\non_launch = "continue"\n' >"$sandbox/smoke.toml"
     status=0
     SHELL="$shell_bin" sandbox_command "$sandbox" python3 "$ROOT_DIR/scripts/smoke-pty.py" \
       --transcript "$sandbox/pty.log" --timeout "$SMOKE_TIMEOUT_SECS" "${driver_options[@]}" \

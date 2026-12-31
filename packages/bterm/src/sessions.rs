@@ -522,6 +522,7 @@ mod tests {
     use super::*;
     use bmux_snapshot_plugin_api::envelope::SectionV1;
     use serde_json::{Value, json};
+    use std::path::Path;
 
     const SCOPE: &str = "scope";
 
