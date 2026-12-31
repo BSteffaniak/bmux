@@ -6,6 +6,7 @@ use bmux_plugin::{
     RenderOp, RenderSceneItem as PluginRenderSceneItem, TerminalRenderCapabilities,
     render_text_width_u16,
 };
+use bmux_presentation_scene::scene::CellBlock;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -432,8 +433,7 @@ pub(super) fn build_extension_layer_diff_plan(
                         ) {
                             cleanup_rects.extend(item_damage(previous_item));
                         } else {
-                            cleanup_rects
-                                .extend(rect_difference(previous_item.bounds, item.bounds));
+                            cleanup_rects.extend(no_longer_painted(previous_item, item));
                         }
                         changed_items.push(item.key.clone());
                     }
@@ -488,6 +488,73 @@ fn retained_items_equivalent(previous: &RenderSceneItem, current: &RenderSceneIt
     previous.z == current.z
         && previous.bounds == current.bounds
         && previous.content_fingerprint == current.content_fingerprint
+}
+
+/// Where `previous` painted and `current` does not. Within its bounds an item may let show what is
+/// beneath it: a border does all inside it, and cells do where they are transparent.
+fn no_longer_painted(previous: &RenderSceneItem, current: &RenderSceneItem) -> Vec<ExtensionRect> {
+    let mut left = painted_rects(&previous.item);
+    let painted = painted_rects(&current.item);
+    if left == painted {
+        return Vec::new();
+    }
+    for rect in painted {
+        if left.iter().any(|old| old.intersects(rect)) {
+            left = left
+                .into_iter()
+                .flat_map(|old| rect_difference(old, rect))
+                .collect();
+        }
+    }
+    left
+}
+
+/// The rectangles of the cells `item` paints.
+fn painted_rects(item: &RenderLayerItem) -> Vec<ExtensionRect> {
+    let RenderLayerItem::Op(RenderOp::Cells(block)) = item else {
+        return item.painted_rects();
+    };
+    let mut rects: Vec<ExtensionRect> = Vec::new();
+    // The rectangles that reach down to the row before.
+    let mut open: Vec<usize> = Vec::new();
+    for row in 0..block.height {
+        let mut reached = Vec::new();
+        for (x, w) in painted_runs(block, row) {
+            let y = block.y.saturating_add(row);
+            let above = open
+                .iter()
+                .copied()
+                .find(|index| (rects[*index].x, rects[*index].w) == (x, w));
+            reached.push(above.unwrap_or(rects.len()));
+            match above {
+                Some(index) => rects[index].h += 1,
+                None => rects.push(ExtensionRect::new(x, y, w, 1)),
+            }
+        }
+        open = reached;
+    }
+    rects
+}
+
+/// The columns, and how many, of each run of cells that `block` paints in its `row`.
+fn painted_runs(block: &CellBlock, row: u16) -> Vec<(u16, u16)> {
+    let mut runs: Vec<(u16, u16)> = Vec::new();
+    // Where the last symbol ends: a wide one paints the transparent cells after it.
+    let mut end = 0;
+    for column in 0..block.width {
+        if let Some(symbol) = block.get(column, row).and_then(|cell| cell.symbol.as_ref()) {
+            end = column.saturating_add(symbol.width().max(1));
+        }
+        if column >= end {
+            continue;
+        }
+        let x = block.x.saturating_add(column);
+        match runs.last_mut() {
+            Some((start, w)) if start.saturating_add(*w) == x => *w += 1,
+            _ => runs.push((x, 1)),
+        }
+    }
+    runs
 }
 
 fn rect_difference(old: ExtensionRect, new: ExtensionRect) -> Vec<ExtensionRect> {
@@ -820,6 +887,63 @@ mod tests {
             &[ExtensionRect::new(1, 0, 6, 1)]
         );
         assert_eq!(plan.stale_cleanup_damage, RenderDamage::None);
+    }
+
+    /// A border that reaches out of its pane is kept as the cells inside it (one side of it
+    /// here). The border that follows covers those, but paints other cells.
+    #[test]
+    fn diff_changed_cells_clean_what_a_larger_border_does_not_paint() {
+        let border = |rect| {
+            RenderSceneItem::new(
+                "frame",
+                0,
+                RenderLayerItem::Op(RenderOp::border(
+                    rect,
+                    bmux_plugin::BorderGlyphs::square(),
+                    RenderStyle::default(),
+                )),
+            )
+        };
+        let mut side = CellBlock::transparent(0, 0, 8, 10);
+        for row in 0..10 {
+            side.set(
+                7,
+                row,
+                bmux_presentation_scene::scene::SceneCell::new('│', RenderStyle::default()),
+            );
+        }
+        let side = RenderSceneItem::new("frame", 0, RenderLayerItem::Op(RenderOp::Cells(side)));
+        let previous = snapshot(vec![side.clone()]);
+        let current = snapshot(vec![border(surface_rect())]);
+
+        let plan = diff(Some(&previous), Some(&current));
+        assert_eq!(
+            damage_regions(&plan.stale_cleanup_damage),
+            &[ExtensionRect::new(7, 1, 1, 8)]
+        );
+        assert_eq!(plan.content_replay_damage, [DamageRect::new(7, 1, 1, 8)]);
+
+        // Cells painted where they were need nothing cleaned.
+        let mut same = side;
+        same.content_fingerprint += 1;
+        let plan = diff(Some(&previous), Some(&snapshot(vec![same])));
+        assert_eq!(plan.stale_cleanup_damage, RenderDamage::None);
+    }
+
+    #[test]
+    fn a_wide_symbol_paints_the_transparent_cell_after_it() {
+        let mut block = CellBlock::transparent(2, 3, 6, 2);
+        let cell = |ch| bmux_presentation_scene::scene::SceneCell::new(ch, RenderStyle::default());
+        block.set(1, 0, cell('中'));
+        block.set(4, 0, cell('x'));
+        block.set(4, 1, cell('x'));
+        assert_eq!(
+            painted_rects(&RenderLayerItem::Op(RenderOp::Cells(block))),
+            [
+                ExtensionRect::new(3, 3, 2, 1),
+                ExtensionRect::new(6, 3, 1, 2)
+            ]
+        );
     }
 
     #[test]
