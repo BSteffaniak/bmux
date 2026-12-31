@@ -214,6 +214,14 @@ if (process.argv[2]) {
 ---
 null SIGTERM
 exit 0
+### one to the own group by its number, which nobody can listen for
+if (process.argv[2]) {
+  process.kill(-process.pid, "SIGKILL");
+  log("not reached");
+} else cp.spawn(process.execPath, [__filename, "inner"], { detached: true, stdio: ["ignore", "inherit", "inherit"] }).on("exit", log);
+---
+null SIGKILL
+exit 0
 ### a loop of a shell stops when a program ends by Ctrl-C
 const how = process.argv[2];
 if (how) {

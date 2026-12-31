@@ -466,6 +466,8 @@ pub(super) fn kill(pid: i32, signal: i32) -> Result<(), i32> {
         };
     }
     let target = Pid::from_raw(pid.saturating_abs());
+    let own_group = process::getpgrp();
+    let is_own_group = pid <= 0 && target.is_none_or(|group| group == own_group);
     let sent = match (target, signal) {
         (None, None) => process::test_kill_current_process_group(),
         (None, Some(signal)) => process::kill_current_process_group(signal),
@@ -474,7 +476,39 @@ pub(super) fn kill(pid: i32, signal: i32) -> Result<(), i32> {
         (Some(group), None) => process::test_kill_process_group(group),
         (Some(group), Some(signal)) => process::kill_process_group(group, signal),
     };
-    sent.map_err(|error| -error.raw_os_error())
+    sent.map_err(|error| -error.raw_os_error())?;
+    // It may be with another thread of this process here, too. If it ends the process, it does so
+    // as well when it comes once more, to this thread.
+    if let Some(signal) = signal
+        && is_own_group
+        && is_deadly(signal)
+    {
+        // SAFETY: as above.
+        unsafe { libc::raise(signal.as_raw()) };
+    }
+    Ok(())
+}
+
+/// Whether `signal` ends this process, or is ignored: nothing here hears it, and it does not stop
+/// the process, which could then be stopped twice.
+#[cfg(unix)]
+fn is_deadly(signal: rustix::process::Signal) -> bool {
+    use rustix::process::Signal;
+    if matches!(
+        signal,
+        Signal::STOP | Signal::TSTP | Signal::TTIN | Signal::TTOU
+    ) {
+        return false;
+    }
+    // (Nobody can hear it, and macOS does not answer for it.)
+    if signal == Signal::KILL {
+        return true;
+    }
+    // SAFETY: numbers and pointers, for which zero is a value.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: nothing is changed, and what is told has room in `action`.
+    let error = unsafe { libc::sigaction(signal.as_raw(), std::ptr::null(), &raw mut action) };
+    error == 0 && matches!(action.sa_sigaction, libc::SIG_DFL | libc::SIG_IGN)
 }
 
 /// As libuv: Windows has no signals, but four of them end the program at once.
