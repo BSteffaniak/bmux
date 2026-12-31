@@ -457,7 +457,10 @@ fn the_monitor_is_the_same_whether_parts_or_all_of_it_are_drawn() {
         let mut scenes = [&little, &all].map(|package| {
             let mut effect = Layered::with(&context, 1, package, Some(preset));
             let _ = effect.values.apply(&package.manifest.parameters, &without);
-            (Scene::new(&context, LARGE, &picture), [effect])
+            let mut scene = Scene::new(&context, LARGE, &picture);
+            // Each would change to pipelines that round differently at a moment of its own.
+            scene.graph.set_tuning(false);
+            (scene, [effect])
         });
         for frame in 0..55_u16 {
             let rect = match frame {

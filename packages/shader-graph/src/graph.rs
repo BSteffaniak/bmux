@@ -142,6 +142,8 @@ pub struct Graph {
     timing: Option<Timing>,
     costs: Costs,
     tuner: Tuner,
+    /// Whether to use it.
+    tunes: bool,
     /// Size of the picture.
     window: [u32; 2],
     /// Its format.
@@ -207,6 +209,7 @@ impl Graph {
             timing: Timing::new(context),
             costs: Costs::default(),
             tuner: Tuner::default(),
+            tunes: true,
             window: [1, 1],
             composition: wgpu::TextureFormat::Rgba8Unorm,
             frame: 0,
@@ -372,6 +375,13 @@ impl Graph {
             timing.collect(&mut self.costs);
         }
         Some(self.costs.last)
+    }
+
+    /// Whether to go over to passes with an effect's parameters built in once these stay as they
+    /// are, which it does unless told otherwise. They are faster, are ready at no certain frame,
+    /// and may round differently: without them, the same frames give the same pixels.
+    pub const fn set_tuning(&mut self, on: bool) {
+        self.tunes = on;
     }
 
     /// Whether passes with an effect's parameters built in are there, or cannot be made. Until
@@ -768,13 +778,17 @@ impl Graph {
             return;
         };
         let feedback = memory.feedback.clone();
-        let tuned = self.tuner.of(
-            &self.context,
-            program,
-            (effect.values, &work.values),
-            &work.active,
-            (memory.steady, self.frame),
-        );
+        let tuned = if self.tunes {
+            self.tuner.of(
+                &self.context,
+                program,
+                (effect.values, &work.values),
+                &work.active,
+                (memory.steady, self.frame),
+            )
+        } else {
+            None
+        };
         // What passes drew in earlier frames is there from the start.
         let kept: Vec<Option<Tex>> = memory.passes.iter().map(|pass| pass.kept.clone()).collect();
         let reading = Reading {
