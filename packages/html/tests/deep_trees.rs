@@ -92,6 +92,11 @@ const PAGES: &[(&str, usize, &str)] = &[
         "<script>let h = $('host'); for (let i = 0; i < N; i++) { const r = h.attachShadow({ mode: 'open', serializable: true, clonable: true }); h = el('div')(); r.append(h) } h.textContent = 'deep'; log($('host').cloneNode(true).getHTML?.({ serializableShadowRoots: true }).length > N)</script>",
     ),
     (
+        "styles-beside-shadow",
+        DEPTH,
+        "<script>const h = el('p')(); h.attachShadow({ mode: 'open' }).append(el('slot')()); $('host').before(h); const d = nest($('host'), el('div'), N); d.textContent = 'deep'; let n = 0; for (let e = d; e; e = e.parentElement) n += getComputedStyle(e).color !== ''; log(n > N)</script>",
+    ),
+    (
         "slots",
         1_000,
         "<script>let h = $('host'); h.append('deep'); for (let i = 0; i < N; i++) { const r = h.attachShadow({ mode: 'open' }); h = el('div')(); h.append(el('slot')()); r.append(h) } log(h.firstChild.assignedNodes?.({ flatten: true }).length)</script>",

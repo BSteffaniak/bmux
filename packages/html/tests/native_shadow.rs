@@ -247,3 +247,132 @@ fn templates_in_a_shadow_tree_have_contents() {
         assert_eq!(document.evaluate(script).unwrap(), expected, "{script}");
     }
 }
+
+/// Whatever comes and goes of stylesheets and shadow trees, in whichever order, elements have
+/// the styles of a document that was styled once when all of it was there.
+#[test]
+fn styles_do_not_depend_on_when_shadow_trees_and_sheets_came() {
+    const PAGE: &str = r#"<!DOCTYPE html><html><head><style>
+      p { color: rgb(1, 1, 1) } .on p { padding-top: 2px } i { color: rgb(9, 9, 9) }
+      </style></head><body><div id="main"></div><script>
+      const sheets = [
+        "p { color: rgb(2, 2, 2) } .a { margin-top: 3px }",
+        ".on .a { color: rgb(3, 3, 3) } i + p { padding-top: 5px }",
+        "x-box::part(label) { color: rgb(4, 4, 4) } .b { margin-top: 7px }",
+        "@layer one { .a { padding-left: 4px } } p:first-child { padding-left: 6px }",
+        "div:has(.b) { padding-top: 8px } .a ~ .b { margin-left: 2px }",
+      ];
+      const inner = [
+        ":host { padding-top: 1px } p { color: rgb(5, 5, 5) }",
+        ":host(.on) p { color: rgb(6, 6, 6) } ::slotted(.a) { margin-left: 4px }",
+        ".on p { padding-top: 9px } i + p { margin-left: 6px } p.b { color: rgb(7, 7, 7) }",
+        "div:has(.a) { padding-left: 3px } p:last-child { margin-top: 5px }",
+      ];
+      const parts = inner.map((text) => {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(text);
+        return sheet;
+      });
+      const main = document.getElementById("main");
+      let seed;
+      const next = (below) => {
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        return (seed >>> 16) % below;
+      };
+      const every = () => {
+        const found = [];
+        const add = (root) => {
+          for (const element of root.querySelectorAll("*")) {
+            found.push(element);
+            if (element.shadowRoot) add(element.shadowRoot);
+          }
+        };
+        add(document.body);
+        return found.filter((element) => element.localName !== "script");
+      };
+      const fill = (parent) => {
+        const child = document.createElement(["p", "i", "div"][next(3)]);
+        child.className = ["", "a", "b", "on"][next(4)];
+        if (next(3) === 0) child.setAttribute("part", "label");
+        const at = next(parent.childNodes.length + 1);
+        parent.insertBefore(child, parent.childNodes[at] ?? null);
+      };
+      const step = () => {
+        const all = every();
+        const one = all[next(all.length)];
+        switch (next(8)) {
+          case 0: {
+            const style = document.createElement("style");
+            style.textContent = sheets[next(sheets.length)];
+            const at = next(3) ? null : document.head.children[next(document.head.children.length)];
+            document.head.insertBefore(style, at);
+            break;
+          }
+          case 1:
+            if (document.head.children.length > 3) {
+              document.head.children[1 + next(document.head.children.length - 1)].remove();
+            }
+            break;
+          case 2:
+          case 3: {
+            const host = document.createElement("x-box");
+            const root = host.attachShadow({ mode: "open" });
+            root.innerHTML = "<div><p part=label></p><i></i><p class=a></p><slot></slot></div>";
+            root.adoptedStyleSheets = parts.filter(() => next(2));
+            host.append(document.createElement("p"));
+            main.append(host);
+            break;
+          }
+          case 4: {
+            const hosts = document.querySelectorAll("x-box");
+            if (hosts.length) {
+              const host = hosts[next(hosts.length)];
+              if (next(3) === 0) host.remove();
+              else host.shadowRoot.adoptedStyleSheets = parts.filter(() => next(2));
+            }
+            break;
+          }
+          case 5:
+            one.classList.toggle(["a", "b", "on"][next(3)]);
+            break;
+          case 6:
+            if (one !== main && all.length > 40) one.remove();
+            else document.body.classList.toggle("on");
+            break;
+          default:
+            if (one.localName !== "slot") fill(one.shadowRoot?.firstChild ?? one);
+        }
+      };
+      const styles = () => every().map((element) => {
+        const style = getComputedStyle(element);
+        return [element.localName, element.className, style.color, style.paddingTop,
+          style.paddingLeft, style.marginTop, style.marginLeft].join(" ");
+      }).join("\n");
+      window.play = (from, steps, looks) => {
+        seed = from;
+        for (let i = 0; i < steps; i++) {
+          step();
+          if (looks) styles();
+        }
+        return styles();
+      };
+      </script></body></html>"#;
+    for seed in 1..=5 {
+        for steps in [6, 15, 30, 60] {
+            let [often, once] = [true, false].map(|looks| {
+                let document = HtmlEngine::native()
+                    .load(PAGE, None, PagePolicy::default())
+                    .unwrap();
+                let _ = document.layout(Viewport::new(60, 30));
+                document
+                    .evaluate(&format!("play({seed}, {steps}, {looks})"))
+                    .unwrap()
+            });
+            for (often, once) in often.lines().zip(once.lines()) {
+                assert_eq!(often, once, "seed {seed}, {steps} steps");
+            }
+            assert_eq!(often.lines().count(), once.lines().count());
+            assert!(steps < 60 || once.contains("x-box"), "{once}");
+        }
+    }
+}

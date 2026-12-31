@@ -298,6 +298,8 @@ pub struct Styles {
     /// The elements restyled in `map` since `page_map` was brought up to date, and those they
     /// are in: where it has something to do. (The DOM's own marks are gone by then.)
     page_dirty: BTreeSet<u64>,
+    /// Elements known to be in the flat tree, at the version of its structure.
+    in_flat_tree: (u64, BTreeSet<u64>),
     cell: Option<CellPixels>,
     cell_sheet: Option<Arc<Stylesheet>>,
     /// Author sheets in document order, with what they were built from.
@@ -491,6 +493,7 @@ impl Styles {
             map: StyleMap::new(),
             page_map: StyleMap::new(),
             page_dirty: BTreeSet::new(),
+            in_flat_tree: (0, BTreeSet::new()),
             cell: None,
             cell_sheet: None,
             sheets: Vec::new(),
@@ -566,7 +569,33 @@ impl Styles {
                 .restyle_without_host(&root, &mut self.page_map, &self.map, &NoContainers);
             self.page_dirty.clear();
         }
-        self.page_map.primary(element.to_bits())
+        // (One that is not in the tree any more has what it had when it was.)
+        self.is_in_flat_tree(dom, element)
+            .then(|| self.page_map.primary(element.to_bits()))?
+    }
+
+    /// Whether `element` is in the document's flat tree: neither it nor what it is in is a child
+    /// of a shadow host without a slot. (No way up is walked twice: trees can be deep.)
+    fn is_in_flat_tree(&mut self, dom: &Arena, element: Id) -> bool {
+        if !dom.flat_tree_used() {
+            return dom.is_connected(element);
+        }
+        let version = dom.structure_version();
+        if self.in_flat_tree.0 != version {
+            self.in_flat_tree = (version, BTreeSet::new());
+        }
+        let known = &mut self.in_flat_tree.1;
+        let mut way = Vec::new();
+        let mut at = element;
+        while at != dom.document() && !known.contains(&at.to_bits()) {
+            way.push(at.to_bits());
+            let Some(parent) = dom.flat_tree_parent(at) else {
+                return false;
+            };
+            at = parent;
+        }
+        known.extend(way);
+        true
     }
 
     /// Notes that `page_map` has to follow the restyle of `restyled`.
