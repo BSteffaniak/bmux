@@ -627,14 +627,18 @@ fn a_watched_script_has_the_terminal() {
          process.stdin.on('data', (line) => console.log('heard', String(line).trim(), require('./dep.js')));
          console.log('ready', require('./dep.js'));",
     );
+    // As a person has it. (Of others, not all notice that a job stopped: the one of macOS waits for
+    // its end.)
     let command = PtyCommand::new("/bin/sh")
         .args([
-            "-c",
+            "-ic",
             "set -m; \"$0\" run --watch dev; echo stopped; read line; fg; echo \"over $?\"",
             OWN,
         ])
         .env("HOME", place.dir.path())
         .env("NO_COLOR", "1")
+        // The file that such a shell reads first.
+        .env_remove("ENV")
         .current_dir(place.dir.path());
     let mut child = command.spawn(PtySize::new(80, 24)).unwrap();
     let mut out = String::new();
