@@ -23,6 +23,7 @@ Cli {
             global: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -54,6 +55,7 @@ Cli {
             global: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -85,6 +87,7 @@ Cli {
             global: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -116,6 +119,7 @@ Cli {
             global: true,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -155,6 +159,7 @@ Cli {
             global: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -190,6 +195,7 @@ Cli {
             global: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -223,6 +229,7 @@ Cli {
             global: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -254,6 +261,7 @@ Cli {
             global: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -285,6 +293,7 @@ Cli {
             global: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -316,6 +325,7 @@ Cli {
             global: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -334,6 +344,7 @@ Cli {
             json: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -352,6 +363,7 @@ Cli {
             json: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: Some(
         Trace,
@@ -370,6 +382,7 @@ Cli {
             json: false,
         },
     ),
+    start_screen: false,
     verbose: true,
     log_level: None,
 }
@@ -386,6 +399,7 @@ Cli {
             json: true,
         },
     ),
+    start_screen: false,
     verbose: true,
     log_level: None,
 }
@@ -402,6 +416,7 @@ Cli {
             json: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: Some(
         Debug,
@@ -420,6 +435,7 @@ Cli {
             json: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: Some(
         Error,
@@ -438,6 +454,7 @@ Cli {
             json: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -456,6 +473,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -492,6 +510,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -528,6 +547,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -569,6 +589,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -605,6 +626,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -623,6 +645,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -639,6 +662,7 @@ Cli {
             command: Stop,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -659,6 +683,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -680,6 +705,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -698,6 +724,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -717,6 +744,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -736,6 +764,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -754,6 +783,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -774,6 +804,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -795,6 +826,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -839,6 +871,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -868,6 +901,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -893,6 +927,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -920,6 +955,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -941,6 +977,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -964,6 +1001,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -987,6 +1025,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1010,6 +1049,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1028,6 +1068,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1049,6 +1090,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1075,6 +1117,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1097,6 +1140,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1115,6 +1159,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1133,6 +1178,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1151,6 +1197,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1169,6 +1216,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1183,6 +1231,7 @@ Cli {
     command: Some(
         DeviceSealBroker,
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1203,6 +1252,7 @@ Cli {
             ],
         ),
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1224,6 +1274,7 @@ Cli {
             ],
         ),
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1534,6 +1585,7 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --start-screen                Show the start screen, whatever a start was set to always do
   -v, --verbose                     Enable verbose logging
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -1797,6 +1849,7 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --target <connection_target>  Execute command against a configured target (local or remote)
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --start-screen                Show the start screen, whatever a start was set to always do
   -v, --verbose                     Enable verbose logging
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help
@@ -1909,6 +1962,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1958,6 +2012,7 @@ Cli {
             ],
         ),
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1976,6 +2031,7 @@ Cli {
             ],
         ),
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -1995,6 +2051,7 @@ Cli {
             ],
         ),
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -2152,6 +2209,7 @@ Cli {
             ],
         ),
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -2183,6 +2241,7 @@ Cli {
             global: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -2529,6 +2588,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -2556,6 +2616,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -2583,6 +2644,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -2602,6 +2664,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -2621,6 +2684,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -2652,6 +2716,7 @@ Cli {
             global: false,
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -2704,6 +2769,7 @@ Cli {
             ],
         ),
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -2724,6 +2790,7 @@ Cli {
             ],
         ),
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -2849,6 +2916,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }
@@ -2879,6 +2947,7 @@ Cli {
             },
         },
     ),
+    start_screen: false,
     verbose: false,
     log_level: None,
 }

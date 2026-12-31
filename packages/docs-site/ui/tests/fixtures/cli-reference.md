@@ -11,6 +11,7 @@ Server-backed terminal multiplexer CLI
 | `--config` | Merge an additional config file (highest precedence layer) |  |  |
 | `--target` | Execute command against a configured target (local or remote) |  |  |
 | `--runtime` | Select named runtime instance (default: `default`) |  |  |
+| `--start-screen` | Show the start screen, whatever a start was set to always do | `true`, `false` |  |
 | `-v, --verbose` | Enable verbose logging | `true`, `false` |  |
 | `--log-level` | Set log level for file logging | `error`, `warn`, `info`, `debug`, `trace` |  |
 
