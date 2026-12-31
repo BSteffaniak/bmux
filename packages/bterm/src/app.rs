@@ -1764,6 +1764,10 @@ fn shade(
     renderer.set_shaders(scene);
     if let Some(graph) = renderer.shader_graph_mut() {
         graph.set_budget(shaders.budget());
+        // Also if this frame is refused: nothing is kept until one is drawn.
+        if shaders.forget_before(delivery.identity, now) {
+            graph.clear_feedback();
+        }
     }
 }
 

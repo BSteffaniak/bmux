@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use bmux_frontend_runtime::presentation::{FrameRegion, PreparedDelivery};
+use bmux_frontend_runtime::presentation::{FrameRegion, PreparedDelivery, PresentationIdentity};
 use bmux_render_shaders::{
     Catalog, FrameUniforms, ParameterValues, PowerState, ShaderPackage, TargetSelector,
     ThemeUniforms,
@@ -66,6 +66,59 @@ pub struct Shot<'a> {
     pub scale_factor: f32,
     pub cursor: Option<CursorShown>,
     pub blink_on: bool,
+}
+
+/// How long a window that is seen again takes to show all it missed, from the first of it.
+const CATCHING_UP: Duration = Duration::from_millis(500);
+/// Somebody who was elsewhere for this long comes back to a new picture.
+const ELSEWHERE: Duration = Duration::from_secs(2);
+
+/// Times in which nobody looked at the window. What shaders kept of the picture from before is
+/// of no use after one: it would show under what is new.
+#[derive(Debug, Clone, Copy, Default)]
+struct Absence {
+    hidden: bool,
+    unfocused: Option<Instant>,
+    /// Somebody looks again, and the window does not show all it missed yet.
+    returned: bool,
+    /// When it began to show that.
+    caught_up_from: Option<Instant>,
+    shown: Option<PresentationIdentity>,
+}
+
+impl Absence {
+    const fn hide(&mut self) {
+        self.hidden = true;
+    }
+
+    fn focus(&mut self, focused: bool, now: Instant) {
+        if !focused {
+            self.unfocused = Some(now);
+        } else if self
+            .unfocused
+            .take()
+            .is_some_and(|since| now.saturating_duration_since(since) >= ELSEWHERE)
+        {
+            self.hidden = true;
+        }
+    }
+
+    /// Whether what is kept of earlier pictures must go before `output` is drawn. The window
+    /// first draws the picture it had once more, and then what is new, in one or more outputs.
+    fn ends_with(&mut self, output: PresentationIdentity, now: Instant) -> bool {
+        let new = self.shown.replace(output) != Some(output);
+        if std::mem::take(&mut self.hidden) {
+            self.returned = true;
+            self.caught_up_from = new.then_some(now);
+            return true;
+        }
+        if !self.returned || !new {
+            return false;
+        }
+        let from = *self.caught_up_from.get_or_insert(now);
+        self.returned = now.saturating_duration_since(from) < CATCHING_UP;
+        self.returned
+    }
 }
 
 /// The cursor of a target and the one before it, in pixels of the window.
@@ -240,6 +293,7 @@ pub struct WindowShaders {
     last: Last,
     /// Until when the window's first picture waits; none before there is one.
     opening: Option<Instant>,
+    absence: Absence,
 
     lateness: Lateness,
     /// For shaders that move at the display's rate.
@@ -376,6 +430,7 @@ impl WindowShaders {
             telling: Telling::default(),
             last: Last::default(),
             opening: None,
+            absence: Absence::default(),
             lateness: Lateness::default(),
             pace: Pace::default(),
             wanted: None,
@@ -568,6 +623,7 @@ impl WindowShaders {
             return;
         }
         self.focused = focused;
+        self.absence.focus(focused, now);
         let what = if focused {
             Happened::Focused
         } else {
@@ -911,6 +967,12 @@ impl WindowShaders {
         self.machine.facts().reduce_motion
     }
 
+    /// Whether shaders must forget what they kept of earlier pictures before they draw
+    /// `output`. Asked once for each time it is drawn.
+    pub fn forget_before(&mut self, output: PresentationIdentity, now: Instant) -> bool {
+        self.absence.ends_with(output, now)
+    }
+
     /// What shaders draw over `shot`; `None` for nothing at all.
     pub fn scene(&mut self, shot: &Shot<'_>, now: Instant) -> Option<ShaderScene> {
         self.catch_up(now);
@@ -1148,6 +1210,7 @@ impl WindowShaders {
             self.lateness.restart();
             // What fades is gone when somebody looks again.
             self.motions.values_mut().for_each(Motion::hide);
+            self.absence.hide();
         }
         if self.repaint && visible {
             return Some(now);

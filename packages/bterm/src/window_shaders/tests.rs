@@ -413,3 +413,42 @@ fn the_next_window_begins_with_the_shaders_of_the_last() {
     broken.catch_up(Instant::now());
     assert!(broken.control.entries().is_empty());
 }
+
+#[test]
+fn a_window_seen_again_forgets_its_old_picture_until_it_shows_what_it_missed() {
+    let start = Instant::now();
+    let at = |millis: u64| start + Duration::from_millis(millis);
+    let attach = switchy_uuid::Uuid::from_u128(1);
+    let output = |revision| PresentationIdentity {
+        epoch: attach,
+        revision,
+        attached_id: attach,
+        viewport_generation: 1,
+    };
+    let mut absence = Absence::default();
+    assert!(!absence.ends_with(output(1), at(0)));
+    assert!(!absence.ends_with(output(2), at(10)));
+    absence.hide();
+    // The old picture once more, then what is new, however late the first of it comes.
+    assert!(absence.ends_with(output(2), at(5_000)));
+    assert!(!absence.ends_with(output(2), at(5_100)));
+    assert!(absence.ends_with(output(3), at(5_900)));
+    assert!(absence.ends_with(output(4), at(6_000)));
+    assert!(
+        !absence.ends_with(output(4), at(6_010)),
+        "an animation goes on"
+    );
+    assert!(!absence.ends_with(output(5), at(6_500)));
+    assert!(!absence.ends_with(output(6), at(6_510)));
+    // A window can stay in sight of the system while nobody looks at it.
+    absence.focus(false, at(7_000));
+    absence.focus(true, at(7_500));
+    assert!(
+        !absence.ends_with(output(7), at(7_510)),
+        "a short look away"
+    );
+    absence.focus(false, at(8_000));
+    assert!(!absence.ends_with(output(8), at(9_000)));
+    absence.focus(true, at(20_000));
+    assert!(absence.ends_with(output(9), at(20_010)));
+}

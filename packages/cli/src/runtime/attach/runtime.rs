@@ -34561,6 +34561,66 @@ mod tests {
         assert_eq!(applied.failed, vec![pane_id]);
     }
 
+    /// What a window draws over a pane fades by its output: a count that stood still would keep
+    /// every earlier picture on the screen.
+    #[test]
+    fn a_window_learns_of_every_output_that_comes_in_a_frame() {
+        use bmux_terminal_grid::{GridLimits, TerminalGridStream};
+        let mut view_state = attach_view_state_with_scrollback_fixture();
+        let layout = view_state.cached_layout_state.clone().expect("a layout");
+        let pane_id = layout.focused_pane_id;
+        let outputs = Arc::new(Mutex::new(Vec::new()));
+        let delivered = Arc::clone(&outputs);
+        view_state.presentation_only = true;
+        view_state.set_observer(
+            super::super::observer::AttachObserverPublisher::for_prepared_delivery(
+                1,
+                move |delivery| {
+                    delivered.lock().unwrap().push(delivery.regions[0].output);
+                    Ok(())
+                },
+            ),
+        );
+        let mut source = TerminalGridStream::new(20, 4, GridLimits::default()).unwrap();
+        view_state.pane_buffers.remove(&pane_id);
+        for text in ["one", "\r\ntwo", "\r\nthree"] {
+            source.process(text.as_bytes());
+            let cursor = view_state
+                .pane_buffers
+                .get(&pane_id)
+                .map(|buffer| buffer.replica)
+                .unwrap_or_default();
+            let mut encoded = Vec::new();
+            source.grid_mut().write_frame_since(cursor, 0, &mut encoded);
+            let frame = crate::pane_runtime_client::PaneFrameResult {
+                pane_id,
+                sync_update_active: false,
+                sync_updates_ended: 0,
+                encoded,
+                replay_markers: Vec::new(),
+                clipboard_writes: Vec::new(),
+            };
+            let applied = super::apply_pane_frames(&mut view_state, vec![frame], &mut false);
+            assert_eq!(applied.failed, Vec::<Uuid>::new());
+            super::render_attach_frame_to_output(
+                None,
+                &mut view_state,
+                &layout,
+                &RuntimeAppearance::default(),
+                &[],
+                &bmux_config::DamageBehaviorConfig::default(),
+                u64::MAX,
+                &mut DisplayCaptureFanout::default(),
+                TerminalGeometry { cols: 80, rows: 24 },
+                None,
+            )
+            .unwrap();
+        }
+        let outputs = std::mem::take(&mut *outputs.lock().unwrap());
+        assert_eq!(outputs.len(), 3);
+        assert!(outputs.is_sorted_by(|one, next| one < next), "{outputs:?}");
+    }
+
     #[test]
     fn protocol_only_output_marks_full_redraw_on_alt_screen_toggle() {
         let mut view_state = attach_view_state_with_scrollback_fixture();

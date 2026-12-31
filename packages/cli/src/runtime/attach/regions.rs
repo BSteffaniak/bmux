@@ -82,14 +82,19 @@ fn frame_regions(view: &AttachViewState) -> Vec<FrameRegion> {
                     .collect(),
                 focused: layout.focused_pane_id == id,
                 selection: selection(view, id, rect(content)),
-                output: view
-                    .pane_buffers
-                    .get(&id)
-                    .and_then(|buffer| buffer.expected_stream_start)
-                    .unwrap_or_default(),
+                output: view.pane_buffers.get(&id).map_or(0, output),
             })
         })
         .collect()
+}
+
+/// Grows with every output of the pane's program: frames move the replica, chunks and snapshots
+/// the place in the stream.
+fn output(buffer: &bmux_attach_pipeline::PaneRenderBuffer) -> u64 {
+    buffer
+        .expected_stream_start
+        .unwrap_or_default()
+        .wrapping_add(buffer.replica.epoch)
 }
 
 /// The cells selected in a region: one run in each row.
