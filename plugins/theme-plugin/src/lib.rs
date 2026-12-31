@@ -710,11 +710,9 @@ impl ThemeView {
                     .unwrap_or_else(|| {
                         config_paths_from_connection(&host.connection).config_file()
                     });
-                let config = BmuxConfig::load_from_path_with_overrides(
-                    &config_path,
-                    &ConfigLoadOverrides::for_process(),
-                )
-                .map_err(|error| error.to_string())?;
+                let config =
+                    BmuxConfig::load_from_path_with_overrides(&config_path, &process_overrides())
+                        .map_err(|error| error.to_string())?;
                 let settings_value = config
                     .plugins
                     .settings
@@ -2209,6 +2207,13 @@ fn try_parse_settings(settings: Option<&bmux_toml::Value>) -> Result<ThemePlugin
         .map(Option::unwrap_or_default)
 }
 
+/// What the process was started with in place of its configuration files.
+fn process_overrides() -> ConfigLoadOverrides {
+    #[cfg(test)]
+    let _others = tests::ProcessOverrides::read();
+    ConfigLoadOverrides::for_process()
+}
+
 fn scoped_theme_settings_for_target(
     context: &(impl ThemeHostContext + ?Sized),
     target: ConfigScopeTarget,
@@ -2218,12 +2223,9 @@ fn scoped_theme_settings_for_target(
         .probe_config_file("bmux.toml")
         .unwrap_or_else(|| config_paths_from_connection(connection).config_file());
     let request = ScopedConfigLoadRequest::new(target).with_local_denied_keys(local_denied_keys());
-    let config = BmuxConfig::load_from_path_for_scope_with_overrides(
-        &path,
-        &ConfigLoadOverrides::for_process(),
-        &request,
-    )
-    .map_err(|error| error.to_string())?;
+    let config =
+        BmuxConfig::load_from_path_for_scope_with_overrides(&path, &process_overrides(), &request)
+            .map_err(|error| error.to_string())?;
     try_parse_settings(config.plugins.settings.get("bmux.theme"))
 }
 
@@ -3426,8 +3428,43 @@ mod tests {
         );
     }
 
+    /// Whether a test overrides the configuration, which it does for the whole process: tests
+    /// beside it wait, so as not to load what it means for itself.
+    pub struct ProcessOverrides;
+
+    static OVERRIDDEN: std::sync::RwLock<()> = std::sync::RwLock::new(());
+    thread_local! {
+        static OVERRIDES_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    impl ProcessOverrides {
+        /// Held while the overrides are read; nothing for the test that made them.
+        pub fn read() -> Option<std::sync::RwLockReadGuard<'static, ()>> {
+            let held = || {
+                OVERRIDDEN
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            };
+            (!OVERRIDES_HERE.get()).then(held)
+        }
+
+        /// Load with `overrides` on this thread while `test` runs.
+        fn with(overrides: ConfigLoadOverrides, test: impl FnOnce()) {
+            let _alone = OVERRIDDEN
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _overrides = bmux_config::push_process_config_overrides(overrides);
+            OVERRIDES_HERE.set(true);
+            test();
+            OVERRIDES_HERE.set(false);
+        }
+    }
+
     pub fn temp_theme_dir(label: &str) -> std::path::PathBuf {
-        bmux_test_support::scratch_dir(&format!("bmux-theme-{label}"))
+        let dir = bmux_test_support::scratch_dir(&format!("bmux-theme-{label}"));
+        // In a simulator build the plugin's files are simulated: there too.
+        switchy_fs::sync::create_dir_all(&dir).expect("theme directory");
+        dir
     }
 
     #[test]
@@ -4283,8 +4320,8 @@ mod tests {
         let primary = temp_theme_dir("catalog-primary");
         let fallback = temp_theme_dir("catalog-fallback");
         for (dir, color) in [(&primary, "#112233"), (&fallback, "#445566")] {
-            std::fs::create_dir_all(dir.join("themes")).expect("themes directory");
-            std::fs::write(
+            switchy_fs::sync::create_dir_all(dir.join("themes")).expect("themes directory");
+            switchy_fs::sync::write(
                 dir.join("themes/hacker.toml"),
                 format!("foreground = '{color}'"),
             )
@@ -4305,7 +4342,8 @@ mod tests {
                 .count(),
             1
         );
-        std::fs::write(primary.join("themes/hacker.toml"), "invalid = [").expect("invalid theme");
+        switchy_fs::sync::write(primary.join("themes/hacker.toml"), "invalid = [")
+            .expect("invalid theme");
         let catalog = load_theme_catalog(&[primary]);
         assert!(theme_by_name(&catalog, "hacker").is_none());
         assert!(theme_by_name(&catalog, "minimal").is_some());
@@ -4454,8 +4492,8 @@ mod tests {
             })),
             ..ThemePlugin::default()
         };
-        std::fs::create_dir_all(dir.join("themes")).expect("themes");
-        std::fs::write(dir.join("themes/hacker.toml"), "foreground = '#112233'")
+        switchy_fs::sync::create_dir_all(dir.join("themes")).expect("themes");
+        switchy_fs::sync::write(dir.join("themes/hacker.toml"), "foreground = '#112233'")
             .expect("theme file");
         let router: TestServiceRouter = Arc::new(|_, _, capability, _, _, operation, _| {
             assert_ne!(
@@ -4495,7 +4533,7 @@ mod tests {
     fn configured_refresh_reads_fallback_config_directory() {
         let primary = temp_theme_dir("refresh-primary");
         let fallback = temp_theme_dir("refresh-fallback");
-        std::fs::write(fallback.join("bmux.toml"), "[plugins.settings.\"bmux.theme\"]\nappearance_themes = ['hacker']\ncomponent_themes = ['minimal']\n").expect("config");
+        switchy_fs::sync::write(fallback.join("bmux.toml"), "[plugins.settings.\"bmux.theme\"]\nappearance_themes = ['hacker']\ncomponent_themes = ['minimal']\n").expect("config");
         let mut context = service_context(None);
         context.connection.config_dir = primary.to_string_lossy().into_owned();
         context.connection.config_dir_candidates = vec![
@@ -5148,7 +5186,7 @@ mod tests {
             fallback.to_string_lossy().into_owned(),
         ];
         let path = fallback.join("bmux.toml");
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             "[plugins.settings.\"bmux.theme\"]\ntheme = 'hacker'\n",
         )
@@ -5160,7 +5198,7 @@ mod tests {
         let settings =
             scoped_theme_settings_for_target(&context, target.clone()).expect("fallback");
         assert_eq!(settings.theme.as_deref(), Some("hacker"));
-        std::fs::write(&path, "[plugins.settings.\"bmux.theme\"]\nthemes = 42\n")
+        switchy_fs::sync::write(&path, "[plugins.settings.\"bmux.theme\"]\nthemes = 42\n")
             .expect("invalid settings");
         assert!(scoped_theme_settings_for_target(&context, target).is_err());
     }
@@ -5170,34 +5208,36 @@ mod tests {
         let dir = temp_theme_dir("process-cli");
         let primary = dir.join("bmux.toml");
         let overlay = dir.join("override.toml");
-        std::fs::write(
+        switchy_fs::sync::write(
             &primary,
             "[plugins.settings.\"bmux.theme\"]\ntheme = 'minimal'\n",
         )
         .expect("primary");
-        std::fs::write(
+        switchy_fs::sync::write(
             &overlay,
             "[plugins.settings.\"bmux.theme\"]\ntheme = 'hacker'\n",
         )
         .expect("overlay");
-        let _overrides = bmux_config::push_process_config_overrides(ConfigLoadOverrides {
+        let overrides = ConfigLoadOverrides {
             base_config_path: None,
             env_config_path: None,
             env_config_toml: None,
             cli_config_path: Some(overlay),
+        };
+        ProcessOverrides::with(overrides, || {
+            let mut context = service_context(None);
+            context.connection.config_dir = dir.to_string_lossy().into_owned();
+            context.connection.config_dir_candidates = vec![context.connection.config_dir.clone()];
+            let settings = scoped_theme_settings_for_target(
+                &context,
+                ConfigScopeTarget {
+                    name: "pane".into(),
+                    attributes: BTreeMap::new(),
+                },
+            )
+            .expect("scoped settings");
+            assert_eq!(settings.theme.as_deref(), Some("hacker"));
         });
-        let mut context = service_context(None);
-        context.connection.config_dir = dir.to_string_lossy().into_owned();
-        context.connection.config_dir_candidates = vec![context.connection.config_dir.clone()];
-        let settings = scoped_theme_settings_for_target(
-            &context,
-            ConfigScopeTarget {
-                name: "pane".into(),
-                attributes: BTreeMap::new(),
-            },
-        )
-        .expect("scoped settings");
-        assert_eq!(settings.theme.as_deref(), Some("hacker"));
     }
 
     #[test]
@@ -5276,8 +5316,9 @@ mod tests {
     #[allow(clippy::result_large_err)] // TestServiceRouter fixes the external error type.
     fn invalid_refresh_preserves_retained_theme_without_side_effects() {
         let dir = temp_theme_dir("invalid-refresh");
-        std::fs::create_dir_all(dir.join("themes")).expect("themes");
-        std::fs::write(dir.join("themes/hacker.toml"), "foreground = [").expect("broken theme");
+        switchy_fs::sync::create_dir_all(dir.join("themes")).expect("themes");
+        switchy_fs::sync::write(dir.join("themes/hacker.toml"), "foreground = [")
+            .expect("broken theme");
         let original = resolve_theme_picker_selection(
             &load_theme_catalog(&[]),
             "hacker",
@@ -6938,9 +6979,9 @@ mod tests {
     fn cwd_scoped_active_appearance_uses_local_theme_setting() {
         let root = temp_theme_dir("scope");
         let project = root.join("project");
-        std::fs::create_dir_all(&project).expect("create project dir");
-        std::fs::write(root.join("bmux.toml"), "").expect("write global config");
-        std::fs::write(
+        switchy_fs::sync::create_dir_all(&project).expect("create project dir");
+        switchy_fs::sync::write(root.join("bmux.toml"), "").expect("write global config");
+        switchy_fs::sync::write(
             project.join("bmux.toml"),
             r#"
             [plugins.settings."bmux.theme"]
@@ -6958,15 +6999,15 @@ mod tests {
                 .expect("cwd-scoped appearance resolves");
 
         assert_eq!(appearance.foreground, "#d8e8ff");
-        std::fs::remove_dir_all(root).ok();
+        switchy_fs::sync::remove_dir_all(root).ok();
     }
 
     #[test]
     fn project_config_selects_themes_but_cannot_set_scripts_or_persistence() {
         let root = temp_theme_dir("scope-denied");
         let project = root.join("project");
-        std::fs::create_dir_all(&project).expect("create project dir");
-        std::fs::write(
+        switchy_fs::sync::create_dir_all(&project).expect("create project dir");
+        switchy_fs::sync::write(
             root.join("bmux.toml"),
             r#"
             [plugins.settings."bmux.theme".components."own.border"]
@@ -6974,7 +7015,7 @@ mod tests {
             "#,
         )
         .expect("write global config");
-        std::fs::write(
+        switchy_fs::sync::write(
             project.join("bmux.toml"),
             r#"
             [plugins.settings."bmux.theme"]
@@ -7017,7 +7058,7 @@ mod tests {
         assert!(new.get("visual_adapters").is_none());
         assert!(new.get("script-access").is_none());
         assert!(new.get("above").is_some());
-        std::fs::remove_dir_all(root).ok();
+        switchy_fs::sync::remove_dir_all(root).ok();
     }
 
     pub fn service_context(settings: Option<bmux_toml::Value>) -> NativeServiceContext {

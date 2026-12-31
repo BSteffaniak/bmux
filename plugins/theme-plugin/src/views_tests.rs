@@ -337,15 +337,15 @@ fn scope_tracks_latest_baseline_beneath_selection_and_preview() {
     let root = std::env::temp_dir().join(format!("bmux-theme-scope-{}", std::process::id()));
     let a_dir = root.join("a");
     let b_dir = root.join("b");
-    std::fs::create_dir_all(&a_dir).expect("a");
-    std::fs::create_dir_all(&b_dir).expect("b");
-    std::fs::write(root.join("bmux.toml"), "").expect("global");
-    std::fs::write(
+    switchy_fs::sync::create_dir_all(&a_dir).expect("a");
+    switchy_fs::sync::create_dir_all(&b_dir).expect("b");
+    switchy_fs::sync::write(root.join("bmux.toml"), "").expect("global");
+    switchy_fs::sync::write(
         a_dir.join("bmux.toml"),
         "[plugins.settings.\"bmux.theme\"]\ntheme='hacker'\n",
     )
     .expect("a config");
-    std::fs::write(
+    switchy_fs::sync::write(
         b_dir.join("bmux.toml"),
         "[plugins.settings.\"bmux.theme\"]\ntheme='tetris'\n",
     )
@@ -408,7 +408,7 @@ fn scope_tracks_latest_baseline_beneath_selection_and_preview() {
     );
     reset.expect("reset preview baseline");
     assert_eq!(cwd_query(&a_dir).foreground, "#39ff14");
-    std::fs::remove_dir_all(root).expect("cleanup owned test directory");
+    switchy_fs::sync::remove_dir_all(root).expect("cleanup owned test directory");
 }
 
 #[derive(Default)]
@@ -872,6 +872,7 @@ mod looks {
     use super::*;
     use bmux_shaders_plugin_api::shaders_chosen_v1::{Choice, Chosen, ChosenShader};
     use bmux_shaders_plugin_api::shaders_theme_v1::ThemeShader;
+    #[cfg(not(feature = "simulator"))]
     use control_contract::appearance_v1::client::{DeleteThemeRequest, SaveThemeRequest};
     use control_contract::appearance_v1::{Draft, LineChange};
     use control_contract::appearance_v2::client::{KeepRequest, ShowRequest};
@@ -1304,6 +1305,9 @@ mod looks {
         assert_eq!(shown(&plugin, &b), shown(&plugin, &a));
     }
 
+    /// Not in simulator builds: `bmux_config` writes the saved theme to a real file, and the
+    /// catalog is read from simulated ones.
+    #[cfg(not(feature = "simulator"))]
     #[test]
     fn a_draft_shows_is_saved_and_deleted() {
         let preferences = Preferences::default();
@@ -1347,7 +1351,7 @@ mod looks {
         save("mine", false).expect("saved");
         save("mine", false).expect_err("there is one");
         save("mine", true).expect("replaced");
-        let file = std::fs::read_to_string(folder.join("themes/mine.toml")).expect("file");
+        let file = switchy_fs::sync::read_to_string(folder.join("themes/mine.toml")).expect("file");
         assert!(file.contains("\"#ffffff\"") && file.contains("\"mine\""));
         assert!(file.starts_with("# Harbor theme"), "comments stay: {file}");
         let delete = |name: &str| -> Result<(), String> {
