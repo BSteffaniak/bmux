@@ -379,7 +379,9 @@ async fn a_dynamic_pane_runtime_tells_programs_the_colors_once_they_stay() {
     )
     .await
     .unwrap_or_else(|error| panic!("attach-set-viewport refused: {error:?}"));
-    let program = b"stty -icanon -echo; printf '\\033[?2031hready'; exec cat -v\n".to_vec();
+    // The shell puts "ready" together: the terminal shows the typed line before the program
+    // runs, and colors that change before the program asks are no news to it.
+    let program = b"stty -icanon -echo; printf '\\033[?2031h%s' rea''dy; exec cat -v\n".to_vec();
     guarded(
         &server,
         "pane-direct-input",
