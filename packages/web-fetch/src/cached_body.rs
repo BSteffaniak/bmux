@@ -4,12 +4,55 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use switchy_http_cache::{HttpCache, MemoryStorage, Policy as CachePolicy, Storage as _};
+use switchy_http_cache::{Entry, HttpCache, MemoryStorage, Policy as CachePolicy, Storage};
 
 use crate::body::{BodyStream, BoxFuture};
 use crate::error::NetworkError;
 
-pub type Cache = Mutex<HttpCache<MemoryStorage>>;
+pub type Cache = Mutex<HttpCache<Stored>>;
+
+/// Where the entries of a cache are.
+pub enum Stored {
+    Memory(MemoryStorage),
+    #[cfg(feature = "disk-cache")]
+    Disk(switchy_http_cache::DiskStorage),
+}
+
+impl Stored {
+    fn storage(&mut self) -> &mut dyn Storage {
+        match self {
+            Self::Memory(storage) => storage,
+            #[cfg(feature = "disk-cache")]
+            Self::Disk(storage) => storage,
+        }
+    }
+
+    const fn memory_size(&self) -> usize {
+        match self {
+            Self::Memory(storage) => storage.size(),
+            #[cfg(feature = "disk-cache")]
+            Self::Disk(storage) => storage.memory_size(),
+        }
+    }
+}
+
+impl Storage for Stored {
+    fn get(&mut self, url: &str) -> Vec<Entry> {
+        self.storage().get(url)
+    }
+
+    fn put(&mut self, entry: Entry) {
+        self.storage().put(entry);
+    }
+
+    fn remove(&mut self, url: &str) {
+        self.storage().remove(url);
+    }
+
+    fn clear(&mut self) {
+        self.storage().clear();
+    }
+}
 
 /// An HTTP cache that several fetchers use, such as those of all documents of a profile.
 ///
@@ -25,11 +68,37 @@ impl SharedCache {
     /// A cache in memory of at most `bytes`; what was not used for longest goes first.
     #[must_use]
     pub fn new(bytes: usize) -> Self {
+        Self::of(Stored::Memory(MemoryStorage::new(bytes)), bytes)
+    }
+
+    /// A cache in the files of `directory`, which lasts until the next run: of at most
+    /// `disk_bytes` there, and of `bytes` in memory for what was used last (and as much again
+    /// for what waits to be written). A thread of its own writes; what was read is written
+    /// when the last clone is dropped, at the latest.
+    ///
+    /// The files tell what a user visited. Only the user can read them, but make the directory
+    /// one that others cannot look into, and have none for what should leave no trace.
+    ///
+    /// # Errors
+    ///
+    /// * The directory cannot be created, or the thread not be started.
+    #[cfg(feature = "disk-cache")]
+    pub fn on_disk(
+        directory: &std::path::Path,
+        disk_bytes: u64,
+        bytes: usize,
+    ) -> std::io::Result<Self> {
+        let storage = switchy_http_cache::DiskStorage::open(switchy_http_cache::DiskConfig {
+            directory: directory.to_owned(),
+            disk_bytes,
+            memory_bytes: bytes,
+        })?;
+        Ok(Self::of(Stored::Disk(storage), bytes))
+    }
+
+    fn of(stored: Stored, bytes: usize) -> Self {
         Self {
-            cache: Arc::new(Mutex::new(HttpCache::new(
-                MemoryStorage::new(bytes),
-                CachePolicy::default(),
-            ))),
+            cache: Arc::new(Mutex::new(HttpCache::new(stored, CachePolicy::default()))),
             copies: Copies::new(bytes),
         }
     }
@@ -43,14 +112,14 @@ impl SharedCache {
             .clear();
     }
 
-    /// The bytes it takes.
+    /// The bytes it takes in memory.
     #[must_use]
     pub fn bytes(&self) -> usize {
         self.cache
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .storage()
-            .size()
+            .memory_size()
     }
 
     pub(crate) const fn limit(&self) -> usize {

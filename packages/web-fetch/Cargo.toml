@@ -41,6 +41,9 @@ fail-on-warnings = [
     "switchy_url/fail-on-warnings",
 ]
 
+# HTTP caches in files (`SharedCache::on_disk`).
+disk-cache = ["switchy_http_cache/disk"]
+
 # The Public Suffix List for "same site" (registrable domains) and the cookie jar.
 psl = ["switchy_http_cookie/psl"]
 

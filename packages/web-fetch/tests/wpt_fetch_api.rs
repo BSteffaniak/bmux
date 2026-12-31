@@ -1007,6 +1007,35 @@ fn a_shared_cache_serves_fetchers_of_one_partition() {
     assert_eq!(asked("https://one.test"), 1);
 }
 
+/// A cache on disk is there for the next run, as far as partitions and `no-store` allow.
+#[cfg(feature = "disk-cache")]
+#[test]
+fn a_cache_on_disk_serves_the_next_run() {
+    type Fields = &'static [(&'static str, &'static str)];
+    const KEPT: Fields = &[("Cache-Control", "max-age=3600")];
+    const NEVER: Fields = &[("Cache-Control", "no-store"), ("ETag", "\"v1\"")];
+    let name = format!("bmux-web-fetch-disk-cache-{}", std::process::id());
+    let directory = std::env::temp_dir().join(name);
+    let asked = |partition: &str, fields: Fields, path: &'static str| {
+        // (Dropped at the end, as when a program ends.)
+        let cache = bmux_web_fetch::SharedCache::on_disk(&directory, 1 << 20, 1 << 20).unwrap();
+        let h = sharing(&cache, partition);
+        counting(&h, path, fields);
+        let (_, body) = (h.fetcher)
+            .fetch_bytes(page(&format!("https://a.test{path}")))
+            .unwrap();
+        assert_eq!(body, b"cached body");
+        h.net.requests().len()
+    };
+    assert_eq!(asked("https://one.test", KEPT, "/kept.js"), 1);
+    assert_eq!(asked("https://one.test", KEPT, "/kept.js"), 0);
+    assert_eq!(asked("https://two.test", KEPT, "/kept.js"), 1);
+    for _ in 0..2 {
+        assert_eq!(asked("https://one.test", NEVER, "/never.js"), 1);
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 #[test]
 fn a_shared_cache_asks_again_for_what_is_stale() {
     let cache = bmux_web_fetch::SharedCache::new(1 << 20);
