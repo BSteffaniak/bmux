@@ -381,23 +381,55 @@
   // ---------- mutation observers ----------
   const observers = [];
   let deliveryQueued = false;
-  function queueRecord(record) {
-    let any = false;
+  // What is observed, by type of record: who observes a node itself (`at`), and who observes
+  // all below one (`below`). Made anew when an observer starts or stops.
+  let watched = null;
+  function watchedNow() {
+    const now = { attributes: null, childList: null, characterData: null };
     for (const obs of observers) {
       for (const [target, opts] of obs._targets) {
-        if (record.type === "attributes" && !opts.attributes) continue;
-        if (record.type === "childList" && !opts.childList) continue;
-        if (record.type === "characterData" && !opts.characterData) continue;
-        if (!(target === record.target || (opts.subtree && target.contains && target.contains(record.target)))) continue;
-        if (record.type === "attributes" && opts.attributeFilter && !opts.attributeFilter.includes(record.attributeName)) continue;
-        const copy = Object.assign({}, record);
-        if (!(opts.attributeOldValue || opts.characterDataOldValue)) copy.oldValue = null;
-        obs._records.push(copy);
-        any = true;
-        break;
+        for (const type in now) {
+          if (!opts[type]) continue;
+          const kind = now[type] || (now[type] = { at: new Map(), below: [] });
+          const entry = { obs, target, opts };
+          const same = kind.at.get(target);
+          if (same) same.push(entry); else kind.at.set(target, [entry]);
+          if (opts.subtree) kind.below.push(entry);
+        }
       }
     }
-    if (any && !deliveryQueued) {
+    return now;
+  }
+  function interested(found, entry, name) {
+    const { obs, opts } = entry;
+    if (name !== null && opts.attributeFilter && !opts.attributeFilter.includes(name)) return found;
+    const old = name !== null ? !!opts.attributeOldValue : !!opts.characterDataOldValue;
+    if (!found) return new Map([[obs, old]]);
+    if (old || !found.has(obs)) found.set(obs, old);
+    return found;
+  }
+  function mutated(target, type, extra) {
+    if (observers.length === 0) return;
+    const kind = (watched || (watched = watchedNow()))[type];
+    if (!kind) return;
+    const name = type === "attributes" ? extra.attributeName : null;
+    let found = null;
+    const at = kind.at.get(target);
+    if (at) for (const entry of at) found = interested(found, entry, name);
+    const id = target[ID];
+    for (const entry of kind.below) {
+      if (entry.target !== target && H.contains(entry.target[ID], id)) found = interested(found, entry, name);
+    }
+    if (!found) return;
+    for (const [obs, old] of found) {
+      const record = Object.assign({
+        type, target, addedNodes: [], removedNodes: [], previousSibling: null,
+        nextSibling: null, attributeName: null, attributeNamespace: null, oldValue: null,
+      }, extra);
+      if (!old) record.oldValue = null;
+      obs._records.push(record);
+    }
+    if (!deliveryQueued) {
       deliveryQueued = true;
       Promise.resolve().then(deliverMutations);
     }
@@ -414,14 +446,6 @@
       }
     }
   }
-  function mutated(target, type, extra) {
-    if (observers.length === 0) return;
-    queueRecord(Object.assign({
-      type, target, addedNodes: [], removedNodes: [], previousSibling: null,
-      nextSibling: null, attributeName: null, attributeNamespace: null, oldValue: null,
-    }, extra));
-  }
-
   class MutationObserver {
     constructor(cb) {
       this._cb = cb;
@@ -433,10 +457,12 @@
       if (opts.attributeOldValue || opts.attributeFilter) opts.attributes = true;
       if (opts.characterDataOldValue) opts.characterData = true;
       this._targets.set(target, opts);
+      watched = null;
       if (!observers.includes(this)) { observers.push(this); syncSlow(); }
     }
     disconnect() {
       this._targets.clear();
+      watched = null;
       this._records = [];
       const i = observers.indexOf(this);
       if (i >= 0) { observers.splice(i, 1); syncSlow(); }

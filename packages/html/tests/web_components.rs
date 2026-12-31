@@ -346,3 +346,46 @@ fn custom_elements_hear_of_coming_and_going_in_tree_order() {
     );
     assert_eq!(contains, "true,true,false,false,false,false");
 }
+
+#[test]
+fn observers_hear_what_they_asked_for() {
+    for engine in engines() {
+        let document = load(
+            engine,
+            "<!DOCTYPE html><div id=top><p id=in>text</p></div><p id=out></p>",
+        );
+        let heard = eval(
+            &document,
+            "const [top_, in_, out] = ['top', 'in', 'out'].map((id) => document.getElementById(id));
+             const show = (o) => o.takeRecords().map((r) =>
+               `${r.type[1]}:${r.target.id || r.target.nodeName}:${r.attributeName}:${r.oldValue}`).join(' ');
+             const all = [];
+             const change = () => { in_.title = 'new' + all.length; in_.setAttribute('lang', 'en'); top_.title = 'x';
+               out.title = 'y'; in_.firstChild.data = 'more' + all.length; in_.append(document.createElement('b')); };
+             const observers = [
+               [[top_, { attributes: true }]],
+               [[top_, { attributes: true, subtree: true, attributeFilter: ['title'] }]],
+               [[top_, { attributes: true, subtree: true }], [in_, { attributeOldValue: true }]],
+               [[top_, { characterDataOldValue: true, childList: true, subtree: true }]],
+             ].map((asked) => { const o = new MutationObserver(() => {});
+               for (const [node, options] of asked) o.observe(node, options); return o; });
+             change(); all.push(observers.map(show).join(' / '));
+             observers[0].disconnect(); observers[2].disconnect(); observers[3].observe(top_, { childList: true });
+             observers[2].observe(out, { attributes: true });
+             change(); all.push(observers.map(show).join(' / '));
+             for (const o of observers) o.disconnect();
+             change(); all.push(observers.map(show).join(' / '));
+             all.join('\\n')",
+        );
+        assert_eq!(
+            heard,
+            "t:top:title:null \
+             / t:in:title:null t:top:title:null \
+             / t:in:title:null t:in:lang:null t:top:title:null \
+             / h:#text:null:text h:in:null:null\n \
+             / t:in:title:null t:top:title:null \
+             / t:out:title:null \
+             / \n /  /  / "
+        );
+    }
+}
