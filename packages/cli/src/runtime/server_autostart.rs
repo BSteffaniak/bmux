@@ -636,10 +636,14 @@ fn launchd_working_directory(spec: &ServiceSpec) -> String {
     spec.user_home.to_string_lossy().into_owned()
 }
 
+/// A macOS path, with its separators, whichever system renders the declaration.
 fn launchd_log_path(spec: &ServiceSpec, stream: &str) -> PathBuf {
-    spec.user_home
-        .join("Library/Logs/bmux")
-        .join(format!("autostart-{}-{stream}.log", spec.runtime))
+    let mut path = spec.user_home.clone().into_os_string();
+    path.push(format!(
+        "/Library/Logs/bmux/autostart-{}-{stream}.log",
+        spec.runtime
+    ));
+    PathBuf::from(path)
 }
 
 /// How long a service manager waits for the server to stop before it kills it:
@@ -1785,9 +1789,47 @@ fn command_error(result: &CommandResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use switchy_thread::sync::Mutex;
+    use switchy_thread::sync::{Mutex, MutexGuard, PoisonError};
 
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    /// The configuration the environment selects, one test at a time. What was set before is set
+    /// again at the end, also of a test that failed, which says nothing about the others.
+    struct SelectedConfig {
+        previous: [(&'static str, Option<OsString>); 2],
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    impl SelectedConfig {
+        fn directory(directory: Option<&str>) -> Self {
+            static ENV_LOCK: Mutex<()> = Mutex::new(());
+            let alone = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+            let previous = ["BMUX_CONFIG", "BMUX_CONFIG_DIR"]
+                .map(|variable| (variable, switchy_env::var_os(variable)));
+            set_variable("BMUX_CONFIG", None);
+            set_variable("BMUX_CONFIG_DIR", directory.map(OsStr::new));
+            Self {
+                previous,
+                _alone: alone,
+            }
+        }
+    }
+
+    impl Drop for SelectedConfig {
+        fn drop(&mut self) {
+            for (variable, value) in &self.previous {
+                set_variable(variable, value.as_deref());
+            }
+        }
+    }
+
+    fn set_variable(variable: &str, value: Option<&OsStr>) {
+        // SAFETY: `SelectedConfig` serializes environment mutation in this module.
+        unsafe {
+            match value {
+                Some(value) => std::env::set_var(variable, value),
+                None => std::env::remove_var(variable),
+            }
+        }
+    }
 
     #[derive(Default)]
     struct FakeRunner {
@@ -2071,14 +2113,7 @@ mod tests {
 
     #[test]
     fn explicit_config_environment_is_embedded_as_cli_argument() {
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let original_config = switchy_env::var_os("BMUX_CONFIG");
-        let original_dir = switchy_env::var_os("BMUX_CONFIG_DIR");
-        // SAFETY: ENV_LOCK serializes environment mutation in this module.
-        unsafe {
-            std::env::remove_var("BMUX_CONFIG");
-            std::env::set_var("BMUX_CONFIG_DIR", "/home/test/config");
-        }
+        let _config = SelectedConfig::directory(Some("/home/test/config"));
         let spec =
             service_spec_with_executable(Platform::MacOs, "work", PathBuf::from("/bin/bmux"))
                 .expect("spec");
@@ -2087,29 +2122,11 @@ mod tests {
             &spec.arguments[..4],
             ["--config", config.to_str().unwrap(), "--runtime", "work"]
         );
-        // SAFETY: ENV_LOCK serializes environment mutation in this module.
-        unsafe {
-            match original_config {
-                Some(value) => std::env::set_var("BMUX_CONFIG", value),
-                None => std::env::remove_var("BMUX_CONFIG"),
-            }
-            match original_dir {
-                Some(value) => std::env::set_var("BMUX_CONFIG_DIR", value),
-                None => std::env::remove_var("BMUX_CONFIG_DIR"),
-            }
-        }
     }
 
     #[test]
     fn autostart_and_manual_daemon_arguments_remain_distinct_and_runtime_qualified() {
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let original_config = switchy_env::var_os("BMUX_CONFIG");
-        let original_dir = switchy_env::var_os("BMUX_CONFIG_DIR");
-        // SAFETY: ENV_LOCK serializes environment mutation in this module.
-        unsafe {
-            std::env::remove_var("BMUX_CONFIG");
-            std::env::remove_var("BMUX_CONFIG_DIR");
-        }
+        let _config = SelectedConfig::directory(None);
         let autostart =
             service_spec_with_executable(Platform::MacOs, "work", PathBuf::from("/bin/bmux"))
                 .expect("autostart spec");
@@ -2129,17 +2146,6 @@ mod tests {
                 .iter()
                 .any(|argument| argument == "--foreground-internal")
         );
-        // SAFETY: ENV_LOCK serializes environment mutation in this module.
-        unsafe {
-            match original_config {
-                Some(value) => std::env::set_var("BMUX_CONFIG", value),
-                None => std::env::remove_var("BMUX_CONFIG"),
-            }
-            match original_dir {
-                Some(value) => std::env::set_var("BMUX_CONFIG_DIR", value),
-                None => std::env::remove_var("BMUX_CONFIG_DIR"),
-            }
-        }
     }
 
     #[test]
@@ -2310,31 +2316,13 @@ mod tests {
 
     #[test]
     fn declaration_generation_matches_stable_golden_content() {
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let original_config = switchy_env::var_os("BMUX_CONFIG");
-        let original_dir = switchy_env::var_os("BMUX_CONFIG_DIR");
-        // SAFETY: ENV_LOCK serializes environment mutation in this module.
-        unsafe {
-            std::env::remove_var("BMUX_CONFIG");
-            std::env::remove_var("BMUX_CONFIG_DIR");
-        }
+        let _config = SelectedConfig::directory(None);
         let launchd = render_launchd_plist(&spec(Platform::MacOs, "work", "/opt/bmux"));
         assert_eq!(launchd, include_str!("testdata/autostart-launchd.plist"));
         let systemd = render_systemd_unit(&spec(Platform::Linux, "work", "/opt/bmux"));
         assert_eq!(systemd, include_str!("testdata/autostart-systemd.service"));
         let windows = render_windows_task_xml(&spec(Platform::Windows, "work", r"C:\bmux.exe"));
         assert_eq!(windows, include_str!("testdata/autostart-windows.xml"));
-        // SAFETY: ENV_LOCK serializes environment mutation in this module.
-        unsafe {
-            match original_config {
-                Some(value) => std::env::set_var("BMUX_CONFIG", value),
-                None => std::env::remove_var("BMUX_CONFIG"),
-            }
-            match original_dir {
-                Some(value) => std::env::set_var("BMUX_CONFIG_DIR", value),
-                None => std::env::remove_var("BMUX_CONFIG_DIR"),
-            }
-        }
     }
 
     #[test]
@@ -2354,7 +2342,7 @@ mod tests {
     #[test]
     fn systemd_declaration_quotes_paths_and_uses_failure_restart() {
         // The arguments name a configuration the environment selects.
-        let _guard = ENV_LOCK.lock().expect("env lock");
+        let _config = SelectedConfig::directory(None);
         let spec = spec(Platform::Linux, "work", "/opt/Bmux Tools/bmux");
         let unit = render_systemd_unit(&spec);
         assert!(unit.contains(
