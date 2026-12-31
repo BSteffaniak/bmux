@@ -483,7 +483,9 @@ fn explicit_sources_ignore_process_overrides_and_record_missing_inputs() {
 #[test]
 fn ancestor_documents_writable_by_other_users_are_skipped() {
     use std::os::unix::fs::PermissionsExt as _;
-    let root = std::env::temp_dir().join(format!(
+    // Documents are named by their real paths, and macOS reaches its temporary directories
+    // through links.
+    let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
         "bmux-ancestor-trust-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
