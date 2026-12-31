@@ -29,6 +29,10 @@ const CASES: [(&str, &str, &str); 2] = [
     ),
 ];
 
+/// The case whose files cannot be together where the case of names does not count, as on most
+/// disks of macOS.
+const NEEDS_CASE: &str = "names that differ only in case";
+
 /// Files in a directory of their own.
 struct Place {
     dir: FixtureDir,
@@ -70,6 +74,11 @@ impl Place {
     fn own(&self) -> PathBuf {
         self.root.join("bin/node")
     }
+
+    /// Whether files whose names differ only in case are two here.
+    fn has_case(&self) -> bool {
+        !self.root.join("BIN").exists()
+    }
 }
 
 /// Runs all cases, each with files in a directory of its own.
@@ -77,6 +86,9 @@ fn all_cases(place: &Place, program: &Path, cases: &str) -> String {
     let mut all = String::new();
     for (at, case) in cases.split("### ").skip(1).enumerate() {
         let (title, rest) = case.split_once('\n').unwrap();
+        if title == NEEDS_CASE && !place.has_case() {
+            continue;
+        }
         let mut parts = rest.split("\n=== ");
         let commands = parts.next().unwrap();
         for part in parts {
@@ -197,7 +209,14 @@ fn compare(name: &str, cases: &str, recorded: &str) {
     let place = Place::new(name);
     let found = all_cases(&place, &place.own(), cases);
     let split = |text: &str| -> Vec<String> { text.split("### ").map(str::to_string).collect() };
-    let (found, expected) = (split(&found), split(recorded));
+    let (found, mut expected) = (split(&found), split(recorded));
+    if !place.has_case() {
+        let count = expected.len();
+        expected.retain(|case| !case.starts_with(NEEDS_CASE));
+        if expected.len() < count {
+            eprintln!("skipped {NEEDS_CASE:?}: this disk takes them for one name");
+        }
+    }
     assert_eq!(found.len(), expected.len());
     let mut failed = String::new();
     for (found, expected) in found.iter().zip(&expected) {

@@ -877,7 +877,7 @@ export default async function* (source) {
 1
 === a.js
 1
-=== A.js
+=== D.js
 1
 === c/a.js
 1
@@ -900,7 +900,7 @@ export default async function* (source) {
 === f.js
 1
 === b.test.js
-for (const x of ["b", "a", "A", "c/a", "a/b", "a.b/c", "a-b/c", "_", "10", "9", "é", "e", "f"]) require("./" + x);
+for (const x of ["b", "a", "D", "c/a", "a/b", "a.b/c", "a-b/c", "_", "10", "9", "é", "e", "f"]) require("./" + x);
 === rep.mjs
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
@@ -1372,3 +1372,27 @@ await go("patterns", { coverage, coverageIncludeGlobs: "src/**", coverageExclude
 await go("empty", { coverage, coverageIncludeGlobs: [] });
 await go("env", { coverage, env: { PATH: process.env.PATH } });
 for (const wrong of [{ coverageIncludeGlobs: 5 }, { coverageExcludeGlobs: [5] }, { lineCoverage: 101 }, { lineCoverage: "5" }, { branchCoverage: -1 }, { functionCoverage: null }, { coverage: 1 }]) await go("wrong", { coverage, ...wrong });
+### names that differ only in case
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+=== A.js
+1
+=== a.js
+1
+=== b.js
+1
+=== B.js
+1
+=== c.test.js
+for (const x of ["A", "a", "b", "B"]) require("./" + x);
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
