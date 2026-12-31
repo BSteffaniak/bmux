@@ -887,6 +887,12 @@ pub trait Page: StyleEngine + LayoutEngine {
         }
     }
 
+    /// Uses the time that the document waits for its stylesheets, before it is first laid out
+    /// for `viewport`, for what can be done with those that came. The default does nothing.
+    fn prepare_styles(&mut self, viewport: Viewport) {
+        let _ = viewport;
+    }
+
     /// Process completed resource loads and other pending work.
     fn tick(&mut self, now: Duration) -> Dirty;
 

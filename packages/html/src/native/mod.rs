@@ -3184,6 +3184,15 @@ impl Page for NativePage {
         }
     }
 
+    fn prepare_styles(&mut self, viewport: Viewport) {
+        self.styles.prepare_sheets(
+            &mut self.native.dom,
+            (&self.native.adopted, self.native.adopted_generation),
+            &self.assets,
+            viewport,
+        );
+    }
+
     fn tick(&mut self, _now: Duration) -> Dirty {
         self.trash.clear();
         if let Some(boxes) = self.boxes.as_mut() {

@@ -1061,6 +1061,16 @@ pub struct Stylist {
     font_metrics: Option<Arc<dyn FontMetricsProvider + Send + Sync>>,
     /// What tells these rules from those of before, and of other stylists.
     rules_id: u64,
+    /// What `data` is made of, unless other than the sheets changed since.
+    collected: Option<Collected>,
+}
+
+/// The sheets that [`CascadeData`] was collected from, and how to go on with others.
+struct Collected {
+    /// In the order of the cascade.
+    sheets: Vec<Arc<Stylesheet>>,
+    order: u32,
+    anonymous_layers: u32,
 }
 
 fn next_rules_id() -> u64 {
@@ -1092,6 +1102,7 @@ impl Stylist {
             scoped: BTreeMap::new(),
             font_metrics: None,
             rules_id: 0,
+            collected: None,
         };
         stylist.rebuild();
         stylist
@@ -1102,6 +1113,7 @@ impl Stylist {
     pub fn without_user_agent_sheet(device: Device) -> Self {
         let mut stylist = Self::new(device);
         stylist.include_user_agent = false;
+        stylist.collected = None;
         stylist.rebuild();
         stylist
     }
@@ -1119,6 +1131,7 @@ impl Stylist {
             return false;
         }
         self.device = device;
+        self.collected = None;
         self.rebuild();
         true
     }
@@ -1127,6 +1140,7 @@ impl Stylist {
     pub fn set_quirks_mode(&mut self, mode: QuirksMode) {
         if mode != self.quirks_mode {
             self.quirks_mode = mode;
+            self.collected = None;
             self.rebuild();
         }
     }
@@ -1201,39 +1215,60 @@ impl Stylist {
         self.data.entries.len()
     }
 
+    /// Collects the rules of all sheets. Those of before are kept where others only follow.
     fn rebuild(&mut self) {
-        let mut data = CascadeData::default();
         let quirks = self.quirks_mode == QuirksMode::Quirks;
+        let mut sheets = self.sheets.clone();
+        sheets.sort_by_key(|sheet| sheet.origin);
+        let is_among = |sheet: &Arc<Stylesheet>, among: &[Arc<Stylesheet>]| {
+            among.iter().any(|other| Arc::ptr_eq(other, sheet))
+        };
+        // (Shadow trees put their part into what all have in common.)
+        let kept = (self.collected.take())
+            .filter(|_| self.scoped.is_empty() && self.scoped_sheets.is_empty())
+            .filter(|before| {
+                let had = &before.sheets;
+                had.len() <= sheets.len()
+                    && had.iter().zip(&sheets).all(|(a, b)| Arc::ptr_eq(a, b))
+                    && !sheets[had.len()..].iter().any(|new| is_among(new, had))
+            });
+        let is_kept = kept.is_some();
+        let mut data = if is_kept {
+            std::mem::take(&mut self.data)
+        } else {
+            CascadeData::default()
+        };
+        let first = kept.as_ref().map_or(0, |before| before.sheets.len());
         let mut collector = Collector {
             data: &mut data,
             is_host: false,
             device: &self.device,
             quirks,
-            order: 0,
-            anonymous_layers: 0,
+            order: kept.as_ref().map_or(0, |before| before.order),
+            anonymous_layers: kept.as_ref().map_or(0, |before| before.anonymous_layers),
         };
-        if self.include_user_agent {
+        if self.include_user_agent && !is_kept {
             let ua = crate::ua::user_agent_stylesheet();
             collector.rules(&ua.rules, Origin::UserAgent, None, None);
         }
-        let mut sheets = self.sheets.clone();
-        sheets.sort_by_key(|sheet| sheet.origin);
-        for (index, sheet) in sheets.iter().enumerate() {
+        for (index, sheet) in sheets.iter().enumerate().skip(first) {
             // A sheet that appears again later (the same parsed sheet, as hosts share them for
             // identical `<style>` text) contributes nothing at its earlier position: every rule
             // it has is repeated later with the same selector and declarations, so it always
             // loses to the later copy. Sheets that order cascade layers keep every position
             // (layer order follows first appearance).
-            let repeated = sheets[index + 1..]
-                .iter()
-                .any(|later| Arc::ptr_eq(later, sheet));
-            if repeated && !declares_layers(&sheet.rules) {
+            if is_among(sheet, &sheets[index + 1..]) && !declares_layers(&sheet.rules) {
                 continue;
             }
             collector.is_host = sheet.origin == Origin::UserAgent;
             collector.rules(&sheet.rules, sheet.origin, None, None);
         }
         collector.finish_layers();
+        self.collected = Some(Collected {
+            order: collector.order,
+            anonymous_layers: collector.anonymous_layers,
+            sheets,
+        });
         let mut scoped = BTreeMap::new();
         for (&scope, sheets) in &self.scoped_sheets {
             let mut tree = CascadeData::default();
@@ -1256,7 +1291,10 @@ impl Stylist {
         }
         self.data = data;
         self.scoped = scoped;
-        self.rules_id = next_rules_id();
+        // (Rules that are kept have their places still: what is known of them holds.)
+        if !is_kept {
+            self.rules_id = next_rules_id();
+        }
     }
 
     /// The restyle hint for a class added to or removed from an element.

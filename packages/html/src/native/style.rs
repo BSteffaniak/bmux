@@ -662,6 +662,10 @@ impl Styles {
     /// are restyled, where that can be told.
     fn replace_sheets(&mut self, dom: &mut Arena, sheets: Vec<Arc<Stylesheet>>) {
         // (What changed before is told by the rules there were.)
+        if self.map.is_empty() {
+            self.stylist.set_stylesheets(sheets);
+            return self.restyle_everything();
+        }
         self.take_invalidations(dom);
         let rules = match self.stylist.replace_stylesheets(sheets) {
             SheetsChange::Nothing => return,
@@ -678,15 +682,32 @@ impl Styles {
         self.restyle_these(dom, &reached);
     }
 
-    /// Bring styles up to date with the DOM and the viewport. Returns whether any prepared
-    /// style changed.
-    pub fn update(
+    /// Gets the rules of the stylesheets ready that came, for a document that nothing was styled
+    /// of and that waits for others: those before the first that is missing, as rules that
+    /// follow others are cheap to add.
+    pub fn prepare_sheets(
         &mut self,
         dom: &mut Arena,
         adopted: (&BTreeMap<u64, Vec<String>>, u64),
         assets: &AssetLoader,
         viewport: crate::models::Viewport,
-    ) -> bool {
+    ) {
+        if self.map.is_empty() && (self.version.is_none() || self.has_arrivals(assets)) {
+            self.update_sheets(dom, adopted, assets, viewport, true);
+            self.version = None;
+        }
+    }
+
+    /// Brings the rules up to date with the document's stylesheets and the viewport: `ahead`
+    /// only with those before the first that is still missing.
+    fn update_sheets(
+        &mut self,
+        dom: &mut Arena,
+        adopted: (&BTreeMap<u64, Vec<String>>, u64),
+        assets: &AssetLoader,
+        viewport: crate::models::Viewport,
+        ahead: bool,
+    ) {
         let mut sheets_changed = false;
         // A new viewport size or colour scheme only matters to sheets that query it (and to
         // `media` attributes while the sheets are first collected).
@@ -715,9 +736,12 @@ impl Styles {
         }
         if self.version != Some((dom.sheet_version(), adopted.1)) {
             self.version = Some((dom.sheet_version(), adopted.1));
-            sheets_changed |= self.collect_sheets(dom, assets);
-            let scoped = self.collect_scoped(dom, adopted.0, assets);
-            self.replace_scoped_sheets(dom, scoped);
+            sheets_changed |= self.collect_sheets(dom, assets, ahead);
+            // (With those of shadow trees, rules are not cheap to add to.)
+            if !ahead {
+                let scoped = self.collect_scoped(dom, adopted.0, assets);
+                self.replace_scoped_sheets(dom, scoped);
+            }
         }
         // Sheets that just turned out to query the viewport see the current one.
         if self.viewport_dependent && self.stylist.set_device(device) {
@@ -728,6 +752,18 @@ impl Styles {
             all.extend(self.sheets.iter().map(|(_, sheet)| Arc::clone(sheet)));
             self.replace_sheets(dom, all);
         }
+    }
+
+    /// Bring styles up to date with the DOM and the viewport. Returns whether any prepared
+    /// style changed.
+    pub fn update(
+        &mut self,
+        dom: &mut Arena,
+        adopted: (&BTreeMap<u64, Vec<String>>, u64),
+        assets: &AssetLoader,
+        viewport: crate::models::Viewport,
+    ) -> bool {
+        self.update_sheets(dom, adopted, assets, viewport, false);
         // The cell sheet's selectors are a superset of the page's, so its hints cover both
         // cascades.
         self.take_invalidations(dom);
@@ -915,9 +951,9 @@ impl Styles {
         self.awaited.is_due(|key| assets.is_here(key))
     }
 
-    /// Collect `<style>` and `<link rel=stylesheet>` sheets in document order. Returns whether
-    /// they changed.
-    fn collect_sheets(&mut self, dom: &Arena, assets: &AssetLoader) -> bool {
+    /// Collect `<style>` and `<link rel=stylesheet>` sheets in document order (`ahead`: only
+    /// those before the first that is missing). Returns whether they changed.
+    fn collect_sheets(&mut self, dom: &Arena, assets: &AssetLoader, ahead: bool) -> bool {
         let document = dom.document();
         self.awaited.clear();
         let mut found: Vec<(u64, Arc<Stylesheet>)> = Vec::new();
@@ -990,6 +1026,9 @@ impl Styles {
                             bmux_web_fetch::Destination::Style,
                             crossorigin.as_deref(),
                         ));
+                        if ahead {
+                            break;
+                        }
                         continue;
                     }
                     let sheet = self

@@ -38,7 +38,7 @@ impl Stylist {
     pub fn replace_stylesheets(&mut self, sheets: Vec<Arc<Stylesheet>>) -> SheetsChange {
         let changed = self.changed_rules(&sheets);
         let layers = layer_order(&self.data);
-        let registered = std::mem::take(&mut self.data.registered);
+        let registered = self.data.registered.clone();
         self.set_stylesheets(sheets);
         let Some(changed) = changed else {
             return SheetsChange::Everything;

@@ -166,7 +166,7 @@ impl Hosted {
         }
         if self.assets.loads_ahead() {
             self.loading.scripts_unfinished = true;
-            self.start();
+            self.start(viewport);
             return;
         }
         self.script(|engine| engine.run_document_scripts());
@@ -177,7 +177,7 @@ impl Hosted {
 
     /// Gives what loads beside the page a moment to come before the document is first shown,
     /// and runs its scripts as they do.
-    fn start(&mut self) {
+    fn start(&mut self, viewport: Option<Viewport>) {
         if std::mem::replace(&mut self.loading.has_started, true) || !self.assets.loads_ahead() {
             return;
         }
@@ -193,6 +193,9 @@ impl Hosted {
             self.go_on_with_scripts(until, false);
             if has_styles && !self.loading.scripts_unfinished && !self.awaits_source() {
                 return;
+            }
+            if !has_styles && let Some(viewport) = viewport {
+                self.page.borrow_mut().prepare_styles(viewport);
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() || !self.assets.wait_for_arrival(seen, left) {
@@ -1455,7 +1458,7 @@ fn fresh_snapshot(hosted: &mut Hosted) -> Option<Arc<LayoutSnapshot>> {
 }
 
 fn layout(hosted: &mut Hosted, viewport: Viewport) -> Result<Arc<LayoutSnapshot>, HtmlError> {
-    hosted.start();
+    hosted.start(Some(viewport));
     let mut snapshot = hosted.page.borrow_mut().layout(viewport)?;
     if hosted.script.is_some() {
         // Resize events and observers may change the document; lay it out
