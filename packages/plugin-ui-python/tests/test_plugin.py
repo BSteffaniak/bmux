@@ -137,7 +137,9 @@ class RunPlugins(unittest.TestCase):
         with Host(COMMANDS) as host:
             host.command("a", "child")
             host.command("b", "leave", "3")
-            self.assertEqual([host.answer()[1]["status"] for _ in range(2)], [0, 3])
+            # The two arrive almost together, so either may begin first.
+            answers = [host.answer()[1] for _ in range(2)]
+            self.assertEqual({one["invocation_id"]: one["status"] for one in answers}, {"a": 0, "b": 3})
 
     def test_a_handler_that_exits_is_answered(self) -> None:
         with Host(COMMANDS) as host:
