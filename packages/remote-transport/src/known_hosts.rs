@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn hosts_are_pinned_renamed_and_forgotten() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let hosts = KnownHosts::open(root.path(), "default").unwrap();
         hosts.insert("desk", host("k1")).unwrap();
         assert!(hosts.insert("desk", host("k2")).is_err());
@@ -259,7 +259,8 @@ mod tests {
         );
         reopened.forget("desktop").unwrap();
         assert!(reopened.forget("desktop").is_err());
-        #[cfg(unix)]
+        // Simulated files have no permissions.
+        #[cfg(all(unix, not(feature = "simulator")))]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(root.path().join("connections/known-hosts/default.json"))

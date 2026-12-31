@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn keys_are_stable_separate_and_owner_only() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let host = HostKey::load_or_create(root.path()).unwrap();
         assert_eq!(
             HostKey::load_or_create(root.path()).unwrap().public(),
@@ -249,13 +249,12 @@ mod tests {
             device.public()
         );
         assert!(DeviceKey::load_or_create(root.path(), "../x").is_err());
-        assert!(root.path().join("connections/host.key").is_file());
-        assert!(
-            root.path()
-                .join("connections/devices/default.key")
-                .is_file()
-        );
-        #[cfg(unix)]
+        assert!(switchy_fs::exists(root.path().join("connections/host.key")));
+        assert!(switchy_fs::exists(
+            root.path().join("connections/devices/default.key")
+        ));
+        // Simulated files have no permissions.
+        #[cfg(all(unix, not(feature = "simulator")))]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = |p: &str| {
@@ -273,19 +272,19 @@ mod tests {
 
     #[test]
     fn tampered_purpose_is_rejected() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         HostKey::load_or_create(root.path()).unwrap();
         let path = root.path().join("connections/host.key");
-        let text = std::fs::read_to_string(&path)
+        let text = switchy_fs::sync::read_to_string(&path)
             .unwrap()
             .replace(HOST_PURPOSE, DEVICE_PURPOSE);
-        std::fs::write(&path, text).unwrap();
+        switchy_fs::sync::write(&path, text).unwrap();
         assert!(HostKey::load_or_create(root.path()).is_err());
     }
 
     #[test]
     fn only_one_host_lock_at_a_time() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let lock = HostLock::acquire(root.path()).unwrap();
         assert!(HostLock::acquire(root.path()).is_err());
         drop(lock);

@@ -44,7 +44,7 @@ mod trust_file;
 
 /// Run `future` with the host IO grant a host process would give its own
 /// dialing (tests run as the host).
-#[cfg(test)]
+#[cfg(all(test, not(feature = "simulator")))]
 pub(crate) fn host_scope<F: std::future::Future>(
     future: F,
 ) -> impl std::future::Future<Output = F::Output> {

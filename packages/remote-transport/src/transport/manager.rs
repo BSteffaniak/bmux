@@ -1022,6 +1022,8 @@ mod tests {
         assert!(!hosts.is_legacy(&host, almost));
     }
 
+    // Not in simulator builds: endpoints on real sockets.
+    #[cfg(not(feature = "simulator"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn the_endpoint_key_is_the_process_own_and_the_device_endpoint_is_the_device() {
         crate::host_scope(async move {
@@ -1041,6 +1043,8 @@ mod tests {
         .await;
     }
 
+    // Not in simulator builds: endpoints on real sockets.
+    #[cfg(not(feature = "simulator"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_look_at_the_connections_waits_for_no_dial() {
         crate::host_scope(async move {
@@ -1074,6 +1078,8 @@ mod tests {
         .await;
     }
 
+    // Not in simulator builds: endpoints on real sockets.
+    #[cfg(not(feature = "simulator"))]
     #[tokio::test(flavor = "multi_thread")]
     async fn one_manager_and_endpoint_per_device_key() {
         crate::host_scope(async move {

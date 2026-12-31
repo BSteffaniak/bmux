@@ -601,7 +601,7 @@ mod tests {
 
     #[test]
     fn approval_transition_persists_and_reloads() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let store = TrustStore::open(root.path()).unwrap();
         let pending = store.stage_pending(&key(1), "laptop", Role::Full).unwrap();
         assert_eq!(pending.state, DeviceState::Pending);
@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn selectors_read_keys_and_principals_before_names() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let store = TrustStore::open(root.path()).unwrap();
         let real = store.stage_pending(&key(1), "laptop", Role::Full).unwrap();
         // A device naming itself after another's key prefix, or a principal.
@@ -673,7 +673,7 @@ mod tests {
 
     #[test]
     fn recovery_completes_or_discards_interrupted_approvals() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let store = TrustStore::open(root.path()).unwrap();
         let granted = store.stage_pending(&key(1), "a", Role::Full).unwrap();
         store.stage_pending(&key(2), "b", Role::ViewOnly).unwrap();
@@ -690,7 +690,7 @@ mod tests {
     /// list must show what the device may do, not what it once could.
     #[test]
     fn recovery_records_the_role_a_device_is_held_to() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let store = TrustStore::open(root.path()).unwrap();
         for n in 1..=3 {
             store.stage_pending(&key(n), "a", Role::ViewOnly).unwrap();
@@ -718,7 +718,7 @@ mod tests {
     #[test]
     fn audit_log_is_bounded_and_persists() {
         use crate::audit::{CAPACITY, Event, Kind};
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let store = TrustStore::open(root.path()).unwrap();
         assert_eq!(store.audit(10).unwrap(), Vec::new());
         for n in 0..CAPACITY + 5 {
@@ -743,7 +743,7 @@ mod tests {
 
     #[test]
     fn touch_never_undoes_a_revocation_or_a_role_change() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let store = TrustStore::open(root.path()).unwrap();
         let admitted = store.stage_pending(&key(1), "a", Role::Full).unwrap();
         store.activate(&key(1)).unwrap();
@@ -763,15 +763,14 @@ mod tests {
         assert_eq!(store.get(&key(1)).unwrap(), again);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn a_closed_store_can_be_opened_again() {
         for _ in 0..20 {
-            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let root = switchy_fs::tempdir().unwrap();
             let store = std::sync::Arc::new(TrustStore::open(root.path()).unwrap());
             let closed = store.closed();
             let writing = std::sync::Arc::clone(&store);
-            // simulation-safe: a unit test of the store's own lock, outside any simulation.
-            let writer = std::thread::spawn(move || {
+            let writer = switchy_thread::thread::spawn(move || {
                 writing.stage_pending(&key(1), "a", Role::Full).unwrap();
                 writing.activate(&key(1)).unwrap();
             });
@@ -786,25 +785,26 @@ mod tests {
     #[test]
     fn concurrent_touches_never_bring_back_a_revoked_device() {
         for _ in 0..20 {
-            let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let root = switchy_fs::tempdir().unwrap();
             let store = std::sync::Arc::new(TrustStore::open(root.path()).unwrap());
             let admitted = store.stage_pending(&key(1), "a", Role::Full).unwrap();
             store.activate(&key(1)).unwrap();
-            let start = std::sync::Arc::new(std::sync::Barrier::new(5));
+            // Held until every thread is there.
+            let start = std::sync::Arc::new(switchy_thread::sync::RwLock::new(()));
+            let not_yet = start.write().unwrap();
             let touching: Vec<_> = (0..4)
                 .map(|_| {
                     let (store, start) =
                         (std::sync::Arc::clone(&store), std::sync::Arc::clone(&start));
-                    // simulation-safe: a unit test of the store's own lock, outside any simulation.
-                    std::thread::spawn(move || {
-                        start.wait();
+                    switchy_thread::thread::spawn(move || {
+                        drop(start.read().unwrap());
                         for _ in 0..25 {
                             store.touch(&key(1), admitted.principal);
                         }
                     })
                 })
                 .collect();
-            start.wait();
+            drop(not_yet);
             store.set_role(&key(1), Role::ViewOnly).unwrap();
             store.revoke(&key(1), RevokedBy::Owner).unwrap();
             for thread in touching {
@@ -823,7 +823,7 @@ mod tests {
 
     #[test]
     fn revocation_and_role_changes_publish_events() {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let store = TrustStore::open(root.path()).unwrap();
         let mut events = store.subscribe();
         store.stage_pending(&key(1), "a", Role::Full).unwrap();

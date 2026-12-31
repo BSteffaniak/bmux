@@ -299,8 +299,10 @@ fn control(error: std::io::Error) -> bmux_error::Error {
     }
 }
 
-#[cfg(test)]
+// Not in simulator builds: its tests use real sockets (`cargo sim remote` runs this code there).
+#[cfg(all(test, not(feature = "simulator")))]
 mod tests;
 
-#[cfg(test)]
+// Not in simulator builds: its tests use real sockets (`cargo sim remote` runs this code there).
+#[cfg(all(test, not(feature = "simulator")))]
 mod wire_tests;

@@ -435,11 +435,13 @@ pub async fn request_on(
         .map_err(transport_error)
 }
 
-#[cfg(test)]
+// Not in simulator builds: its tests use real sockets (`cargo sim remote` runs this code there).
+#[cfg(all(test, not(feature = "simulator")))]
 #[path = "forward_wire_tests.rs"]
 mod wire_tests;
 
-#[cfg(test)]
+// Not in simulator builds: its tests use real sockets (`cargo sim remote` runs this code there).
+#[cfg(all(test, not(feature = "simulator")))]
 mod tests {
     use super::*;
     use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};

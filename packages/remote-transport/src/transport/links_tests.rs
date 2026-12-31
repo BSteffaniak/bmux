@@ -106,7 +106,7 @@ fn two_homes() -> Connector {
 /// off, the refusal ends the dial at once (the other home's dial would run
 /// until its handshake gives up) and reads as [`unsupported`], then again
 /// without a dial while the pool remembers it.
-#[tokio::test(flavor = "multi_thread")]
+#[switchy_async::test(flavor = "multi_thread")]
 async fn a_refusal_on_one_route_ends_the_connect() {
     let connector = two_homes();
     let addr = PeerAddr::new(SecretKey::from_bytes(&[2; 32]).public());

@@ -431,7 +431,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn valid_proof_reaches_the_owner_with_matching_phrase() {
         let sessions = Sessions::default();
         let opened = sessions.open(Role::Full, None, DEFAULT_TTL).unwrap();
@@ -584,7 +584,7 @@ mod tests {
         assert!(!sessions.is_open());
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn a_second_device_proving_the_secret_ends_the_session_for_everyone() {
         let sessions = Sessions::default();
         let opened = sessions.open(Role::Full, None, DEFAULT_TTL).unwrap();
@@ -637,7 +637,7 @@ mod tests {
         assert_eq!(reason, Some(Refusal::Contested));
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn waiting_requests_are_bounded_and_cancel_refuses_them() {
         let sessions = Sessions::default();
         let opened = sessions
@@ -694,7 +694,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn sessions_expire() {
         let sessions = Sessions::default();
         let opened = sessions

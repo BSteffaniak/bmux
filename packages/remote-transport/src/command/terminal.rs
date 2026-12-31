@@ -399,7 +399,8 @@ async fn resize(
     }
 }
 
-#[cfg(test)]
+// Not in simulator builds: their clock cannot be paused.
+#[cfg(all(test, not(feature = "simulator")))]
 mod tests {
     use super::*;
 

@@ -1,5 +1,5 @@
 //! Private directories over directory handles, on Unix and in simulations.
-#[cfg(test)]
+#[cfg(all(test, not(feature = "simulator")))]
 use super::RecordStore;
 use bmux_error::{Context, Result, bail};
 use std::ffi::{CStr, CString};
@@ -212,7 +212,8 @@ fn check_private(metadata: &Metadata, directory: bool) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+// Not in simulator builds: its tests are about what a real file system does.
+#[cfg(all(test, not(feature = "simulator")))]
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};

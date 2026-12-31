@@ -73,7 +73,8 @@ pub mod records;
 mod terminal;
 pub mod wire;
 
-#[cfg(test)]
+// Not in simulator builds: its tests run real programs (`cargo sim remote` runs this code there).
+#[cfg(all(test, not(feature = "simulator")))]
 mod tests;
 
 /// The forward target a host answers itself. An application's name (a DNS

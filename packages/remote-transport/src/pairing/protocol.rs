@@ -255,9 +255,9 @@ mod tests {
         assert_eq!(sanitize_name(&"a".repeat(200)).len(), MAX_DEVICE_NAME);
     }
 
-    #[tokio::test]
+    #[switchy_async::test]
     async fn frames_are_bounded() {
-        let (mut a, mut b) = tokio::io::duplex(16_384);
+        let (mut a, mut b) = switchy_async::io::duplex(16_384);
         write_frame(&mut a, &HostMessage::Pending { phrase: "x".into() })
             .await
             .unwrap();
@@ -269,7 +269,7 @@ mod tests {
             .await
             .unwrap();
         assert!(read_frame::<HostMessage>(&mut b).await.is_err());
-        let (mut a, mut b) = tokio::io::duplex(16_384);
+        let (mut a, mut b) = switchy_async::io::duplex(16_384);
         a.write_u32_le(3).await.unwrap();
         a.write_all(b"{x}").await.unwrap();
         assert!(read_frame::<DeviceMessage>(&mut b).await.is_err());

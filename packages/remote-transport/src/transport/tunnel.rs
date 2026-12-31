@@ -66,7 +66,8 @@ pub async fn offer(
     Ok((offer, relay))
 }
 
-#[cfg(test)]
+// Not in simulator builds: its tests use real sockets (`cargo sim remote` runs this code there).
+#[cfg(all(test, not(feature = "simulator")))]
 mod tests {
     use super::*;
     use bmux_plugin_runtime::rt::io::{HostIo, HostIoSet};

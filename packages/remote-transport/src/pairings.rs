@@ -154,7 +154,7 @@ fn import(state_dir: &Path, usual: &Path, profile: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::known_hosts::KnownHost;
-    use switchy_fs::standard::temp_dir::{TempDir, tempdir};
+    use switchy_fs::{TempDir, tempdir};
 
     const PROFILE: &str = "default";
 
@@ -246,7 +246,7 @@ mod tests {
     fn those_that_are_separate_or_the_same_need_no_record() {
         let (_root, usual, other) = two();
         choose(&other, &usual, PROFILE, Choice::Separate).unwrap();
-        assert!(!other.exists());
+        assert!(!switchy_fs::exists(&other));
         choose(&usual, &usual, PROFILE, Choice::Shared).unwrap();
         assert_eq!(directory(&usual).unwrap(), usual);
         assert_eq!(directory(&other).unwrap(), other);
@@ -256,7 +256,7 @@ mod tests {
     fn a_broken_record_makes_no_new_device() {
         let (_root, usual, other) = two();
         choose(&other, &usual, PROFILE, Choice::Shared).unwrap();
-        std::fs::write(other.join("connections").join(RECORD), "{").unwrap();
+        switchy_fs::sync::write(other.join("connections").join(RECORD), "{").unwrap();
         assert!(DeviceKey::load_or_create(&other, PROFILE).is_err());
         assert!(KnownHosts::open(&other, PROFILE).is_err());
         assert!(!DeviceKey::exists(&other, PROFILE));
