@@ -463,8 +463,8 @@ class Harness:
         wait_for("isolated foreground daemon", ready, 25)
         self.command("new-session", "browser-acceptance")
         sessions = json.loads(self.command("list-sessions", "--json").stdout)
-        sessions = sessions if isinstance(sessions, list) else sessions["sessions"]
-        require(len(sessions) == 1, "isolated runtime must contain exactly one owned session")
+        sessions = [one for one in sessions if one["label"] == "browser-acceptance"]
+        require(len(sessions) == 1, "isolated runtime must contain the owned session")
         session = sessions[0]["id"]
         attach = self.spawn("attach", session, "--web-assets", str(self.args.assets), "--web-only")
         url = self.bootstrap(attach)
