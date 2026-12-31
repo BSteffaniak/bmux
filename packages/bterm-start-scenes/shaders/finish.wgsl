@@ -80,13 +80,14 @@ fn monitor(uv: vec2f) -> vec3f {
     let around = textureSampleLevel(bloom, smoothly, at, 0.0).rgb;
     color = (color + frame.warm.rgb * hot * (0.35 + 5.0 * exp(-seen.y * seen.y * 3.0) * (1.0 - tall))) * within;
 
-    // Lines, wider where they are brighter.
+    // Lines, wider where they are brighter. The beam draws them on the glass, so they bend with it.
+    let down = c.y * 0.5 + 0.5;
     let rows = max(3.0, round(frame.size.y / 440.0));
-    let row = 0.5 + 0.5 * cos(uv.y * frame.size.y / rows * 6.2832);
+    let row = 0.5 + 0.5 * cos(down * half.y * 2.0 / rows * 6.2832);
     let bright = clamp(max(color.r, max(color.g, color.b)), 0.0, 1.0);
     color *= mix(1.0, mix(0.62 + 0.52 * row, 0.86 + 0.18 * row, bright), old);
     // A slow, faint wave of brightness goes down, as cameras see it.
-    let wave = fract(uv.y - frame.time * 0.085);
+    let wave = fract(down - frame.time * 0.085);
     color *= 1.0 + old * 0.07 * exp(-wave * 7.0);
     color *= 1.0 - old * 0.34 * smoothstep(0.45, 1.75, dot(c, c));
     color += around * (0.20 + 0.24 * old) * within * (1.0 - frame.dive);
