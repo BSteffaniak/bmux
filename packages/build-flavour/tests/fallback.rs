@@ -135,6 +135,22 @@ fn a_profile_that_applies_makes_speed() {
 }
 
 #[test]
+fn a_given_profile_makes_speed() {
+    if !speed_available() {
+        return;
+    }
+    let root = root("given");
+    trained_alpha(&root);
+    let mut options = options(&root, &program(&root, "alpha"), Flavour::Speed);
+    options.profile = Some(root.join("target/flavour/speed.profdata"));
+    options.target_dir = Some(root.join("target/given-flavour"));
+    // Falling back would fail.
+    options.strict = true;
+    let outcome = bmux_build_flavour::build(&options, &mut |_: &str| {}).unwrap();
+    assert_eq!(label_of(&outcome.executable), "speed");
+}
+
+#[test]
 #[cfg_attr(
     not(target_os = "linux"),
     ignore = "only an ELF executable keeps its hot code apart, which tells whether a profile applied"
@@ -203,7 +219,7 @@ fn a_broken_profile_falls_back() {
 fn a_profile_that_breaks_off_falls_back() {
     if speed_available() {
         // The start of an indexed profile alone.
-        build_with_broken_profile(&root("breaks-off"), b"\x81iforpl\xff");
+        build_with_broken_profile(&root("breaks-off"), b"\xfflprofi\x81");
     }
 }
 

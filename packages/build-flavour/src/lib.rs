@@ -386,8 +386,9 @@ fn train_profile(options: &Options, log: Log<'_>) -> Result<Profile, String> {
     })
 }
 
-/// How an indexed profile (`llvm-profdata merge`) starts.
-const PROFILE_MAGIC: [u8; 8] = *b"\x81iforpl\xff";
+/// How an indexed profile (`llvm-profdata merge`) starts: a number that is written in little endian
+/// on every system.
+const PROFILE_MAGIC: [u8; 8] = *b"\xfflprofi\x81";
 
 /// Checks that rustc can read a given profile. It only warns about one it cannot, and builds
 /// without it, which the finished executable does not show on every system ([`check_speed`]).
