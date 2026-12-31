@@ -112,6 +112,9 @@ pub struct Heap {
     /// A fixed collection interval in allocated bytes (GC stress testing); `None` adapts to
     /// the live size.
     pub gc_interval: Option<usize>,
+    /// Bytes the young generation gets at least, and a major collection waits for: by default
+    /// [`YOUNG_BYTES`] and [`MIN_MAJOR_LIMIT`].
+    least: (usize, usize),
     /// Old cells the write barrier recorded since the last collection.
     remembered: Vec<Gc>,
     /// Old ropes flattened since the last collection (they now point at a young flat
@@ -299,6 +302,7 @@ impl Heap {
             pin_objects: false,
             finalized: Vec::new(),
             gc_interval: None,
+            least: (YOUNG_BYTES, MIN_MAJOR_LIMIT),
             bytes: 0,
             allocated_since_gc: 0,
             gc_threshold: MIN_GC_THRESHOLD,
@@ -350,6 +354,15 @@ impl Heap {
     /// since the last collection, and widened copies of strings.
     pub(crate) const fn uncollected_bytes(&self) -> usize {
         self.space.allocated() + self.widened_bytes.get()
+    }
+
+    /// Gives the young generation at least `bytes` (256 KiB to 8 MiB) from now on, and major
+    /// collections four times as many to wait for.
+    pub(crate) fn set_young_bytes(&mut self, bytes: usize) {
+        let young = bytes.clamp(YOUNG_BYTES, MAX_YOUNG_BYTES);
+        self.least = (young, (4 * young).max(MIN_MAJOR_LIMIT));
+        self.major_limit = self.major_limit.max(self.least.1);
+        self.pace_young();
     }
 
     /// Makes the next collection due after at most `bytes` of allocation (or 256 KiB).
@@ -1053,7 +1066,7 @@ impl Heap {
             }
         } else {
             self.old_bytes = live_bytes;
-            self.major_limit = live_bytes.max(MIN_MAJOR_LIMIT);
+            self.major_limit = live_bytes.max(self.least.1);
             // Only minor collections measure young survival: when none ran since the last
             // major collection, a raised scale would never come down again, so the major
             // collection relaxes it, unless the last minor collection found most of its young
@@ -1085,9 +1098,9 @@ impl Heap {
         let to_major = self
             .major_limit
             .saturating_sub(self.allocated_since_major)
-            .max(YOUNG_BYTES);
+            .max(self.least.0);
         self.gc_threshold = self.gc_interval.unwrap_or_else(|| {
-            ((self.old_bytes / 8).clamp(YOUNG_BYTES, MAX_YOUNG_BYTES) * self.young_scale)
+            ((self.old_bytes / 8).clamp(self.least.0, MAX_YOUNG_BYTES) * self.young_scale)
                 .min(to_major)
         });
     }

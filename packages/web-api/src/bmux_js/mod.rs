@@ -186,6 +186,7 @@ impl BmuxJsEngine {
         if switchy_random::secure_fill_bytes(&mut seed).is_ok() {
             runtime.set_random_seed(u64::from_ne_bytes(seed));
         }
+        runtime.set_young_bytes(YOUNG_BYTES);
         if let Some(bytes) = gc_stress() {
             runtime.set_gc_interval(Some(bytes));
         }
@@ -323,6 +324,11 @@ impl std::fmt::Debug for BmuxJsEngine {
         f.debug_struct("BmuxJsEngine").finish_non_exhaustive()
     }
 }
+
+/// What a page's scripts may allocate between collections (four times as much between
+/// those of the whole heap). Pages allocate tens of MiB while they load, most of which stays: with less,
+/// a load collected dozens of times. A page takes up to 16 MiB more for it.
+const YOUNG_BYTES: usize = 4 << 20;
 
 fn wall_clock() -> f64 {
     std::time::SystemTime::now()

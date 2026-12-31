@@ -219,6 +219,12 @@ impl Runtime {
         Rc::clone(&self.deadline)
     }
 
+    /// Lets at least `bytes` (256 KiB, the default, to 8 MiB) be allocated between collections,
+    /// and four times as many between those of the whole heap: less time for more memory.
+    pub fn set_young_bytes(&mut self, bytes: usize) {
+        self.heap.set_young_bytes(bytes);
+    }
+
     /// Collects after every `bytes` allocated (a GC stress mode for finding rooting bugs);
     /// `None` restores the adaptive schedule.
     pub const fn set_gc_interval(&mut self, bytes: Option<usize>) {
