@@ -3408,6 +3408,19 @@ async fn what_is_typed_before_a_prompt_shows_goes_to_it() {
     attachment.end().await;
 }
 
+/// Someone answers a prompt they see and types on at once, before a frame shows that it is gone.
+#[switchy_async::test]
+async fn what_is_typed_right_after_the_answer_to_a_prompt_that_shows_goes_to_the_pane() {
+    let _alone = EMBEDDER_FRONTENDS.lock().await;
+    let attachment = QuietAttachment::start(BmuxConfig::default()).await;
+    let answer = attachment.prompts.submit(asks_for("Where to?")).unwrap();
+    eventually("the prompt", || attachment.shows("Where to?")).await;
+    attachment.types("work\rx");
+    assert_eq!(answer.await.unwrap(), said("work"));
+    eventually("the key in the pane", || attachment.typed() > 0).await;
+    attachment.end().await;
+}
+
 /// Whoever asked still acts on the answer, here by asking more: what is typed meanwhile is for
 /// that, and what is typed once they are done is for the pane.
 #[switchy_async::test]

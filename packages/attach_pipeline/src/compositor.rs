@@ -2074,6 +2074,14 @@ impl RetainedCompositor {
             .any(|surface| surface.modal && surface.paint_rect().is_some())
     }
 
+    /// The surface `id` takes no more input from what is behind it, though it is painted until the
+    /// next frame: what it asked was answered.
+    pub fn end_modal(&mut self, id: Uuid) {
+        if let Some(surface) = self.surfaces.get_mut(&id).filter(|surface| surface.modal) {
+            Arc::make_mut(surface).modal = false;
+        }
+    }
+
     /// A modal may keep its originating control focused only within the same
     /// owner and declared input endpoint. Unrelated modal scopes exclude it.
     #[must_use]

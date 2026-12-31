@@ -21352,6 +21352,12 @@ pub async fn handle_attach_terminal_event(
     let now = terminal_event.received_at;
     let geometry = terminal_event.geometry;
     view_state.driver_geometry = Some(geometry);
+    // A prompt that was answered is on the last frame still: it takes none of what follows.
+    if !view_state.prompt.is_active() {
+        view_state
+            .retained_compositor
+            .end_modal(super::host_views::surface_id(super::host_views::PROMPT));
+    }
     let normalized_event = terminal_event.normalized;
     let raw_event = terminal_event.raw;
     // Whether the user can see this client: alerts for what it shows are
