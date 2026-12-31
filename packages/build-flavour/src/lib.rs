@@ -90,8 +90,9 @@ pub struct Options {
     pub train: Vec<String>,
     /// Fail instead of falling back to `plain`.
     pub strict: bool,
-    /// An existing indexed profile for `speed` instead of training one. It is checked like a
-    /// trained one: a stale or foreign profile the build does not apply falls back.
+    /// An existing indexed profile for `speed` instead of training one. One that cannot be read
+    /// falls back, and so does a stale or foreign one the build does not apply, where the
+    /// executable tells ([`check_speed`]).
     pub profile: Option<PathBuf>,
     /// The environment variable carrying the flavour's label into the build.
     pub label_env: String,
@@ -385,9 +386,37 @@ fn train_profile(options: &Options, log: Log<'_>) -> Result<Profile, String> {
     })
 }
 
+/// How an indexed profile (`llvm-profdata merge`) starts.
+const PROFILE_MAGIC: [u8; 8] = *b"\x81iforpl\xff";
+
+/// Checks that rustc can read a given profile. It only warns about one it cannot, and builds
+/// without it, which the finished executable does not show on every system ([`check_speed`]).
+/// What follows the start of the file is checked where there is an `llvm-profdata` to read it.
+fn readable_profile(options: &Options, path: &Path) -> Result<(), String> {
+    use std::io::Read as _;
+    let mut start = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(8).read_to_end(&mut start))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if start != PROFILE_MAGIC {
+        return Err(format!("not an indexed profile: {}", path.display()));
+    }
+    let tool =
+        tools::rustc().and_then(|rustc| tools::profdata(&rustc, options.profdata.as_deref()));
+    if let Ok((profdata, _)) = tool
+        && tools::profile_functions(&profdata, path)? == 0
+    {
+        return Err(format!("no functions in the profile {}", path.display()));
+    }
+    Ok(())
+}
+
 fn speed(options: &Options, log: Log<'_>) -> Result<Outcome, String> {
     let profile = match &options.profile {
-        Some(path) if path.is_file() => path.clone(),
+        Some(path) if path.is_file() => {
+            readable_profile(options, path)?;
+            path.clone()
+        }
         Some(path) => return Err(format!("no profile at {}", path.display())),
         None => train_profile(options, log)?.path,
     };
@@ -407,7 +436,7 @@ fn speed(options: &Options, log: Log<'_>) -> Result<Outcome, String> {
     ));
     let bytes = std::fs::read(&executable).map_err(|e| e.to_string())?;
     let check = check_speed(&bytes)?;
-    log(&format!("profile applied: {check}"));
+    log(&format!("profile check: {check}"));
     Ok(Outcome {
         flavour: Flavour::Speed,
         label: Flavour::Speed.name().to_string(),
@@ -428,8 +457,9 @@ pub const MIN_HOT_BYTES: u64 = 256;
 
 /// Checks that a `speed` executable applied its profile.
 ///
-/// Its `.text.hot` section (kept apart by `-z keep-text-section-prefix`) holds at least [`MIN_HOT_BYTES`]. Files that are not ELF
-/// (macOS, Windows) are not checked.
+/// Its `.text.hot` section (kept apart by `-z keep-text-section-prefix`) holds at least
+/// [`MIN_HOT_BYTES`]. Files that are not ELF (macOS, Windows) are not checked: their formats
+/// have no such section, so nothing in them tells whether a profile applied.
 ///
 /// # Errors
 ///

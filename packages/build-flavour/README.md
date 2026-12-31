@@ -19,9 +19,12 @@ missing or failed piece falls back to `plain` with a warning, or fails with `--s
   `llvm-tools` component, then `PATH`;
 - every training command failed, or training wrote no raw profile (a process killed by a
   signal writes none) or an empty one;
+- a profile given with `--profile` cannot be read;
 - the profile-use build failed, or did not apply the profile: the check needs the
   executable's `.text.hot` section (`-z keep-text-section-prefix`) to hold a share of its
-  code, which a stale or foreign profile does not reach;
+  code, which a stale or foreign profile does not reach. Only ELF executables have that
+  section: on macOS and Windows a stale or foreign profile goes unnoticed, and the build's log
+  says that it was not checked;
 - for `lean`: not Linux, no valgrind, a linker other than lld, no symbol table, or the hottest
   functions not found at the start of `.text` after the relink.
 

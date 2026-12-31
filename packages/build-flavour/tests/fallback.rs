@@ -104,28 +104,52 @@ fn unavailable(what: &str) -> bool {
     false
 }
 
-#[test]
-fn a_profile_that_applies_makes_speed_and_a_foreign_one_falls_back() {
-    if !speed_available() {
-        return;
-    }
-    let root = root("foreign");
-    let alpha = program(&root, "alpha");
+/// Builds a program called alpha as `speed` in `root`, training its profile.
+fn trained_alpha(root: &Path) -> bmux_build_flavour::Outcome {
+    let alpha = program(root, "alpha");
     let mut log = Vec::new();
     let outcome =
-        bmux_build_flavour::build(&options(&root, &alpha, Flavour::Speed), &mut |l: &str| {
+        bmux_build_flavour::build(&options(root, &alpha, Flavour::Speed), &mut |l: &str| {
             log.push(l.to_string());
         })
         .unwrap();
     assert_eq!(outcome.flavour, Flavour::Speed, "{log:#?}");
+    outcome
+}
+
+#[test]
+fn a_profile_that_applies_makes_speed() {
+    if !speed_available() {
+        return;
+    }
+    let root = root("applies");
+    let outcome = trained_alpha(&root);
     assert_eq!(label_of(&outcome.executable), "speed");
-    let profile = root.join("target/flavour/speed.profdata");
-    assert!(profile.is_file());
+    assert!(root.join("target/flavour/speed.profdata").is_file());
+    let told = if cfg!(target_os = "linux") {
+        " bytes hot, "
+    } else {
+        "not checked (not an ELF executable)"
+    };
+    assert!(outcome.check.contains(told), "{}", outcome.check);
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "only an ELF executable keeps its hot code apart, which tells whether a profile applied"
+)]
+fn a_foreign_profile_falls_back() {
+    if !speed_available() {
+        return;
+    }
+    let root = root("foreign");
+    trained_alpha(&root);
 
     // A different program given alpha's profile: nothing of its own matches.
     let beta = program(&root, "beta");
     let mut beta_options = options(&root, &beta, Flavour::Speed);
-    beta_options.profile = Some(profile.clone());
+    beta_options.profile = Some(root.join("target/flavour/speed.profdata"));
     beta_options.target_dir = Some(root.join("target/beta-flavour"));
     let mut log = Vec::new();
     let outcome = bmux_build_flavour::build(&beta_options, &mut |l: &str| {
@@ -156,19 +180,31 @@ fn a_profile_that_applies_makes_speed_and_a_foreign_one_falls_back() {
     }
 }
 
-#[test]
-fn a_broken_profile_falls_back() {
-    let root = root("broken");
-    let alpha = program(&root, "alpha");
+/// Builds alpha in `root` with a file of `contents` as its profile, which is no profile.
+fn build_with_broken_profile(root: &Path, contents: &[u8]) {
+    let alpha = program(root, "alpha");
     let profile = root.join("broken.profdata");
-    std::fs::write(&profile, b"not a profile").unwrap();
-    let mut options = options(&root, &alpha, Flavour::Speed);
+    std::fs::write(&profile, contents).unwrap();
+    let mut options = options(root, &alpha, Flavour::Speed);
     options.profile = Some(profile);
     let mut log = Vec::new();
     let outcome =
         bmux_build_flavour::build(&options, &mut |l: &str| log.push(l.to_string())).unwrap();
     assert_eq!(outcome.flavour, Flavour::Plain, "{log:#?}");
     assert!(label_of(&outcome.executable).starts_with("plain (fallback from speed:"));
+}
+
+#[test]
+fn a_broken_profile_falls_back() {
+    build_with_broken_profile(&root("broken"), b"not a profile");
+}
+
+#[test]
+fn a_profile_that_breaks_off_falls_back() {
+    if speed_available() {
+        // The start of an indexed profile alone.
+        build_with_broken_profile(&root("breaks-off"), b"\x81iforpl\xff");
+    }
 }
 
 #[test]
