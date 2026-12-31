@@ -51,6 +51,10 @@ pub(crate) mod host;
 #[path = "windows/host/mod.rs"]
 pub(crate) mod host;
 
+/// Whether the application-resurrection plugin can host a pane's applications: they reach it
+/// over a Unix socket. Where there are none it refuses every launch.
+pub(crate) const HOSTS_APPLICATIONS: bool = cfg!(unix);
+
 pub(crate) use target::session;
 pub(crate) use target::{
     ProcessGroups, baseline_shell, path_is_usable_program, process_directory,

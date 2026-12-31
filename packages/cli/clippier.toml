@@ -1,14 +1,17 @@
 [parallelization]
 chunked = 5
 
-# The restart tests run bash, fish and Nushell from PATH. Hosted runners have bash;
-# fish comes with bmux_pane_runtime_plugin's dependencies on Ubuntu. Ubuntu has no
-# Nushell package, and its runners keep Homebrew off PATH.
+# The restart tests run bash, zsh, fish and Nushell from PATH. Hosted runners have bash,
+# and zsh on macOS; fish comes with bmux_pane_runtime_plugin's dependencies on Ubuntu.
+# Ubuntu has no Nushell package, and its runners keep Homebrew off PATH.
 [[config]]
 os = "ubuntu"
 # The `simulator` build runs only inside simulations (`simulation/bmux`): the tests of a real
 # program do not compile with it.
 rust = { skip-features = ["simulator"] }
+
+[[config.dependencies]]
+command = "sudo apt-get update && sudo apt-get install -y zsh"
 
 [[config.dependencies]]
 command = "/home/linuxbrew/.linuxbrew/bin/brew install nushell && sudo ln -sf /home/linuxbrew/.linuxbrew/bin/nu /usr/local/bin/nu"

@@ -12,11 +12,14 @@ pub(crate) fn activate(
     context: &bmux_plugin_sdk::NativeLifecycleContext,
 ) {
     if let Ok(mut caller) = host.resurrection().0.write() {
-        *caller = context
-            .enabled_plugins
-            .iter()
-            .any(|id| id == "bmux.application_resurrection")
-            .then(|| Arc::new(TypedServiceCaller::from_lifecycle_context(context)));
+        // A pane whose launch the plugin refuses does not start: none is asked for where it can
+        // host nothing.
+        *caller = (crate::platform::HOSTS_APPLICATIONS
+            && context
+                .enabled_plugins
+                .iter()
+                .any(|id| id == "bmux.application_resurrection"))
+        .then(|| Arc::new(TypedServiceCaller::from_lifecycle_context(context)));
     }
 }
 

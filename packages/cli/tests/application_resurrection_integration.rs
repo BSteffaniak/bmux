@@ -1,4 +1,7 @@
 //! Real daemon/PTY/snapshot round trip with an application-protocol participant.
+//!
+//! Applications and shells reach their host over a Unix socket. The plugin has no other
+//! transport, so where there are none the tests are ignored, with that reason.
 #![cfg(all(
     feature = "bundled-plugin-application-resurrection",
     feature = "bundled-plugin-snapshot"
@@ -128,6 +131,7 @@ fn bash_path() -> String {
 /// callback. The private modes must bypass ordinary CLI startup on the real
 /// executable entrypoint, or nested shell scopes silently never register.
 #[test]
+#[cfg_attr(not(unix), ignore = "applications reach their host over a Unix socket")]
 fn shipped_executable_serves_private_shell_callback_modes() {
     for (kind, marker) in [
         ("bash", "__shell-invocation"),
@@ -158,40 +162,37 @@ fn shipped_executable_serves_private_shell_callback_modes() {
 }
 
 #[switchy_async::test]
+#[cfg_attr(not(unix), ignore = "applications reach their host over a Unix socket")]
 async fn application_session_survives_real_daemon_restart() {
     round_trip(false, &bash_path()).await;
 }
 
 #[switchy_async::test]
+#[cfg_attr(not(unix), ignore = "applications reach their host over a Unix socket")]
 async fn shell_application_session_survives_real_daemon_restart() {
     round_trip(true, &bash_path()).await;
 }
 
 #[switchy_async::test]
+#[cfg_attr(not(unix), ignore = "applications reach their host over a Unix socket")]
 async fn fish_application_session_survives_real_daemon_restart() {
     round_trip(true, &support::shell_path("fish")).await;
 }
 
 #[switchy_async::test]
+#[cfg_attr(not(unix), ignore = "applications reach their host over a Unix socket")]
 async fn nushell_application_session_survives_real_daemon_restart() {
-    let resolved = std::process::Command::new("which")
-        .arg("nu")
-        .output()
-        .unwrap();
-    if !resolved.status.success() {
-        eprintln!("Nushell restart coverage skipped: nu is not installed");
-        return;
-    }
-    let nu = String::from_utf8(resolved.stdout).unwrap();
-    round_trip(true, nu.trim()).await;
+    round_trip(true, &support::shell_path("nu")).await;
 }
 
 #[switchy_async::test]
+#[cfg_attr(not(unix), ignore = "applications reach their host over a Unix socket")]
 async fn application_sessions_survive_repeated_sigkill_restarts() {
     restart_round_trip(false, &bash_path(), true, 2, 2).await;
 }
 
 #[switchy_async::test]
+#[cfg_attr(not(unix), ignore = "applications reach their host over a Unix socket")]
 async fn shell_application_session_survives_repeated_sigkill_restarts() {
     restart_round_trip(true, &bash_path(), true, 1, 2).await;
 }
@@ -211,39 +212,37 @@ async fn restart_round_trip(
 }
 
 #[switchy_async::test]
+#[cfg_attr(not(unix), ignore = "applications reach their host over a Unix socket")]
 async fn nested_nushell_session_survives_repeated_restarts_and_manual_launch() {
     nested_round_trip(true, &bash_path(), false, 1, 2, &["nu"]).await;
 }
 
 #[switchy_async::test]
+#[cfg_attr(not(unix), ignore = "applications reach their host over a Unix socket")]
 async fn deeply_nested_shells_survive_restart() {
     nested_round_trip(true, &bash_path(), false, 1, 2, &["nu", "nu"]).await;
 }
 
 #[switchy_async::test]
+#[cfg_attr(not(unix), ignore = "applications reach their host over a Unix socket")]
 async fn nested_fish_survives_restart() {
     nested_round_trip(true, &bash_path(), false, 1, 1, &["fish"]).await;
 }
 
 #[switchy_async::test]
+#[cfg_attr(not(unix), ignore = "applications reach their host over a Unix socket")]
 async fn nested_bash_survives_restart() {
     nested_round_trip(true, &bash_path(), false, 1, 1, &["bash"]).await;
 }
 
 #[switchy_async::test]
+#[cfg_attr(not(unix), ignore = "applications reach their host over a Unix socket")]
 async fn nested_zsh_survives_restart() {
-    if !std::process::Command::new("which")
-        .arg("zsh")
-        .status()
-        .unwrap()
-        .success()
-    {
-        return;
-    }
     nested_round_trip(true, &bash_path(), false, 1, 1, &["zsh"]).await;
 }
 
 #[switchy_async::test]
+#[cfg_attr(not(unix), ignore = "applications reach their host over a Unix socket")]
 async fn nested_shell_survives_repeated_sigkill() {
     nested_round_trip(true, &bash_path(), true, 1, 2, &["nu"]).await;
 }

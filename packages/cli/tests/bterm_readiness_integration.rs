@@ -6,6 +6,10 @@ mod managed_image;
 mod support;
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "bmux refuses to start as a managed companion where it cannot prove which executable runs"
+)]
 async fn managed_companion_idle_watch_does_not_block_handshake_or_lose_host_origin() {
     use bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::client;
     use std::time::{Duration, Instant};
