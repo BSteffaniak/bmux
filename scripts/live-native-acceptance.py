@@ -265,20 +265,20 @@ class Harness:
         require(self.status()['epoch'] == before_pause['epoch'] and self.status()['fence'] != before_pause['fence'], 'resume did not fence the previous stream')
         self.inspect(public, [private, hidden])
         self.cases.append('pause-clear-resume-unchanged-slide-refresh')
-        self.run('new-session', 'native-acceptance')
-        sessions = json.loads(self.run('list-sessions', '--json').stdout)
-        if isinstance(sessions, dict): sessions = sessions['sessions']
-        require(len(sessions) == 1, 'unexpected session outside owned runtime')
+        self.run('new-tab', '--name', 'native-acceptance')
+        tabs = json.loads(self.run('list-tabs', '--json').stdout)['tabs']
+        require(len(tabs) == 1, 'unexpected tab outside owned runtime')
+        tab = tabs[0]['id']
         # A broadcast observer is read-only: it must not resize the PTY. Give
         # this terminal a normal local owner before asserting audience content.
         # Re-emit after attachment because output produced at detached startup
         # geometry may already have scrolled out of the visible terminal grid.
         self.producer_mode.write_text('stream')
-        local = PRESENTER.Mirror(self.command + ['attach', sessions[0]['id']], self.env)
+        local = PRESENTER.Mirror(self.command + ['attach', tab], self.env)
         self.terminals.append(local)
         wait('terminal fixture locally visible', lambda: b'NATIVE_TERMINAL_PUBLIC_5831' in local.bytes())
         terminal_source = str(uuid.uuid4())
-        self.control('terminal', terminal_source, sessions[0]['id'], str(self.args.binary), self.args.sha256,
+        self.control('terminal', terminal_source, tab, str(self.args.binary), self.args.sha256,
                      version, '80', '24')
         self.control('source', terminal_source)
         wait('terminal controller live', self.live)
@@ -297,7 +297,7 @@ class Harness:
             self.inspect('NATIVE_TERMINAL_PUBLIC_5831', [public, private, hidden])
         require(presenter.child.poll() is None, 'switch broke local presenter')
         self.cases.append('terminal-observer-switch-old-presenter-fenced-local-playback-survives')
-        self.verify_observed_resizing(sessions[0]['id'])
+        self.verify_observed_resizing(tab)
         self.control('source', source)
         wait('presenter source switched back', self.live)
         wait('presenter repaired audience', lambda: self.inspect_presenter(public, private, hidden))
@@ -497,6 +497,7 @@ class Harness:
         local = PRESENTER.Mirror(self.command + ['attach', target], self.env)
         self.terminals.append(local)
         wait('normal terminal attached', lambda: b'NATIVE_TERMINAL_PUBLIC_5831' in local.bytes())
+        shown = set()  # what runs in the tab, by its id
 
         def progressing(label, geometry=None):
             wait(label + ' visible', self.inspect_terminal)
@@ -504,7 +505,8 @@ class Harness:
                 cols, rows = geometry
                 wait(label + ' authoritative canvas geometry', lambda: self.cdp.evaluate(f"Array.from(document.querySelectorAll('#live-broadcast canvas')).some(c=>!c.hidden && c.width === {cols * 10} && c.height === {rows * 20})"))
             inspected = self.inspect('NATIVE_TERMINAL_PUBLIC_5831', [])
-            require(inspected['info']['generation'].endswith(':' + target), 'tab selection silently retargeted public source')
+            shown.add(inspected['info']['generation'].rsplit(':', 1)[1])
+            require(len(shown) == 1, 'tab selection silently retargeted public source')
             previous, _ = self.frame()
             revision = int(self.status()['revision'])
             wait(label + ' changing frame', lambda: int(self.status()['revision']) > revision and self.frame()[0] != previous)

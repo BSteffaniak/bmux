@@ -324,7 +324,7 @@ class Harness:
         self.config.write_text('[general]\ndefault_shell = ' + json.dumps(str(script)) + '\n'
             '[keybindings]\ninitial_mode = "normal"\n'
             '[plugins]\nenabled = ["bmux.sessions", "bmux.contexts", "bmux.clients", '
-            '"bmux.permissions", "bmux.pane_runtime", "bmux.tabs", "bmux.tab_bar", "bmux.sidebar"]\n')
+            '"bmux.permissions", "bmux.pane_runtime", "bmux.tabs", "bmux.workspaces", "bmux.tab_bar", "bmux.sidebar"]\n')
         self.report["artifacts"]["isolated_config_sha256"] = digest(self.config)
         self.report["isolation"] = {"foreground_daemon": True, "stdin": "null",
             "fresh_home_config_runtime_state": True, "ephemeral_loopback_ports": True}

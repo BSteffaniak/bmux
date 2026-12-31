@@ -586,6 +586,21 @@ fn terminal_choice(input: &str, choices: &[TerminalChoice]) -> Result<usize, &'s
         .ok_or("terminal is not in the displayed list; cancel and retry to refresh")
 }
 
+/// What runs in the tab `id`, as lists of tabs give it. An id that is no tab's is already that of
+/// what runs in one, as the prompt here offers it.
+pub(crate) async fn runs_in(
+    client: &mut bmux_client::BmuxClient,
+    id: switchy_uuid::Uuid,
+) -> switchy_uuid::Uuid {
+    let bindings =
+        bmux_contexts_plugin_api::contexts_bindings_v1::client::list_session_bindings(client).await;
+    let bound = bindings.ok().and_then(|bindings| {
+        let bound = bindings.into_iter().find(|bound| bound.context_id == id)?;
+        Some(bound.session_id)
+    });
+    bound.unwrap_or(id)
+}
+
 async fn terminal_choices(
     client: &mut bmux_client::BmuxClient,
     enrich: bool,
@@ -718,9 +733,7 @@ pub(crate) async fn connected(
                     ),
                 )
                 .await
-                .map_err(|_| {
-                    failed("inline picker unavailable; use --tab UUID or --source UUID")
-                })?
+                .map_err(|_| failed("inline picker unavailable; use --tab UUID or --source UUID"))?
                 .ok_or_else(|| failed("broadcast cancelled"))?
             } else if context.invocation_source == NativeCommandInvocationSource::AttachKeybinding {
                 use bmux_plugin::prompt::{PromptOption, PromptValue};
@@ -830,8 +843,9 @@ pub(crate) async fn connected(
             }
         };
         if let Some(session) = map.get("--tab") {
-            let session = switchy_uuid::Uuid::parse_str(session)
-                .map_err(|_| failed("invalid tab UUID"))?;
+            let session =
+                switchy_uuid::Uuid::parse_str(session).map_err(|_| failed("invalid tab UUID"))?;
+            let session = runs_in(client, session).await;
             if !map.contains_key("--source") {
                 id = switchy_uuid::Uuid::new_v4().to_string();
             }

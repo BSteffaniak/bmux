@@ -435,10 +435,13 @@ async fn run_command(
             let rows = args[7]
                 .parse()
                 .map_err(|_| PluginCommandError::failed("invalid rows"))?;
+            let tab = switchy_uuid::Uuid::parse_str(&args[2])
+                .map_err(|_| PluginCommandError::failed("invalid tab UUID"))?;
+            let session = guided::runs_in(&mut client, tab).await;
             control::client::terminal(
                 &mut client,
                 args[1].clone(),
-                args[2].clone(),
+                session.to_string(),
                 args[3].clone(),
                 args[4].clone(),
                 args[5].clone(),
@@ -452,7 +455,7 @@ async fn run_command(
         }
         _ => {
             return Err(PluginCommandError::failed(
-                "usage: broadcast start ENDPOINT CHANNEL CREDENTIAL_FILE SOURCE_UUID | pause | resume | stop | status | source SOURCE_UUID | terminal SOURCE_UUID SESSION_UUID ABSOLUTE_EXECUTABLE SHA256 VERSION COLS ROWS",
+                "usage: broadcast start ENDPOINT CHANNEL CREDENTIAL_FILE SOURCE_UUID | pause | resume | stop | status | source SOURCE_UUID | terminal SOURCE_UUID TAB_UUID ABSOLUTE_EXECUTABLE SHA256 VERSION COLS ROWS",
             ));
         }
     };

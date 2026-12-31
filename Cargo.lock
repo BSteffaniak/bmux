@@ -5368,6 +5368,7 @@ dependencies = [
  "bmux_broadcast_plugin_api",
  "bmux_client",
  "bmux_config",
+ "bmux_contexts_plugin_api",
  "bmux_keyboard",
  "bmux_pane_runtime_plugin_api",
  "bmux_plugin",
