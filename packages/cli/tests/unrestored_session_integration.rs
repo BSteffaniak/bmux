@@ -87,7 +87,12 @@ fn whoever_attaches_reads_which_session_was_not_restored() {
     server.start();
     let listed = text(&server.run(&["session", "list"]));
     assert!(
-        listed.contains("alpha") && listed.contains("charlie") && !listed.contains("bravo"),
+        ["alpha", "charlie"].iter().all(|name| listed
+            .lines()
+            .any(|line| line.contains(name) && !line.contains("0 tabs")))
+            && listed
+                .lines()
+                .any(|line| line.contains("bravo") && line.contains("0 tabs")),
         "{listed}"
     );
     let drive = Drive::new();

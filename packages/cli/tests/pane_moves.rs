@@ -492,14 +492,7 @@ async fn clients_of_different_sizes_see_the_new_place() {
     assert_eq!((shown[&d].y, focus), (10, b));
 
     // Back, without the focus. Beside a pane that is not there it does not go.
-    let refused = [
-        "join-pane",
-        "dev",
-        "--tab",
-        "other",
-        "--stay",
-        "--beside",
-    ];
+    let refused = ["join-pane", "dev", "--tab", "other", "--stay", "--beside"];
     fixture.refused(
         &[&refused[..], &[&d.to_string()]].concat(),
         "not in the layout",

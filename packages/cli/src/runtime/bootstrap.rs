@@ -2725,7 +2725,7 @@ state/diagnostics/events.jsonl:
             message: "session policy denied for this operation".to_string(),
         });
 
-        assert_eq!(status, "quit blocked by session policy");
+        assert_eq!(status, "quit blocked by policy");
     }
 
     #[cfg(unix)]

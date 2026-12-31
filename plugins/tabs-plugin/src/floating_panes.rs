@@ -528,7 +528,7 @@ mod tests {
     #[test]
     fn settings_and_arguments_take_cells_and_shares() {
         let toml: bmux_toml::Value = bmux_toml::from_str::<bmux_toml::Table>(
-            "[floating_pane.defaults]\nw = \"50%\"\nh = 12\nscope = \"session\"\nargs = [\"-l\"]\n",
+            "[floating_pane.defaults]\nw = \"50%\"\nh = 12\nscope = \"tab\"\nargs = [\"-l\"]\n",
         )
         .unwrap()
         .into();
@@ -545,7 +545,7 @@ mod tests {
             }
         );
         assert_eq!(options.z, Some(-2));
-        assert_eq!(options.scope.as_deref(), Some("session"));
+        assert_eq!(options.scope.as_deref(), Some("tab"));
         assert_eq!(options.args, ["-l"]);
         for wrong in ["101%", "-1", "1.5", "%", "wide"] {
             length(wrong, "w").unwrap_err();

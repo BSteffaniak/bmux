@@ -333,10 +333,9 @@ impl Host {
         self.ok(&["new-session", name], "create session");
     }
 
-    /// Creates a detached session as a tab of the workspace, which tab navigation
-    /// reaches (a bare `new-session NAME` creates a session but no tab).
+    /// Creates a tab in the first session, whose tabs navigation goes through.
     pub fn new_tab(&self, name: &str) {
-        self.ok(&["new-session", "--name", name], "create tab");
+        self.ok(&["new-tab", "--name", name], "create tab");
     }
 
     /// Attaches locally (the owner's own view) to `session`.

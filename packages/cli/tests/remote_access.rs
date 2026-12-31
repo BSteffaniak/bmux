@@ -146,7 +146,7 @@ fn gate2_remote_attach_matches_local_attach() {
         "parity-h",
         RemoteSettings::loopback_host(reserve_udp_port()),
     );
-    // Tabs, not bare sessions: tab navigation cycles the workspace's tabs.
+    // Tabs of one session: tab navigation cycles the workspace's tabs.
     host.new_tab("work");
     host.new_tab("side");
     let mut owner = host.attach("work");

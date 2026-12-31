@@ -242,7 +242,7 @@ pub(super) fn parse_floating_scope(raw: Option<&str>) -> Result<FloatingPaneScop
     match raw.unwrap_or("per_window") {
         "per_pane" | "pane" => Ok(FloatingPaneScope::PerPane),
         "per_window" | "per_tab" | "window" | "tab" => Ok(FloatingPaneScope::PerWindow),
-        "per_session" | "session" => Ok(FloatingPaneScope::PerSession),
+        "per_session" => Ok(FloatingPaneScope::PerSession),
         "client_global" | "client" => Ok(FloatingPaneScope::ClientGlobal),
         "server_global" | "global" | "server" => Ok(FloatingPaneScope::ServerGlobal),
         other => Err(failed_command(format!(

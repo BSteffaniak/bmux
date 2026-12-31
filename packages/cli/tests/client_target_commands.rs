@@ -124,13 +124,7 @@ impl Fixture {
     /// Open a floating pane of `scope` in `session`; its id.
     async fn float(&self, session: Uuid, scope: &str) -> Result<Uuid> {
         let session = session.to_string();
-        let args = [
-            "create-floating-pane",
-            "--tab",
-            &session,
-            "--scope",
-            scope,
-        ];
+        let args = ["create-floating-pane", "--tab", &session, "--scope", scope];
         let said = self.ok(None, &args).await?;
         let (_, id) = said
             .split_once("created floating pane: ")
@@ -374,7 +368,7 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
             (None, &["last-tab"], gamma),
             (None, &["goto-tab", "1"], alpha),
             (None, &["switch-tab", "gamma"], gamma),
-            (None, &["switch-tab", "active", "--session", "beta"], beta),
+            (None, &["switch-tab", "beta"], beta),
         ] {
             fixture.ok(pane, command).await?;
             a.shows(shown).await?;

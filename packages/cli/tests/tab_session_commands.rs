@@ -17,9 +17,6 @@ use bmux_pane_runtime_plugin_api::{
     attach_runtime_state, pane_runtime_commands::client as pane_commands, pane_runtime_state,
 };
 use bmux_sessions_plugin_api::sessions_state;
-use bmux_workspaces_plugin_api::{
-    workspaces_commands::client as workspaces, workspaces_state::WorkspaceSelector,
-};
 use switchy_uuid::Uuid;
 
 /// Every command that takes `--session`, with its other arguments.
@@ -366,19 +363,6 @@ async fn tab_commands_find_the_sessions_tab_and_workspace() {
     let listed = fixture.ok(&["list-tabs", "--json", "--session", "dev"]);
     let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
     let tab = listed["tabs"][0]["id"].as_str().unwrap().to_owned();
-    // (Workspaces are a client's to make, so not through the shell.)
-    workspaces::new_workspace(&mut fixture.client, Some("side".to_owned()))
-        .await
-        .unwrap()
-        .unwrap();
-    let side = WorkspaceSelector {
-        id: None,
-        name: Some("side".to_owned()),
-    };
-    workspaces::move_tab_to_workspace(&mut fixture.client, tab.parse().unwrap(), side)
-        .await
-        .unwrap()
-        .unwrap();
     // `switch-tab` acts on an attached terminal. This one follows no selection,
     // so it already shows the tab.
     let view = Observer::attach_mine(&fixture.server, dev).await;
@@ -388,11 +372,12 @@ async fn tab_commands_find_the_sessions_tab_and_workspace() {
     assert!(switched.contains(&tab), "{switched}");
     drop(view);
     fixture.ok(&["new-tab", "--session", "dev", "--name", "editor"]);
-    let listed = fixture.ok(&["list-tabs", "--json"]);
-    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
-    let mut tabs = listed["tabs"].as_array().unwrap().iter();
-    let editor = tabs.find(|tab| tab["name"] == "editor").unwrap();
-    assert_eq!(editor["workspace"], "side", "{listed}");
+    assert_eq!(fixture.tabs(&["--session", "dev"]), ["dev", "editor"]);
+    let workspaces = fixture.ok(&["session", "list", "--json"]);
+    let workspaces: serde_json::Value = serde_json::from_str(&workspaces).unwrap();
+    let mut workspaces = workspaces.as_array().unwrap().iter();
+    let dev = workspaces.find(|session| session["name"] == "dev").unwrap();
+    assert_eq!(dev["workspace_ids"].as_array().unwrap().len(), 1, "{dev}");
 
     // One left without a tab has none to list or kill, and can still be named
     // for a new one.
@@ -416,13 +401,7 @@ async fn pane_commands_act_in_their_tab() {
     let mut dev_view = Observer::attach(&fixture.server, dev).await;
     let mut other_view = Observer::attach(&fixture.server, other).await;
     // Two panes in the other session, so any command would show there.
-    fixture.ok(&[
-        "split-pane",
-        "--direction",
-        "vertical",
-        "--tab",
-        "other",
-    ]);
+    fixture.ok(&["split-pane", "--direction", "vertical", "--tab", "other"]);
     let first = fixture.focused(dev).await;
     let other_processes = fixture.processes().await[&other].clone();
     assert_eq!(other_processes.len(), 2);

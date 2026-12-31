@@ -111,13 +111,12 @@ async fn selected_session(
 ) -> Result<SessionId, PluginCommandError> {
     let mut client = ServiceCallerDispatchClient::new_async(context);
     if let Some(selector) = session_selector(&context.arguments)? {
-        // An id as `list-tabs` prints it, or else a name.
+        // An id as `list-tabs` prints it, or else a name. Without the contexts plugin a tab has
+        // only the id of what runs in it.
         if let Some(tab) = selector.id
-            && let Some(bound) = contexts_bindings_v1::client::list_session_bindings(&mut client)
-                .await
-                .map_err(|error| PluginCommandError::failed(format!("tab lookup failed: {error}")))?
-                .into_iter()
-                .find(|binding| binding.context_id == tab)
+            && let Ok(bindings) =
+                contexts_bindings_v1::client::list_session_bindings(&mut client).await
+            && let Some(bound) = bindings.iter().find(|binding| binding.context_id == tab)
         {
             return Ok(SessionId(bound.session_id));
         }

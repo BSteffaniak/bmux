@@ -123,11 +123,7 @@ fn bundled_cluster_manifest_matches_pragmatic_command_surface() {
             .unwrap_or_else(|| panic!("missing cluster command {name}"));
         let expected_path = path.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(entry.1, expected_path, "{name} path mismatch");
-        let expected_aliases = aliases
-            .iter()
-            .map(|alias| alias.iter().map(ToString::to_string).collect::<Vec<_>>())
-            .collect::<Vec<_>>();
-        assert_eq!(entry.2, expected_aliases, "{name} aliases mismatch");
+        assert!(entry.2.is_empty(), "{name} has another name: {:?}", entry.2);
     }
 }
 
@@ -275,11 +271,7 @@ fn bundled_tabs_manifest_matches_pragmatic_command_surface() {
             .unwrap_or_else(|| panic!("missing windows command {name}"));
         let expected_path = path.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(entry.1, expected_path, "{name} path mismatch");
-        let expected_aliases = aliases
-            .iter()
-            .map(|alias| alias.iter().map(ToString::to_string).collect::<Vec<_>>())
-            .collect::<Vec<_>>();
-        assert_eq!(entry.2, expected_aliases, "{name} aliases mismatch");
+        assert!(entry.2.is_empty(), "{name} has another name: {:?}", entry.2);
     }
 
     let runtime_keybindings = windows
@@ -322,31 +314,19 @@ fn bundled_permissions_manifest_matches_pragmatic_command_surface() {
         .collect::<Vec<_>>();
 
     let expected = [
-        (
-            "permissions",
-            vec!["permissions"],
-            vec![vec!["session", "permissions"]],
-        ),
-        (
-            "permissions-current",
-            vec!["permissions-current"],
-            vec![vec!["session", "permissions-current"]],
-        ),
-        ("grant", vec!["grant"], vec![vec!["session", "grant"]]),
-        ("revoke", vec!["revoke"], vec![vec!["session", "revoke"]]),
+        ("permissions", vec!["permissions"]),
+        ("permissions-current", vec!["permissions-current"]),
+        ("grant", vec!["grant"]),
+        ("revoke", vec!["revoke"]),
     ];
 
-    for (name, path, aliases) in expected {
+    for (name, path) in expected {
         let entry = commands
             .iter()
             .find(|(command_name, _, _)| *command_name == name)
             .unwrap_or_else(|| panic!("missing permissions command {name}"));
         let expected_path = path.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(entry.1, expected_path, "{name} path mismatch");
-        let expected_aliases = aliases
-            .iter()
-            .map(|alias| alias.iter().map(ToString::to_string).collect::<Vec<_>>())
-            .collect::<Vec<_>>();
-        assert_eq!(entry.2, expected_aliases, "{name} aliases mismatch");
+        assert!(entry.2.is_empty(), "{name} has another name: {:?}", entry.2);
     }
 }

@@ -320,7 +320,7 @@ async fn floating_panes_fit_the_screen_and_survive_detach_and_restart() {
     let mut small = Screen::attach(&fixture.server, dev).await;
     large.resize(160, 50).await;
     let corner = fixture.float(dev, &["--x", "120", "--y", "38", "--w", "40", "--h", "12"]);
-    let share = fixture.float(dev, &["--w", "50%", "--h", "50%", "--scope", "session"]);
+    let share = fixture.float(dev, &["--w", "50%", "--h", "50%", "--scope", "tab"]);
     let of_other = fixture.float(other, &["--z", "7"]);
     // One client's own pane has no client after a restart, and waits for the next.
     let of_client = fixture.float(other, &["--scope", "client"]);

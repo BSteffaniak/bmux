@@ -8,11 +8,11 @@
     feature = "bundled-plugin-windows"
 ))]
 
-#[allow(dead_code)] // Shared process/path fixture supports other integration targets too.
-mod support;
 #[cfg(target_os = "macos")]
 #[path = "support/managed_image.rs"]
 mod managed_image;
+#[allow(dead_code)] // Shared process/path fixture supports other integration targets too.
+mod support;
 
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
@@ -1168,7 +1168,10 @@ async fn a_server_brings_back_what_another_builds_server_saved() {
 
     start(&mut env, "b");
     let mut client = connect(&env).await;
-    assert!(members(&mut client).await.is_empty(), "a new build begins empty");
+    assert!(
+        members(&mut client).await.is_empty(),
+        "a new build begins empty"
+    );
     new_tab(&mut client, Some("new".to_owned()))
         .await
         .expect("new tab request")
@@ -1185,7 +1188,11 @@ async fn a_server_brings_back_what_another_builds_server_saved() {
     both.sort();
     assert_eq!(members(&mut client).await, both);
     assert_eq!(pane_ids(&mut client, session).await, two);
-    assert!(context_names(&mut client).await.contains(&"made".to_owned()));
+    assert!(
+        context_names(&mut client)
+            .await
+            .contains(&"made".to_owned())
+    );
     assert_eq!(entry("a"), left);
     // Once more changes nothing, and what was never saved is refused.
     adopt(&mut client, "a".repeat(64))

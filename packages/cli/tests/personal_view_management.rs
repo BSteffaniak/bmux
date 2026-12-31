@@ -567,7 +567,7 @@ async fn exercise(runtime: bmux_cli::runtime_owner::RuntimeOwner) -> Result<()> 
             let (code, output) = cli(
                 &daemon.env,
                 &[
-                    "session", "follow", &leader_id, "--global", "--client", &a_id,
+                    "client", "follow", &leader_id, "--global", "--client", &a_id,
                 ],
             )
             .await?;

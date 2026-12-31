@@ -1232,9 +1232,8 @@ fn a_python_plugin_serves_contracts_switches_tabs_and_keeps_values() {
     ]);
     sandbox.wait_for_log_line(&["the counter starts at 0", "example.python-counter"]);
 
-    support::assert_success(&sandbox.run(&["new-session", "desk"]), "create a session");
     for name in ["left", "right"] {
-        let created = sandbox.run(&["new-tab", "--session", "desk", "--name", name]);
+        let created = sandbox.run(&["new-tab", "--name", name]);
         support::assert_success(&created, "create a tab");
     }
     let runtime = switchy_async::runtime::Builder::new_multi_thread()
