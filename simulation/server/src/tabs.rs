@@ -168,6 +168,26 @@ async fn listed(
         .collect())
 }
 
+/// Whether a server that starts may have the tabs `listed`, of those `saved`, after the client
+/// had these arrangements. The order of the tabs is saved apart from their sessions: one closed
+/// just before a crash may return with its session, but its place is gone and it comes last.
+fn may_be_kept(since_saved: &[Arrangement], saved: &[Uuid], listed: &[Tab]) -> bool {
+    since_saved.iter().enumerate().any(|(at, arrangement)| {
+        let kept: Vec<&Tab> = arrangement
+            .iter()
+            .filter(|tab| saved.contains(&tab.id))
+            .collect();
+        let Some((in_place, returned)) = listed.split_at_checked(kept.len()) else {
+            return false;
+        };
+        in_place.iter().eq(kept.iter().copied())
+            && returned.iter().all(|tab| {
+                !arrangement.iter().any(|open| open.id == tab.id)
+                    && since_saved[..at].iter().flatten().any(|had| had == tab)
+            })
+    })
+}
+
 /// Whether a server that just started has the tabs it should: invariant 11.
 pub async fn check_kept(machine: &Machine) {
     let saved = {
@@ -190,12 +210,7 @@ pub async fn check_kept(machine: &Machine) {
     // Those saved, as they were at any moment since, up to now: the client may already change
     // them on this server. Later tabs are gone with the server that had them.
     let since_saved = machine.tabs.state().history[since..].to_vec();
-    let allowed = since_saved.iter().any(|arrangement| {
-        arrangement
-            .iter()
-            .filter(|tab| ids.contains(&tab.id))
-            .eq(listed.iter())
-    });
+    let allowed = may_be_kept(&since_saved, &ids, &listed);
     if !allowed {
         machine.fail(
             Invariant::Arranged,
@@ -366,4 +381,44 @@ async fn change(machine: &Machine, current: &mut Connected, number: u64) -> Resu
         state.saved = Some(state.seen);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arrangement, Tab, Uuid, may_be_kept};
+
+    fn tabs(names: &str) -> Arrangement {
+        let tab = |name: char| Tab {
+            id: Uuid::from_u128(u128::from(name.to_ascii_lowercase())),
+            name: name.to_string(),
+        };
+        names.chars().map(tab).collect()
+    }
+
+    /// Upper case is the same tab under another name.
+    fn kept(since_saved: &[&str], listed: &str) -> bool {
+        let since_saved: Vec<_> = since_saved.iter().map(|names| tabs(names)).collect();
+        let saved: Vec<_> = since_saved[0].iter().map(|tab| tab.id).collect();
+        may_be_kept(&since_saved, &saved, &tabs(listed))
+    }
+
+    #[test]
+    fn a_tab_closed_before_a_crash_is_gone_in_its_place_or_last() {
+        for listed in ["abc", "ac", "acb"] {
+            assert!(kept(&["abc", "ac"], listed), "{listed}");
+        }
+        // Also when others changed after it.
+        assert!(kept(&["abc", "ac", "ca"], "cab"));
+        assert!(kept(&["abc", "ac", "acd"], "acb"));
+    }
+
+    #[test]
+    fn every_other_tab_keeps_its_place_and_name() {
+        for listed in ["bac", "ab", "acB", "abcb", "a", "", "bca"] {
+            assert!(!kept(&["abc", "ac"], listed), "{listed}");
+        }
+        // Nothing was closed: the last one did not lose its place.
+        assert!(!kept(&["abc"], "acb"));
+        assert!(!kept(&["abc", "abC"], "acb"));
+    }
 }

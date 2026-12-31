@@ -70,7 +70,7 @@ Invariants checked:
     and its pane, whatever happened since.
 11. A client's tabs are listed with the names and in the order it was last
     answered. After a restart those saved are, as they were then or as any change
-    asked for since made them.
+    asked for since made them. One that was closed just before may return, last.
 12. Every server lists the recordings started before it, each ended. One that was
     stopped, by a client or with its server, holds every event answered, in order;
     one that was cut short holds those answered two seconds before, and none
