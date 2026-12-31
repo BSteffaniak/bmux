@@ -292,6 +292,8 @@ impl RestyleHint {
     /// The elements that rules with `:has()` may be for ([`Stylist::elements_of_has`]), wherever
     /// they are. For a [`StyleMap`] it is everything.
     pub const HAS: Self = Self(32);
+    /// The element itself, whose rules are the ones that are known of it.
+    const STYLE: Self = Self(64);
 
     /// The union.
     #[must_use]
@@ -708,6 +710,9 @@ struct LayerNode {
     name: Option<Arc<str>>,
     children: Vec<usize>,
     order: u16,
+    /// Where it was named first, among the rules (once more for sheets that were collected
+    /// later, until these are in their places).
+    named: Vec<u32>,
 }
 
 /// Everything derived from the stylesheets for one device.
@@ -736,12 +741,58 @@ struct CascadeData {
     has_container_rules: bool,
 }
 
+impl CascadeData {
+    /// Puts the layers in the order that they are named in, and assigns layer orders by post-order traversal (sub-layers before their parent's own
+    /// rules) and resolves each entry's layer position.
+    fn finish_layers(&mut self) {
+        let mut names: Vec<u32> = Vec::with_capacity(self.layers.len());
+        for node in &mut self.layers {
+            let first = node.named.iter().min().copied();
+            node.named = first.into_iter().collect();
+            names.push(first.unwrap_or(0));
+        }
+        for node in &mut self.layers {
+            node.children.sort_by_key(|&child| names[child]);
+        }
+        let roots: Vec<usize> = self
+            .layers
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.name.is_none())
+            .map(|(index, _)| index)
+            .collect();
+        for root in roots {
+            let mut counter = 0u16;
+            let mut stack: Vec<(usize, bool)> = vec![(root, false)];
+            while let Some((node, visited)) = stack.pop() {
+                if visited {
+                    self.layers[node].order = counter;
+                    counter = counter.saturating_add(1);
+                    continue;
+                }
+                stack.push((node, true));
+                for &child in self.layers[node].children.iter().rev() {
+                    stack.push((child, false));
+                }
+            }
+        }
+        let layers = &self.layers;
+        for entry in &mut self.entries {
+            entry.layer = entry.layer_node.map_or(LayerPosition::Unlayered, |node| {
+                LayerPosition::Layer(layers[node].order)
+            });
+        }
+    }
+}
+
 struct Collector<'a> {
     data: &'a mut CascadeData,
     is_host: bool,
     device: &'a Device,
     quirks: bool,
     order: u32,
+    /// The order it began with.
+    began: u32,
     anonymous_layers: u32,
 }
 
@@ -760,11 +811,14 @@ impl Collector<'_> {
             name: None,
             children: Vec::new(),
             order: 0,
+            named: Vec::new(),
         });
         self.data.layers.len() - 1
     }
 
     fn layer_child(&mut self, parent: usize, name: &Arc<str>) -> usize {
+        let order = self.order;
+        self.order += 1;
         let origin = self.data.layers[parent].origin;
         if let Some(index) = self.data.layers[parent]
             .children
@@ -772,6 +826,10 @@ impl Collector<'_> {
             .copied()
             .find(|&child| self.data.layers[child].name.as_ref() == Some(name))
         {
+            let named = &mut self.data.layers[index].named;
+            if named.last().is_none_or(|&last| last < self.began) {
+                named.push(order);
+            }
             return index;
         }
         self.data.layers.push(LayerNode {
@@ -779,6 +837,7 @@ impl Collector<'_> {
             name: Some(name.clone()),
             children: Vec::new(),
             order: 0,
+            named: vec![order],
         });
         let index = self.data.layers.len() - 1;
         self.data.layers[parent].children.push(index);
@@ -946,40 +1005,6 @@ impl Collector<'_> {
             self.order += 1;
         }
     }
-
-    /// Assigns layer orders by post-order traversal (sub-layers before their parent's own
-    /// rules) and resolves each entry's layer position.
-    fn finish_layers(&mut self) {
-        let roots: Vec<usize> = self
-            .data
-            .layers
-            .iter()
-            .enumerate()
-            .filter(|(_, node)| node.name.is_none())
-            .map(|(index, _)| index)
-            .collect();
-        for root in roots {
-            let mut counter = 0u16;
-            let mut stack: Vec<(usize, bool)> = vec![(root, false)];
-            while let Some((node, visited)) = stack.pop() {
-                if visited {
-                    self.data.layers[node].order = counter;
-                    counter = counter.saturating_add(1);
-                    continue;
-                }
-                stack.push((node, true));
-                for &child in self.data.layers[node].children.iter().rev() {
-                    stack.push((child, false));
-                }
-            }
-        }
-        let layers = &self.data.layers;
-        for entry in &mut self.data.entries {
-            entry.layer = entry.layer_node.map_or(LayerPosition::Unlayered, |node| {
-                LayerPosition::Layer(layers[node].order)
-            });
-        }
-    }
 }
 
 /// The shadow trees an element's rules come from (see `Stylist::shadow_inputs`).
@@ -1041,6 +1066,22 @@ fn are_equal(a: &ComputedValues, b: &ComputedValues) -> bool {
 fn is_one(a: Option<&Arc<ComputedValues>>, b: Option<&Arc<ComputedValues>>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Whether units that are relative to the root's font (`rem`, `rlh`) are the same with both
+/// styles of the root. Nothing else of it is asked for by what is in it.
+fn has_font_of(a: Option<&Arc<ComputedValues>>, b: Option<&Arc<ComputedValues>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            Arc::ptr_eq(a, b) || Arc::ptr_eq(&a.inherited, &b.inherited) || {
+                let mut same = (*a.inherited).clone();
+                same.color = b.inherited.color;
+                same == *b.inherited
+            }
+        }
         (None, None) => true,
         _ => false,
     }
@@ -1148,6 +1189,12 @@ impl StyleMap {
         std::mem::take(&mut self.restyled)
     }
 
+    /// The rules that match an element, if they are known and those of `rules_id`.
+    fn matched_mut(&mut self, id: u64, rules_id: u64) -> Option<&mut Matched> {
+        let matched = self.styles.get_mut(&id)?.matched.as_mut()?;
+        (matched.rules_id == rules_id).then_some(matched)
+    }
+
     /// Records an invalidation for an element.
     pub fn invalidate(&mut self, id: u64, hint: RestyleHint) {
         if hint.intersects(RestyleHint::DOCUMENT.union(RestyleHint::HAS)) {
@@ -1242,21 +1289,64 @@ struct Collected {
 }
 
 impl Collected {
-    /// Where all there is in `sheets` and not in these is, when the rest is the same and what
-    /// was collected of it holds.
-    fn place_of_others(&self, sheets: &[Arc<Stylesheet>]) -> Option<usize> {
-        let had = &self.sheets;
-        let others = sheets.len().checked_sub(had.len())?;
-        let is_same = |(a, b): &(&Arc<Stylesheet>, &Arc<Stylesheet>)| Arc::ptr_eq(a, b);
-        let at = had.iter().zip(sheets).take_while(is_same).count();
-        let (new, after) = sheets[at..].split_at(others);
-        let is_known = |sheet| had.iter().any(|other| Arc::ptr_eq(other, sheet));
-        (had[at..].iter().zip(after).all(|pair| is_same(&pair))
-            && !new.iter().any(is_known)
-            // (Of what is not a style rule, the last or the first one counts.)
-            && (after.is_empty() || new.iter().all(|sheet| has_only_styles(&sheet.rules))))
-        .then_some(at)
+    /// The places in `sheets` of those that are not among these, when the rest is the same and
+    /// what was collected of it, which is `data`, holds.
+    fn places_of_others(
+        &self,
+        sheets: &[Arc<Stylesheet>],
+        data: &CascadeData,
+    ) -> Option<Vec<usize>> {
+        let mut had = self.sheets.iter().peekable();
+        let mut places = Vec::new();
+        for (index, sheet) in sheets.iter().enumerate() {
+            if had.next_if(|had| Arc::ptr_eq(had, sheet)).is_some() {
+                continue;
+            }
+            if self.sheets.iter().any(|had| Arc::ptr_eq(had, sheet)) {
+                return None;
+            }
+            places.push(index);
+        }
+        let is_last = |index: usize| places.len() - 1 - index == sheets.len() - 1 - places[index];
+        (had.next().is_none()
+            && (0..places.len())
+                .all(|at| is_last(at) || can_come_before(&sheets[places[at]].rules, data)))
+        .then_some(places)
     }
+
+    /// The order that the first rule of each of `sheets` has when those at `places`, which were
+    /// collected last with `starts`, up to `order`, are in their places; with the orders that the
+    /// rules had for it: pairs of the order at which a sheet's began and now begins.
+    fn placed(&self, places: &[usize], starts: &[u32], order: u32, len: usize) -> Placed {
+        let ends = |starts: &[u32], order: u32| -> Vec<u32> {
+            starts.iter().skip(1).copied().chain([order]).collect()
+        };
+        let first_new = starts.first().copied().unwrap_or(order);
+        let mut had = self.starts.iter().zip(ends(&self.starts, first_new));
+        let mut new = starts.iter().zip(ends(starts, order));
+        let mut at = self.starts.first().copied().unwrap_or(first_new);
+        let mut out = Placed::default();
+        for index in 0..len {
+            let is_new = places.binary_search(&index).is_ok();
+            let Some((&start, end)) = (if is_new { new.next() } else { had.next() }) else {
+                break;
+            };
+            out.starts.push(at);
+            if end > start {
+                out.moves.push((start, at));
+            }
+            at += end - start;
+        }
+        out.moves.sort_unstable();
+        out
+    }
+}
+
+/// See [`Collected::placed`].
+#[derive(Default)]
+struct Placed {
+    starts: Vec<u32>,
+    moves: Vec<(u32, u32)>,
 }
 
 /// What the rules of all shadow trees have in common, which is asked for beside the document's.
@@ -1424,8 +1514,8 @@ impl Stylist {
             among.iter().any(|other| Arc::ptr_eq(other, sheet))
         };
         let kept = self.collected.take().and_then(|before| {
-            let at = before.place_of_others(&sheets)?;
-            Some((before, at))
+            let places = before.places_of_others(&sheets, &self.data)?;
+            Some((before, places))
         });
         let is_kept = kept.is_some();
         let mut data = if is_kept {
@@ -1433,15 +1523,15 @@ impl Stylist {
         } else {
             CascadeData::default()
         };
-        let had_entries = data.entries.len();
-        let (before, first) = kept.unwrap_or_else(|| (Collected::default(), 0));
-        let others = sheets.len() - before.sheets.len();
+        let (before, places) =
+            kept.unwrap_or_else(|| (Collected::default(), (0..sheets.len()).collect()));
         let mut collector = Collector {
             data: &mut data,
             is_host: false,
             device: &self.device,
             quirks,
             order: before.order,
+            began: before.order,
             anonymous_layers: before.anonymous_layers,
         };
         if self.include_user_agent && !is_kept {
@@ -1449,7 +1539,8 @@ impl Stylist {
             collector.rules(&ua.rules, Origin::UserAgent, None, None);
         }
         let mut starts = Vec::with_capacity(sheets.len());
-        for (index, sheet) in sheets.iter().enumerate().skip(first).take(others) {
+        for &index in &places {
+            let sheet = &sheets[index];
             starts.push(collector.order);
             // A sheet that appears again later (the same parsed sheet, as hosts share them for
             // identical `<style>` text) contributes nothing at its earlier position: every rule
@@ -1462,24 +1553,24 @@ impl Stylist {
             collector.is_host = sheet.origin == Origin::UserAgent;
             collector.rules(&sheet.rules, sheet.origin, None, None);
         }
-        collector.finish_layers();
         let (order, anonymous_layers) = (collector.order, collector.anonymous_layers);
-        if let Some(&place) = before.starts.get(first) {
-            // Sheets between others: the rules after them come later by as many as they have.
-            let (count, back) = (order - before.order, before.order - place);
-            let (had, new) = data.entries.split_at_mut(had_entries);
-            for entry in had.iter_mut().filter(|entry| entry.order >= place) {
-                entry.order += count;
+        if !before.sheets.is_empty() {
+            // Rules come where their sheets do, though they were collected later.
+            let now = before.placed(&places, &starts, order, sheets.len());
+            starts = now.starts;
+            let moves = now.moves;
+            if moves.iter().any(|(had, has)| had != has) {
+                let rules = data.entries.iter_mut().map(|entry| &mut entry.order);
+                let layers = data.layers.iter_mut().flat_map(|layer| &mut layer.named);
+                for order in rules.chain(layers) {
+                    let after = moves.partition_point(|&(start, _)| start <= *order);
+                    if let Some(&(had, has)) = after.checked_sub(1).map(|index| &moves[index]) {
+                        *order = *order - had + has;
+                    }
+                }
             }
-            for order in new.iter_mut().map(|entry| &mut entry.order) {
-                *order -= back;
-            }
-            for start in &mut starts {
-                *start -= back;
-            }
-            starts.extend(before.starts[first..].iter().map(|start| start + count));
         }
-        starts.splice(0..0, before.starts[..first].iter().copied());
+        data.finish_layers();
         self.collected = Some(Collected {
             sheets,
             starts,
@@ -1526,12 +1617,13 @@ impl Stylist {
             device: &self.device,
             quirks: self.quirks_mode == QuirksMode::Quirks,
             order: 0,
+            began: 0,
             anonymous_layers: 0,
         };
         for sheet in sheets {
             collector.rules(&sheet.rules, Origin::Author, None, None);
         }
-        collector.finish_layers();
+        data.finish_layers();
         data
     }
 
@@ -1869,6 +1961,16 @@ impl Stylist {
         out
     }
 
+    /// The value of a custom property, as CSS text, of an element with `style`: that of its
+    /// registration where the element has none.
+    #[must_use]
+    pub fn custom_property(&self, style: &ComputedValues, name: &str) -> Option<String> {
+        style.custom_property(name).or_else(|| {
+            let rule = self.data.registered.get(name)?;
+            Some(rule.initial_value.as_ref()?.to_css())
+        })
+    }
+
     fn inputs<'a>(
         &'a self,
         parent: Option<&'a ComputedValues>,
@@ -2057,6 +2159,8 @@ impl Stylist {
             }
             top.opaque_id()
         };
+        // (The root is styled first: asked when it is.)
+        let roots_alike = std::cell::OnceCell::new();
         while let Some(frame) = stack.pop() {
             let (element, forced, parent) = match frame {
                 Frame::Exit(element) => {
@@ -2093,7 +2197,7 @@ impl Stylist {
                 map.styles.get(&root_id).map(|s| s.primary.clone())
             };
             let needs = forced != Forced::No
-                || hint.intersects(RestyleHint::SELF)
+                || hint.intersects(RestyleHint::SELF.union(RestyleHint::STYLE))
                 || !map.styles.contains_key(&id);
             let mut children_forced = if hint.intersects(RestyleHint::DESCENDANTS) {
                 Forced::Rules
@@ -2194,6 +2298,7 @@ impl Stylist {
                     },
                     |with_host| self.known_rules(with_host.styles.get(&id)),
                 );
+                let is_known = known.is_some();
                 let matched = known.unwrap_or_else(|| {
                     let rules = &self.data.rules;
                     let found = self.matched_entries(&element, rules, &context, &container_check);
@@ -2239,7 +2344,25 @@ impl Stylist {
                     None
                 };
                 let of = cacheable.then(|| (parent_style.clone(), root_style.clone()));
-                let mut primary = if let Some(style) = cached {
+                // Where the host's rules say nothing, neither here nor above, the style with
+                // them is the one without them.
+                let with_the_host = with_host.filter(|_| cached.is_none()).and_then(|styled| {
+                    let above = |id: Option<u64>| {
+                        id.and_then(|id| styled.styles.get(&id)).map(|s| &s.primary)
+                    };
+                    let is_same = is_known
+                        && !has_sized_containers
+                        && is_one(parent_style.as_ref(), above(parent))
+                        && (is_root
+                            || *roots_alike.get_or_init(|| {
+                                has_font_of(root_style.as_ref(), above(Some(root_id)))
+                            }))
+                        && !matched
+                            .iter()
+                            .any(|&index| self.data.entries[index as usize].is_host);
+                    is_same.then(|| above(Some(id)).cloned()).flatten()
+                });
+                let mut primary = if let Some(style) = cached.or(with_the_host) {
                     stats.shared += 1;
                     style
                 } else {
@@ -2305,6 +2428,12 @@ impl Stylist {
                 }
                 if !full {
                     primary = same_or_other(map.styles.get(&id), primary, &pseudos);
+                }
+                if let Some(styled) = with_host.and_then(|styled| styled.primary(id))
+                    && are_equal(styled, &primary)
+                {
+                    // (What is in it can have the same styles, then.)
+                    primary = Arc::clone(styled);
                 }
                 // Children must recompute when anything they inherit changed.
                 // (Not asked when they do already: large maps may have to be compared.)
@@ -2569,14 +2698,25 @@ impl Stylist {
     }
 }
 
-/// Whether there are only style rules, and conditions for such.
-fn has_only_styles(rules: &[CssRule]) -> bool {
+/// Whether `rules`, collected after those that are in `data`, can come before some of them: of
+/// what has a name and is not a layer, the last one counts.
+fn can_come_before(rules: &[CssRule], data: &CascadeData) -> bool {
     rules.iter().all(|rule| match rule {
-        CssRule::Style(style) => has_only_styles(&style.rules),
+        CssRule::Style(style) => can_come_before(&style.rules, data),
         CssRule::Media(_, rules)
         | CssRule::Supports(_, rules)
-        | CssRule::Container(_, _, rules) => has_only_styles(rules),
-        CssRule::StartingStyle(_) => true,
+        | CssRule::Container(_, _, rules)
+        | CssRule::LayerBlock(_, rules) => can_come_before(rules, data),
+        CssRule::LayerStatement(_) | CssRule::StartingStyle(_) => true,
+        CssRule::Property(property) => {
+            (data.registered.get(&property.name)).is_none_or(|other| other == property)
+        }
+        CssRule::Keyframes(keyframes) => {
+            (data.keyframes.get(&keyframes.name)).is_none_or(|other| other == keyframes)
+        }
+        CssRule::FontFace(face) => {
+            !(data.font_faces.iter()).any(|other| other.family == face.family)
+        }
         _ => false,
     })
 }

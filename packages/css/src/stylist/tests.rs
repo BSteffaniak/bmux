@@ -697,8 +697,16 @@ fn a_change_of_sheets_restyles_as_much_as_it_has_to() {
         "@media (min-width: 5000px) { p { color: pink } }",
         "@property --a { syntax: '*'; inherits: false; initial-value: 2px }",
         "p { color: red } .y { color: maroon } .x > p { padding-top: var(--a) }",
+        "@property --new { syntax: '*'; inherits: true; initial-value: 7px }
+         #s { padding-left: var(--new) }",
+        "@property --own { syntax: '*'; inherits: false; initial-value: 8px }
+         .x { --own: 1px; padding-right: var(--own) } .x * { padding-left: var(--own, 2px) }",
+        "span { padding-left: var(--new, 3px); --own: 4px }",
         "div:has(span) { color: purple } body :not(.x) { padding-top: 6px }",
         "@layer { .y { color: aqua } }",
+        "@layer one, two; @layer two { p { margin-left: 2px } em { height: 2px } }",
+        "@layer two.deep, one; @layer one { p { margin-left: 1px } em { height: 1px } }",
+        "@layer three { p { margin-left: 3px } .x { height: 3px } } @layer one.deep { em { height: 5px } }",
     ];
     let tree = Tree::parse(DOC);
     let common = sheet(COMMON, Origin::Author);
@@ -730,15 +738,17 @@ fn a_change_of_sheets_restyles_as_much_as_it_has_to() {
             }
             _ => {}
         }
+        // (Several come at once, in different places, too.)
+        while current.len() < 6 && next(3) == 0 {
+            current.insert(next(current.len() + 1), sheets[next(sheets.len())].clone());
+        }
         let mut all = vec![common.clone()];
         all.extend(current.iter().cloned());
         match s.replace_stylesheets(all.clone()) {
             SheetsChange::Nothing => kinds[0] += 1,
             SheetsChange::Rules(rules) => {
                 kinds[1] += 1;
-                for id in s.elements_reached(&tree.node(0), &rules) {
-                    map.invalidate(id, RestyleHint::SELF);
-                }
+                s.invalidate_reached(&tree.node(0), &rules, &mut map);
             }
             SheetsChange::Everything => {
                 kinds[2] += 1;
@@ -794,8 +804,9 @@ fn rules_that_matched_are_known_until_something_changes() {
             match s.replace_stylesheets(all) {
                 SheetsChange::Nothing => {}
                 SheetsChange::Rules(rules) => {
-                    let reached = s.elements_reached(&tree.node(0), &rules);
-                    invalid.extend(reached.into_iter().map(|id| (id, RestyleHint::SELF)));
+                    for id in s.invalidate_reached(&tree.node(0), &rules, &mut map) {
+                        page_map.invalidate(id, RestyleHint::SELF);
+                    }
                 }
                 SheetsChange::Everything => {
                     map.invalidate_all();
@@ -863,8 +874,9 @@ fn a_late_sheet_reaches_only_its_elements() {
     let SheetsChange::Rules(rules) = s.replace_stylesheets(vec![first.clone(), late]) else {
         panic!("only rules came");
     };
+    let mut map = StyleMap::new();
     let em = tree.by_id("e").index as u64;
-    assert_eq!(s.elements_reached(&tree.node(0), &rules), [em]);
+    assert_eq!(s.invalidate_reached(&tree.node(0), &rules, &mut map), [em]);
     // A sheet with a rule more is the same otherwise.
     let more = sheet(
         "p { color: red } #s { color: red } div { color: blue } em { color: red }",
@@ -875,13 +887,17 @@ fn a_late_sheet_reaches_only_its_elements() {
         panic!("only a rule came");
     };
     let span = tree.by_id("s").index as u64;
-    assert_eq!(s.elements_reached(&tree.node(0), &rules), [span]);
+    assert_eq!(
+        s.invalidate_reached(&tree.node(0), &rules, &mut map),
+        [span]
+    );
 }
 
 /// A sheet that comes between others leaves the rules that are known, and its rules win and lose
 /// by its place.
 #[test]
 fn a_sheet_between_others_takes_its_place_among_the_rules() {
+    let width = |px| Size::LengthPercentage(ComputedLengthPercentage::Length(px));
     let tree = Tree::parse(DOC);
     let author = |css: &str| sheet(css, Origin::Author);
     let (first, last) = (
@@ -906,10 +922,37 @@ fn a_sheet_between_others_takes_its_place_among_the_rules() {
     let mut fresh = Stylist::new(Device::with_viewport(800.0, 600.0));
     fresh.set_stylesheets(vec![first.clone(), earlier, between, last.clone()]);
     assert_eq!(p, style(&fresh, &tree, "p"));
+    // Several places at once, with something that has a name.
+    let named = author(
+        "@property --b { syntax: '*'; inherits: false; initial-value: 6px }
+        p { padding-left: var(--b); margin-top: 7px }",
+    );
+    let end = author("p { height: 8px }");
+    let all = vec![
+        named,
+        first.clone(),
+        fresh.sheets[1].clone(),
+        last.clone(),
+        end,
+    ];
+    s.set_stylesheets(vec![first.clone(), last.clone()]);
+    let known = s.rules_id;
+    s.set_stylesheets(all.clone());
+    assert_eq!(s.rules_id, known);
+    fresh.set_stylesheets(all);
+    assert_eq!(style(&s, &tree, "p"), style(&fresh, &tree, "p"));
     // Layers are in the order that they are first named in.
-    let layers = author("@layer a { p { color: red } }");
-    s.set_stylesheets(vec![first, layers, last]);
-    assert_ne!(s.rules_id, rules);
+    let layers = author("@layer a.b, c; @layer a { p { color: red; width: 1px } }");
+    let others = author("@layer c, d; @layer d { p { width: 2px } } @layer c { p { width: 3px } }");
+    let all = vec![first.clone(), layers, others.clone(), last.clone()];
+    s.set_stylesheets(vec![first, others, last]);
+    let known = s.rules_id;
+    assert_eq!(style(&s, &tree, "p").reset.width, width(2.0));
+    s.set_stylesheets(all.clone());
+    assert_eq!(s.rules_id, known);
+    fresh.set_stylesheets(all);
+    assert_eq!(style(&s, &tree, "p"), style(&fresh, &tree, "p"));
+    assert_eq!(style(&s, &tree, "p").reset.width, width(2.0));
 }
 
 /// An element that is styled again keeps its style when nothing of it changed, and has another

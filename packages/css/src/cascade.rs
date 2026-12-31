@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::media::{ColorScheme, Device};
 use crate::properties::custom::{
-    CustomDeclarationValue, CustomProperties, compute_custom_properties, substitute,
+    CustomDeclarationValue, Registered, WithInitial, compute_custom_properties, substitute,
 };
 use crate::properties::declaration::{PropertyDeclarationBlock, parse_substituted};
 use crate::properties::keywords::{BorderStyle, Direction, Float, Overflow, Position, WritingMode};
@@ -21,7 +21,7 @@ use crate::properties::{
     ComputeContext, ComputedValues, CssWideKeyword, InheritedValues, LonghandId,
     PropertyDeclaration,
 };
-use crate::stylesheet::{Origin, PropertyRule};
+use crate::stylesheet::Origin;
 use crate::values::color::AbsoluteColor;
 use crate::values::length::{ContainerSize, FontMetrics, LengthContext};
 
@@ -126,7 +126,7 @@ pub struct CascadeInputs<'a> {
     /// The nearest query container's size, for container units.
     pub container: Option<ContainerSize>,
     /// Registered custom properties (`@property`).
-    pub registered: &'a BTreeMap<Arc<str>, Arc<PropertyRule>>,
+    pub registered: &'a Registered,
 }
 
 impl std::fmt::Debug for CascadeInputs<'_> {
@@ -304,15 +304,17 @@ pub fn cascade(
             _ => None,
         })
         .collect();
-    let mut custom = compute_custom_properties(&parent.custom, &custom_winners);
-    apply_registrations(&mut custom, &custom_winners, inputs, parent);
+    let custom = compute_custom_properties(&parent.custom, &custom_winners, inputs.registered);
 
     // Resolves `var()` in a winning declaration; `None` means "unset" (invalid at
     // computed-value time).
     let resolve = |declaration: &PropertyDeclaration| -> Option<PropertyDeclaration> {
         match declaration {
             PropertyDeclaration::WithVariables(id, unparsed) => {
-                let mut lookup: &CustomProperties = &custom;
+                let mut lookup = WithInitial {
+                    custom: &custom,
+                    registered: inputs.registered,
+                };
                 let values = substitute(&unparsed.values, &mut lookup)?;
                 parse_substituted(*id, unparsed.shorthand, &values)
             }
@@ -496,48 +498,6 @@ fn used_dark_scheme(inherited: &InheritedValues, device: &Device) -> bool {
         (false, true) => true,
         (true, true) => device.prefers_color_scheme == ColorScheme::Dark,
         _ => false,
-    }
-}
-
-/// Applies `@property` registrations: non-inheriting properties take their initial value
-/// unless declared, and registered initial values fill in missing ones.
-fn apply_registrations(
-    custom: &mut Arc<CustomProperties>,
-    declared: &[(Arc<str>, &CustomDeclarationValue)],
-    inputs: &CascadeInputs<'_>,
-    parent: &ComputedValues,
-) {
-    if inputs.registered.is_empty() {
-        return;
-    }
-    for (name, rule) in inputs.registered {
-        let is_declared = declared.iter().any(|(n, _)| n == name);
-        let current = custom.get(name).cloned();
-        let wanted = if is_declared {
-            current.or_else(|| rule.initial_value.clone())
-        } else if rule.inherits {
-            current
-                .or_else(|| parent.custom.get(name).cloned())
-                .or_else(|| rule.initial_value.clone())
-        } else {
-            rule.initial_value.clone()
-        };
-        let changed = match (&wanted, custom.get(name)) {
-            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
-            (None, None) => false,
-            _ => true,
-        };
-        if changed {
-            let map = Arc::make_mut(custom);
-            match wanted {
-                Some(value) => {
-                    map.insert(name.clone(), value);
-                }
-                None => {
-                    map.remove(name);
-                }
-            }
-        }
     }
 }
 

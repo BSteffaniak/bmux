@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
+use crate::stylesheet::PropertyRule;
 use crate::syntax::{ComponentValue, Function, SimpleBlock, Token, to_css};
 
 use super::longhands::CssWideKeyword;
@@ -303,6 +304,44 @@ impl VariableLookup for &CustomProperties {
     }
 }
 
+/// The custom properties that `@property` rules registered, by name.
+pub type Registered = BTreeMap<Arc<str>, Arc<PropertyRule>>;
+
+/// Custom properties of an element, and what registered ones are where it has none.
+#[derive(Debug, Clone, Copy)]
+pub struct WithInitial<'a> {
+    /// The element's own.
+    pub custom: &'a CustomProperties,
+    /// Those there are rules for.
+    pub registered: &'a Registered,
+}
+
+impl VariableLookup for WithInitial<'_> {
+    fn custom(&mut self, name: &str) -> Option<Arc<CustomValue>> {
+        let own = self.custom.get(name);
+        own.or_else(|| self.registered.get(name)?.initial_value.as_ref())
+            .cloned()
+    }
+
+    fn env(&mut self, name: &str) -> Option<Vec<ComponentValue>> {
+        default_env(name)
+    }
+}
+
+/// Whether `values` refer to a custom property that `is_one`.
+pub fn mentions(values: &[ComponentValue], is_one: &dyn Fn(&str) -> bool) -> bool {
+    values.iter().any(|value| match value {
+        ComponentValue::Function(function) => {
+            function.name.eq_ignore_ascii_case("var")
+                && matches!(trim(&function.arguments).first(),
+                    Some(ComponentValue::Token(Token::Ident(name), _)) if is_one(name))
+                || mentions(&function.arguments, is_one)
+        }
+        ComponentValue::Block(block) => mentions(&block.contents, is_one),
+        ComponentValue::Token(..) => false,
+    })
+}
+
 /// Default environment variables: safe area insets are zero.
 #[must_use]
 pub fn default_env(name: &str) -> Option<Vec<ComponentValue>> {
@@ -411,15 +450,32 @@ fn references(values: &[ComponentValue], out: &mut Vec<Arc<str>>) {
 
 /// Computes custom properties: applies the winning declarations over the inherited set, then
 /// resolves references with cycle detection (properties in a cycle become guaranteed-invalid).
+///
+/// A property that is `registered` and has no value here has its initial value
+/// ([`WithInitial`]): were it put into every element's, a sheet that registers one would change
+/// all styles.
 #[must_use]
 pub fn compute_custom_properties(
     parent: &Arc<CustomProperties>,
     declarations: &[(Arc<str>, &CustomDeclarationValue)],
+    registered: &Registered,
 ) -> Arc<CustomProperties> {
-    if declarations.is_empty() {
+    // (Registered ones may not be inherited.)
+    let is_kept =
+        |name: &Arc<str>, rule: &Arc<PropertyRule>| rule.inherits || parent.get(name).is_none();
+    let is_inherited = registered.iter().all(|(name, rule)| is_kept(name, rule));
+    if declarations.is_empty() && is_inherited {
         return parent.clone();
     }
     let mut map: CustomProperties = (**parent).clone();
+    if !is_inherited {
+        for (name, _) in registered
+            .iter()
+            .filter(|(name, rule)| !is_kept(name, rule))
+        {
+            map.remove(name);
+        }
+    }
     let mut unresolved: Vec<Arc<str>> = Vec::new();
     for (name, value) in declarations {
         match value {
@@ -446,7 +502,7 @@ pub fn compute_custom_properties(
         }
     }
     if !unresolved.is_empty() {
-        resolve_references(&mut map, &unresolved);
+        resolve_references(&mut map, &unresolved, registered);
     }
     map.settle();
     Arc::new(map)
@@ -459,12 +515,12 @@ enum Visit {
 }
 
 /// Tarjan-style resolution: every property on a cycle is removed; others are substituted.
-fn resolve_references(map: &mut CustomProperties, roots: &[Arc<str>]) {
+fn resolve_references(map: &mut CustomProperties, roots: &[Arc<str>], registered: &Registered) {
     let mut state: BTreeMap<Arc<str>, Visit> = BTreeMap::new();
     let mut stack: Vec<Arc<str>> = Vec::new();
     for root in roots {
         if !state.contains_key(root) {
-            visit(root, map, &mut state, &mut stack);
+            visit(root, map, registered, &mut state, &mut stack);
         }
     }
 }
@@ -473,6 +529,7 @@ fn resolve_references(map: &mut CustomProperties, roots: &[Arc<str>]) {
 fn visit(
     name: &Arc<str>,
     map: &mut CustomProperties,
+    registered: &Registered,
     state: &mut BTreeMap<Arc<str>, Visit>,
     stack: &mut Vec<Arc<str>>,
 ) -> Option<usize> {
@@ -501,7 +558,7 @@ fn visit(
     let mut deps = Vec::new();
     references(&value.values, &mut deps);
     for dep in &deps {
-        if let Some(reached) = visit(dep, map, state, stack) {
+        if let Some(reached) = visit(dep, map, registered, state, stack) {
             low = low.min(reached);
         }
     }
@@ -519,7 +576,10 @@ fn visit(
         }
     }
     if !cyclic {
-        let mut lookup: &CustomProperties = map;
+        let mut lookup = WithInitial {
+            custom: map,
+            registered,
+        };
         let substituted = substitute(&value.values, &mut lookup);
         match substituted {
             Some(values) => {
@@ -556,7 +616,7 @@ mod tests {
             .collect();
         let refs: Vec<(Arc<str>, &CustomDeclarationValue)> =
             values.iter().map(|(n, v)| (n.clone(), v)).collect();
-        compute_custom_properties(&Arc::new(CustomProperties::new()), &refs)
+        compute_custom_properties(&Arc::default(), &refs, &Registered::new())
     }
 
     fn text(map: &CustomProperties, name: &str) -> Option<String> {

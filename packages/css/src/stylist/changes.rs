@@ -4,7 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::{CascadeData, Collector, RuleMap, StyledElement, Stylist, push_hashes};
+use super::{
+    CascadeData, Collector, RestyleHint, RuleMap, StyleMap, StyledElement, Stylist, push_hashes,
+};
+use crate::properties::custom::{CustomDeclarationValue, mentions};
+use crate::properties::{PropertyDeclaration, PropertyDeclarationBlock};
 use crate::selectors::{BloomFilter, MatchMemo, MatchingContext, QuirksMode, matches_selector};
 use crate::stylesheet::{CssRule, Origin, Stylesheet};
 
@@ -24,7 +28,15 @@ pub enum SheetsChange {
 #[derive(Debug)]
 pub struct ChangedRules {
     data: CascadeData,
+    /// The custom properties whose registration changed. (No rule that stayed mentions them, but
+    /// style attributes may.)
+    registered: BTreeSet<Arc<str>>,
+    /// Where the rules are among those there are, if rules only came.
+    first: Option<u32>,
 }
+
+/// No stylist's rules have it.
+const NO_RULES: u64 = 0;
 
 /// A cascade layer: the origin and the names from the outermost layer on.
 type LayerPath = (Origin, Vec<Arc<str>>);
@@ -38,41 +50,125 @@ impl Stylist {
     pub fn replace_stylesheets(&mut self, sheets: Vec<Arc<Stylesheet>>) -> SheetsChange {
         let changed = self.changed_rules(&sheets);
         let layers = layer_order(&self.data);
-        let registered = self.data.registered.clone();
+        let before = self.data.registered.clone();
+        let is_known = |registered: &BTreeSet<Arc<str>>, stylist: &Self| {
+            !registered.is_empty() && stylist.mentions_any(registered)
+        };
+        // (Told of those that will be registered too, while the rules of before are there.)
+        let mut registered: BTreeSet<Arc<str>> = BTreeSet::new();
+        if let Some(changed) = &changed {
+            registered.extend(changed.registered.keys().cloned());
+        }
+        let was_known = is_known(&registered, self);
+        let (rules_id, had) = (self.rules_id, self.data.entries.len());
         self.set_stylesheets(sheets);
+        registered.retain(|name| before.get(name) != self.data.registered.get(name));
         let Some(changed) = changed else {
             return SheetsChange::Everything;
         };
-        if registered != self.data.registered
+        // (Rules are in the order of the origins of their sheets.)
+        let mut origins = changed.entries.iter().map(|entry| entry.origin);
+        let origin = origins.next();
+        let only_came = rules_id == self.rules_id
+            && had + changed.entries.len() == self.data.entries.len()
+            && origins.all(|other| Some(other) == origin);
+        let first = u32::try_from(had).ok().filter(|_| only_came);
+        // Rules that stayed are among those of before and those of now.
+        if was_known && is_known(&registered, self)
             || !in_same_order(&layers, &layer_order(&self.data))
             // Most of the rules: restyling is hardly more work than looking for the elements.
-            || changed.entries.len() * 2 > self.data.entries.len()
+            || first.is_none() && changed.entries.len() * 2 > self.data.entries.len()
         {
             return SheetsChange::Everything;
         }
-        if changed.entries.is_empty() {
+        if changed.entries.is_empty() && registered.is_empty() {
             return SheetsChange::Nothing;
         }
-        SheetsChange::Rules(Box::new(ChangedRules { data: changed }))
+        SheetsChange::Rules(Box::new(ChangedRules {
+            data: changed,
+            registered,
+            first,
+        }))
     }
 
-    /// The elements under `root` (and `root`) that `changed` holds a rule for, or for a
-    /// pseudo-element of.
-    #[must_use]
-    pub fn elements_reached<E: StyledElement>(&self, root: &E, changed: &ChangedRules) -> Vec<u64> {
+    /// Has the elements under `root` (and `root`) that `changed` holds a rule for, or for a
+    /// pseudo-element of, restyled in `map`, and gives them.
+    pub fn invalidate_reached<E: StyledElement>(
+        &self,
+        root: &E,
+        changed: &ChangedRules,
+        map: &mut StyleMap,
+    ) -> Vec<u64> {
+        let reached = self.elements_reached(root, changed);
+        let mut lists: BTreeSet<Arc<[u32]>> = BTreeSet::new();
+        for (id, came) in &reached {
+            let Some(first) = changed.first else {
+                map.invalidate(*id, RestyleHint::SELF);
+                continue;
+            };
+            // What matched before still does: only what came is added to it.
+            map.invalidate(*id, RestyleHint::STYLE);
+            let Some(matched) = map.matched_mut(*id, self.rules_id) else {
+                continue;
+            };
+            let is_simple =
+                |&index: &u32| changed.data.entries[index as usize].containers.is_none();
+            if !came.iter().all(is_simple) {
+                matched.rules_id = NO_RULES;
+                continue;
+            }
+            let mut rules = matched.rules.to_vec();
+            rules.extend(came.iter().map(|index| first + index));
+            rules.sort_unstable_by_key(|&index| self.data.entries[index as usize].order);
+            rules.dedup();
+            matched.of = None;
+            matched.rules = lists.get(rules.as_slice()).cloned().unwrap_or_else(|| {
+                let list: Arc<[u32]> = rules.into();
+                lists.insert(Arc::clone(&list));
+                list
+            });
+        }
+        reached.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// The elements that `changed` holds a rule for, with those of its rules that are for the
+    /// element itself.
+    fn elements_reached<E: StyledElement>(
+        &self,
+        root: &E,
+        changed: &ChangedRules,
+    ) -> Vec<(u64, Vec<u32>)> {
         let data = &changed.data;
-        let maps: Vec<&RuleMap> = std::iter::once(&data.rules)
-            .chain(data.pseudo_rules.values())
-            .collect();
-        self.elements_matching(root, data, &maps, false)
+        if data.entries.is_empty() && changed.registered.is_empty() {
+            return Vec::new();
+        }
+        let maps: Vec<&RuleMap> = data.pseudo_rules.values().collect();
+        self.elements_matching(root, data, (Some(&data.rules), &maps), false, &|element| {
+            !changed.registered.is_empty()
+                && element
+                    .style_attribute()
+                    .is_some_and(|style| block_mentions(&style, &changed.registered))
+        })
+    }
+
+    /// Whether a rule sets or refers to one of the custom properties `names`.
+    fn mentions_any(&self, names: &BTreeSet<Arc<str>>) -> bool {
+        let scoped = self.scoped.values().map(Arc::as_ref);
+        std::iter::once(&self.data)
+            .chain(scoped)
+            .flat_map(|data| &data.entries)
+            .any(|entry| block_mentions(&entry.declarations, names))
     }
 
     /// The elements under `root` (and `root`) whose style a change of what `:has()` finds can
     /// change, whichever change it was. `None` when that may be any element.
     #[must_use]
     pub fn elements_of_has<E: StyledElement>(&self, root: &E) -> Option<Vec<u64>> {
-        (!self.data.has_rules_beyond && !self.shadows.has_rules_beyond)
-            .then(|| self.elements_matching(root, &self.data, &[&self.data.has_rules], true))
+        (!self.data.has_rules_beyond && !self.shadows.has_rules_beyond).then(|| {
+            let maps = [&self.data.has_rules];
+            let found = self.elements_matching(root, &self.data, (None, &maps), true, &|_| false);
+            found.into_iter().map(|(id, _)| id).collect()
+        })
     }
 
     /// Replaces the author stylesheets of shadow trees, as [`Stylist::set_scoped_stylesheets`]
@@ -102,21 +198,20 @@ impl Stylist {
         changed.into_iter().collect()
     }
 
-    /// The elements under `root` (and `root`) that a rule of `maps`, which are of `data`,
-    /// matches, or could match with `supposes_has`.
+    /// The elements under `root` (and `root`) that a rule of `data` matches, or could match with
+    /// `supposes_has`, and those that are `others`: with all of the rules in the first map that
+    /// do, or for any rule in the other maps.
     fn elements_matching<E: StyledElement>(
         &self,
         root: &E,
         data: &CascadeData,
-        maps: &[&RuleMap],
+        (listed, maps): (Option<&RuleMap>, &[&RuleMap]),
         supposes_has: bool,
-    ) -> Vec<u64> {
+        others: &dyn Fn(&E) -> bool,
+    ) -> Vec<(u64, Vec<u32>)> {
         enum Frame<E> {
             Enter(E),
             Exit(E),
-        }
-        if maps.iter().all(|map| map.is_empty()) {
-            return Vec::new();
         }
         let quirks = self.quirks_mode == QuirksMode::Quirks;
         let memo = MatchMemo::default();
@@ -141,19 +236,28 @@ impl Stylist {
                 }
                 Frame::Enter(element) => element,
             };
-            candidates.clear();
-            for map in maps {
-                map.candidates(&element, quirks, &mut candidates);
-            }
             let mut context =
                 MatchingContext::with_bloom(self.quirks_mode, &bloom).remembering(&memo);
             if supposes_has {
                 context = context.supposing_has();
             }
-            if candidates.iter().any(|&index| {
+            let is_match = |&index: &u32| {
                 matches_selector(&data.entries[index as usize].selector, &element, &context)
-            }) {
-                out.push(element.opaque_id());
+            };
+            let mut list = Vec::new();
+            if let Some(map) = listed {
+                map.candidates(&element, quirks, &mut list);
+                list.retain(is_match);
+            }
+            let is_reached = !list.is_empty() || others(&element) || {
+                candidates.clear();
+                for map in maps {
+                    map.candidates(&element, quirks, &mut candidates);
+                }
+                candidates.iter().any(is_match)
+            };
+            if is_reached {
+                out.push((element.opaque_id(), list));
             }
             push_hashes(&mut bloom, &element, true);
             let mut children = Vec::new();
@@ -175,6 +279,7 @@ impl Stylist {
             device: &self.device,
             quirks: self.quirks_mode == QuirksMode::Quirks,
             order: 0,
+            began: 0,
             anonymous_layers: 0,
         };
         for (origin, rules) in changed {
@@ -191,6 +296,20 @@ impl Stylist {
                 .any(|layer| layer.name.as_ref().is_some_and(|n| n.starts_with('\0')));
         (!is_beyond).then_some(data)
     }
+}
+
+/// Whether a declaration sets or refers to one of the custom properties `names`.
+fn block_mentions(block: &PropertyDeclarationBlock, names: &BTreeSet<Arc<str>>) -> bool {
+    let is_one = |name: &str| names.contains(name);
+    block.iter().any(|(declaration, _)| match declaration {
+        PropertyDeclaration::Custom(name, value) => {
+            is_one(name)
+                || matches!(value, CustomDeclarationValue::Value(value)
+                    if value.has_references && mentions(&value.values, &is_one))
+        }
+        PropertyDeclaration::WithVariables(_, unparsed) => mentions(&unparsed.values, &is_one),
+        _ => false,
+    })
 }
 
 /// The lists of rules that are only in one of `old` and `new`. `None` when sheets of both are in
