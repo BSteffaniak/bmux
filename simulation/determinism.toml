@@ -2191,6 +2191,18 @@ verdict = "controlled"
 reason = "The switchy simulators and the simvar harness: they provide the controlled versions."
 
 [[audit]]
+name = "switchy_quic"
+version = "*"
+verdict = "not-run"
+reason = "QUIC endpoints of switchy_http's own client, for HTTP/3; the simulations make no HTTP requests. Its sockets, time and random bytes are switchy's."
+
+[[audit]]
+name = "switchy_quic_wire"
+version = "*"
+verdict = "not-run"
+reason = "The QUIC protocol of switchy_quic. It has no socket, clock, randomness or task of its own: its caller passes them in."
+
+[[audit]]
 name = "switchy_random"
 version = "*"
 verdict = "controlled"
