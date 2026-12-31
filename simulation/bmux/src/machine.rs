@@ -134,6 +134,8 @@ pub struct Machine {
     disk: Arc<Filesystem>,
     /// Whether it has a desktop, and so a clipboard.
     desktop: bool,
+    /// Whether windows on it show the sidebar, unless a crash may have undone that.
+    sidebar: Mutex<Option<bool>>,
 }
 
 impl Machine {
@@ -151,6 +153,7 @@ impl Machine {
             name,
             disk,
             desktop: crate::clipboard::one_in(3).not(),
+            sidebar: Mutex::new(Some(false)),
         })
     }
 
@@ -162,6 +165,16 @@ impl Machine {
     /// Whether it has a desktop, and so a clipboard.
     pub const fn desktop(&self) -> bool {
         self.desktop
+    }
+
+    /// Whether windows on it show the sidebar: `None` if nobody can tell.
+    pub fn sidebar(&self) -> Option<bool> {
+        *self.sidebar.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Windows on it show the sidebar from now on, or do not.
+    pub fn keep_sidebar(&self, shown: Option<bool>) {
+        *self.sidebar.lock().unwrap_or_else(PoisonError::into_inner) = shown;
     }
 
     /// The environment of a login on it.
@@ -229,6 +242,7 @@ impl Machine {
         switchy_network::node_down(self.name);
         self.kill(|_| true).await;
         self.disk.crash(&CrashPolicy::power_loss());
+        self.keep_sidebar(None);
         with_filesystem(&self.disk, || {
             for directory in VOLATILE {
                 switchy_fs::sync::remove_dir_all(directory)?;

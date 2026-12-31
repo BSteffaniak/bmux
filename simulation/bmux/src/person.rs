@@ -1,6 +1,9 @@
 //! Someone at the machine, and what they expect of `bmux` from what it told them.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use bmux_simvar_tui::Tone;
 use sim_support::invariants::checked;
@@ -9,7 +12,7 @@ use switchy_pty::PtySize;
 use crate::{
     Invariant, Violations, clipboard, draw, finder,
     machine::{Machine, PROMPT, Ran},
-    one_in, tabs, themes,
+    one_in, sidebar, tabs, themes,
     trouble::{self, Relays, Trouble},
     whole,
     window::Window,
@@ -67,6 +70,10 @@ pub struct Person<'a> {
     open: Tabs,
     /// Every tab there ever was, its name, and when it was last created or killed.
     ever: BTreeMap<String, (String, switchy_time::Instant)>,
+    /// Those of the open tabs that were killed, and that a crash brought back. No tab bar or sidebar
+    /// has them any more: a bar forgets a tab at once, and the server saves its tabs later. (That
+    /// is a flaw of `bmux`: their shells run where nobody sees them.)
+    unseen: BTreeSet<String>,
     /// When the last server crashed, if it did.
     crashed: Option<switchy_time::Instant>,
     /// The last line typed into each tab since the server started, by tab.
@@ -86,6 +93,7 @@ impl<'a> Person<'a> {
             violations,
             open: Tabs::new(),
             ever: BTreeMap::new(),
+            unseen: BTreeSet::new(),
             crashed: None,
             typed: BTreeMap::new(),
             lines: 0,
@@ -339,12 +347,14 @@ impl<'a> Person<'a> {
             tabs::named(self, &window, name).await?;
         }
         themes::look(self, &window, self.theme).await?;
+        sidebar::stands(self, at, &window).await?;
         for _ in 0..draw(5) {
             switchy_async::time::sleep(Duration::from_millis(draw(1_000))).await;
             if one_in(4) {
                 let size = drawn_size();
                 sim_support::event("resize", format!("{}x{}", size.cols, size.rows), Tone::Info);
                 self.does(Invariant::Shows, window.resize(size))?;
+                self.clean(&window).await?;
                 continue;
             }
             // From a shell in another window, while this one shows a tab here.
@@ -359,6 +369,12 @@ impl<'a> Person<'a> {
                     themes::Tried::Left(kept) => self.theme = kept,
                     themes::Tried::Trying => return self.closes(window).await,
                 }
+            }
+            if sidebar::wanted(&window) {
+                let mut listed = self.open.clone();
+                listed.retain(|id, _| !self.unseen.contains(id));
+                sidebar::toggles(self, at, &mut window, &listed).await?;
+                self.clean(&window).await?;
             }
             if tabs::wanted() {
                 id = self.goes_to_another(id, &mut window).await?;
@@ -391,8 +407,12 @@ impl<'a> Person<'a> {
             let found = finder::finds(self, window, &others).await?;
             hurries = found.hurries;
             (found.tab, Invariant::Finds)
+        } else if sidebar::clicked(window) {
+            let clicked = tabs::click(self, window, &others, sidebar::find).await;
+            (clicked, Invariant::Lists)
         } else {
-            (tabs::click(self, window, &others).await, Invariant::Tabs)
+            let clicked = tabs::click(self, window, &others, tabs::find).await;
+            (clicked, Invariant::Tabs)
         };
         let other = other.cloned();
         let shown = other.clone().unwrap_or(id);
@@ -427,6 +447,20 @@ impl<'a> Person<'a> {
             }
         }
         Some(shown)
+    }
+
+    /// Nothing is left in `window` of the borders it had before it, or something in it, got another
+    /// size. (Only told where they are drawn as configured: some themes draw more.)
+    async fn clean(&self, window: &Window) -> Option<()> {
+        checked(Invariant::Shows);
+        if self.theme.is_some() || wait(|| !leftovers(&window.lines())).await {
+            return Some(());
+        }
+        self.wrong(
+            Invariant::Shows,
+            format!("an old border is still there: {:#?}", window.lines()),
+        );
+        None
     }
 
     /// What the tab `id` shows last.
@@ -546,6 +580,9 @@ impl<'a> Person<'a> {
             );
             return None;
         }
+        self.unseen.retain(|id| listed.contains_key(id));
+        let back = listed.keys().filter(|id| !self.open.contains_key(*id));
+        self.unseen.extend(back.cloned());
         self.open = listed;
         Some(())
     }
@@ -740,6 +777,22 @@ pub async fn wait(done: impl Fn() -> bool) -> bool {
 /// What the shell answers `line`.
 pub fn answer(line: &str) -> String {
     format!("got:{line}")
+}
+
+/// Whether any of `lines` has a border inside the pane they show.
+fn leftovers(lines: &[String]) -> bool {
+    let corner = |letter| lines.first()?.chars().position(|shown| shown == letter);
+    let (Some(left), Some(right)) = (corner('╭'), corner('╮')) else {
+        return false;
+    };
+    lines
+        .iter()
+        .skip(1)
+        .take_while(|line| line.chars().nth(left) != Some('╰'))
+        .any(|line| {
+            let inside = line.chars().take(right).skip(left + 1);
+            inside.into_iter().any(|shown| "│─╭╮╰╯".contains(shown))
+        })
 }
 
 /// The size of a window.

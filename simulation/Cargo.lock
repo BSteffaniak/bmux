@@ -541,6 +541,7 @@ dependencies = [
  "bmux_session_terminal",
  "bmux_sessions_plugin",
  "bmux_sessions_plugin_api",
+ "bmux_sidebar_plugin",
  "bmux_slots",
  "bmux_snapshot_plugin",
  "bmux_snapshot_plugin_api",
@@ -2029,6 +2030,33 @@ dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "serde",
+ "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_sidebar_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_appearance",
+ "bmux_attach_input_protocol",
+ "bmux_cell_geometry",
+ "bmux_color",
+ "bmux_plugin",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_plugin_ui",
+ "bmux_presentation_state",
+ "bmux_tabs_plugin_api",
+ "bmux_toml",
+ "bmux_tui",
+ "bmux_tui_components",
+ "bmux_unicode_segmentation",
+ "bmux_workspaces_plugin_api",
+ "switchy_async",
+ "switchy_env",
+ "switchy_fs",
+ "switchy_log",
+ "switchy_time",
  "switchy_uuid",
 ]
 

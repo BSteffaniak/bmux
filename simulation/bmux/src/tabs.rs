@@ -49,23 +49,27 @@ pub fn room<'a>(window: &Window, tabs: impl Iterator<Item = &'a String>) -> bool
     names + STATUS <= window.width()
 }
 
-/// Click one of the `others`, tabs by id and name, on the bar in `window`. Returns its id, or
-/// `None` if the bar has no room for any.
+/// Where a window shows a name: the column and row.
+pub type Find = fn(&Window, &str) -> Option<(usize, usize)>;
+
+/// Click one of the `others`, tabs by id and name, where `find` sees it in `window`: on the bar,
+/// or in the sidebar. Returns its id, or `None` if there is no room for any.
 pub async fn click<'a>(
     person: &Person<'_>,
     window: &mut Window,
     others: &[(&'a String, &'a String)],
+    find: Find,
 ) -> Option<&'a String> {
     settles(window).await;
-    let on_bar: Vec<_> = others
+    let seen_at: Vec<_> = others
         .iter()
         .filter_map(|(id, name)| Some((*id, *name, find(window, name)?)))
         .collect();
-    if on_bar.is_empty() {
+    if seen_at.is_empty() {
         return None;
     }
-    let which = usize::try_from(below(on_bar.len() as u64)).ok()?;
-    let (id, name, (column, row)) = *on_bar.get(which)?;
+    let which = usize::try_from(below(seen_at.len() as u64)).ok()?;
+    let (id, name, (column, row)) = *seen_at.get(which)?;
     sim_support::event("click", format!("the tab {name}"), Tone::Info);
     // As terminals tell it (SGR), counted from 1: the button goes down, and up again.
     let (column, row) = (column + 1, row + 1);
@@ -104,8 +108,8 @@ fn words(window: &Window) -> Vec<String> {
         .collect()
 }
 
-/// The column and row at which `window` shows `name`, below everything the shell shows.
-fn find(window: &Window, name: &str) -> Option<(usize, usize)> {
+/// The column and row at which `window` shows `name`, on the bar if it has room for it: below everything the shell shows.
+pub fn find(window: &Window, name: &str) -> Option<(usize, usize)> {
     let lines = window.lines();
     lines.iter().enumerate().rev().find_map(|(row, line)| {
         line.match_indices(name).find_map(|(at, _)| {

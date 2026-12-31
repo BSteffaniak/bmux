@@ -16,7 +16,7 @@
 //!    A crash may undo what changed in its last seconds. A session has the workspaces and tabs
 //!    people made in it, by name and by id, and ends with all of them and none of another's.
 //! 5. What someone types into an attached tab reaches its shell, and the screen shows the
-//!    answer; attaching again shows what was there.
+//!    answer; attaching again shows what was there. Nothing is left of what was drawn before.
 //! 6. An attached `bmux` ends when it is detached or its window is closed, and leaves the
 //!    terminal as it found it. The server then counts it as attached no more.
 //! 7. Someone paired with a host reaches its tabs from another machine, as if there.
@@ -37,6 +37,9 @@
 //!     their window closes meanwhile.
 //! 15. Someone who asks for a tab by name, in the finder or the form of an action, comes to it as it
 //!     was left. Who leaves either stays where they were.
+//! 16. The sidebar someone opens is there in every later window at that machine too, until they
+//!     close it, also after the server was started again. It lists the tabs, and clicking one
+//!     there shows that one, as it was left.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
@@ -46,6 +49,7 @@ mod finder;
 mod gathering;
 mod machine;
 mod person;
+mod sidebar;
 mod tabs;
 mod themes;
 mod trouble;
@@ -95,6 +99,8 @@ pub enum Invariant {
     Looks,
     /// 15.
     Finds,
+    /// 16.
+    Lists,
 }
 
 impl sim_support::invariants::Invariant for Invariant {
@@ -114,6 +120,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::Tabs,
         Self::Looks,
         Self::Finds,
+        Self::Lists,
     ];
 
     fn statement(self) -> &'static str {
@@ -133,6 +140,9 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::Tabs => "the tab bar names the tab shown, and shows the one clicked",
             Self::Looks => "a theme someone keeps stays, and one they only try does not",
             Self::Finds => "who asks for a tab by name gets it, and who does not keeps theirs",
+            Self::Lists => {
+                "the sidebar stays open or closed, lists the tabs, and shows the one clicked"
+            }
         }
     }
 

@@ -18,6 +18,7 @@ pub mod declaration {
 
 mod activity;
 mod look;
+mod memory;
 
 use bmux_attach_input_protocol::extension_points::presentation_v1;
 use bmux_attach_input_protocol::kept::{
@@ -156,7 +157,7 @@ const TITLE_KEEPS: u16 = 11;
 
 /// Milliseconds on this client's clock, for animation frames.
 fn clock_ms() -> u64 {
-    std::time::SystemTime::now()
+    switchy_time::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
@@ -479,7 +480,7 @@ const OPTIMISTIC_SELECTION_TTL: std::time::Duration = std::time::Duration::from_
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OptimisticSelection {
     context_id: Uuid,
-    requested_at: std::time::Instant,
+    requested_at: switchy_time::Instant,
 }
 
 /// The sidebar's state: what it lists and how, and how the user is engaged
@@ -730,7 +731,7 @@ impl CompanionState {
             .map(|directory| directory.join(GROUPS_FILE));
         let group_overrides = groups_memory
             .as_deref()
-            .and_then(|file| std::fs::read_to_string(file).ok())
+            .and_then(|file| switchy_fs::sync::read_to_string(file).ok())
             .map_or_default(|text| {
                 text.lines()
                     .filter_map(|line| {
@@ -744,7 +745,7 @@ impl CompanionState {
             });
         let width = width_memory
             .as_deref()
-            .and_then(|file| std::fs::read_to_string(file).ok())
+            .and_then(|file| switchy_fs::sync::read_to_string(file).ok())
             .and_then(|text| text.trim().parse::<u16>().ok())
             .map_or(settings.width, |width| {
                 width.clamp(settings.collapsed_width + 1, settings.maximum_width)
@@ -868,16 +869,8 @@ impl CompanionState {
         let Some(file) = &self.width_memory else {
             return Ok(());
         };
-        let write = || -> std::io::Result<()> {
-            if let Some(parent) = file.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            // Replace the file whole so a concurrent reader never sees a partial write.
-            let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
-            std::fs::write(&temporary, self.width.to_string())?;
-            std::fs::rename(&temporary, file)
-        };
-        write().map_err(|error| format!("remembering sidebar width in {}: {error}", file.display()))
+        memory::write(file, &self.width.to_string())
+            .map_err(|error| format!("remembering sidebar width in {}: {error}", file.display()))
     }
 
     /// Take the host's allocation `rect`; returns whether it changed. A
@@ -1658,15 +1651,7 @@ impl CompanionState {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let write = || -> std::io::Result<()> {
-            if let Some(parent) = file.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let temporary = file.with_extension(format!("{}.tmp", Uuid::new_v4()));
-            std::fs::write(&temporary, text)?;
-            std::fs::rename(&temporary, file)
-        };
-        write()
+        memory::write(file, &text)
             .map_err(|error| format!("remembering sidebar groups in {}: {error}", file.display()))
     }
 
@@ -1685,7 +1670,7 @@ impl CompanionState {
         }
         self.optimistic_selected = Some(OptimisticSelection {
             context_id: target,
-            requested_at: std::time::Instant::now(),
+            requested_at: switchy_time::Instant::now(),
         });
         self.selection_started.notify_one();
         self.rebuild_snapshot();

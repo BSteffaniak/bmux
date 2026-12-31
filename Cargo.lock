@@ -8199,7 +8199,10 @@ dependencies = [
  "bmux_workspaces_plugin_api",
  "serde_json",
  "switchy_async",
+ "switchy_env",
+ "switchy_fs 0.6.0",
  "switchy_log",
+ "switchy_time",
  "switchy_uuid",
 ]
 

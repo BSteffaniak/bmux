@@ -475,13 +475,18 @@ only = [
     "key_hint_bar.rs",
     "lib.rs",
     "modal_frame.rs",
+    "panel_chrome.rs",
     "scroll_view.rs",
     "scrollbar.rs",
+    "scrollbar_layout.rs",
     "text_input.rs",
     "theme.rs",
     "virtual_list.rs",
+    "virtual_list/component.rs",
+    "virtual_list/cursor.rs",
     "virtual_list/position.rs",
     "virtual_list/source.rs",
+    "virtual_list/sticky.rs",
 ]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native

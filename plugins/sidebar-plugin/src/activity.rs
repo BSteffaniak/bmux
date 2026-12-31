@@ -24,10 +24,10 @@
 //! publication, advanced by the time since it arrived), never this client's.
 
 use std::fmt::Write as _;
-use std::time::Instant;
 
 use bmux_plugin::{RenderColor, RenderNamedColor};
 use bmux_tabs_plugin_api::tabs_status::{self, GitStatus, TabStatus, TabStatusSnapshot};
+use switchy_time::Instant;
 use switchy_uuid::Uuid;
 
 /// Ordered most pressing first.
@@ -208,7 +208,7 @@ impl TabActivity {
 #[derive(Debug)]
 pub struct ActivityView {
     snapshot: Option<(TabStatusSnapshot, Instant)>,
-    positions: std::collections::HashMap<Uuid, usize>,
+    positions: std::collections::BTreeMap<Uuid, usize>,
     generation: u64,
     home: Option<String>,
 }
@@ -217,9 +217,11 @@ impl Default for ActivityView {
     fn default() -> Self {
         Self {
             snapshot: None,
-            positions: std::collections::HashMap::new(),
+            positions: std::collections::BTreeMap::new(),
             generation: 0,
-            home: std::env::var("HOME").ok().filter(|home| !home.is_empty()),
+            home: switchy_env::var("HOME")
+                .ok()
+                .filter(|home| !home.is_empty()),
         }
     }
 }
