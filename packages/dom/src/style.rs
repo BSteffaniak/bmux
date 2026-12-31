@@ -6,14 +6,14 @@
 //! [`Dom::flush_invalidations`] turns into dirty bits and restyle hints with the stylist's
 //! invalidation maps.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bmux_css::properties::PropertyDeclarationBlock;
 use bmux_css::selectors::{Element, ElementState, QuirksMode as CssQuirks};
 use bmux_css::stylist::{
-    Change, RestyleHint, SiblingReach, StyleMap, StyledElement, Stylist, Subjects,
+    Change, Former, RestyleHint, SiblingReach, StyleMap, StyledElement, Stylist, Subjects,
 };
 
 use crate::dom::Dom;
@@ -135,6 +135,19 @@ pub trait InvalidationHints {
         let _ = (subjects, change);
     }
 
+    /// Keeps those of `rules` that `element`, which changed, can be about, with what the elements
+    /// that changed had before (see `bmux_css::Stylist::keep_rules_about`). The default keeps
+    /// all.
+    fn keep_rules_about<'a>(
+        &self,
+        rules: &mut Vec<u32>,
+        element: &ElementRef<'_>,
+        former: &dyn Fn(NodeId) -> Option<&'a Former>,
+        is_beside: bool,
+    ) {
+        let _ = (rules, element, former, is_beside);
+    }
+
     /// Whether `element` is like that, when `changed` is the element that changed.
     fn is_subject(&self, element: &ElementRef<'_>, subjects: &Subjects, changed: NodeId) -> bool {
         let _ = (element, subjects, changed);
@@ -156,6 +169,17 @@ impl InvalidationHints for Stylist {
 
     fn subjects(&self, rules: &[u32]) -> Option<Subjects> {
         Self::subjects(self, rules)
+    }
+
+    fn keep_rules_about<'a>(
+        &self,
+        rules: &mut Vec<u32>,
+        element: &ElementRef<'_>,
+        former: &dyn Fn(NodeId) -> Option<&'a Former>,
+        is_beside: bool,
+    ) {
+        let former = |element: &ElementRef<'_>| former(element.id());
+        Self::keep_rules_about(self, rules, element, &former, is_beside);
     }
 
     fn note_lost(&self, subjects: &mut Subjects, change: Change<'_>) {
@@ -980,7 +1004,7 @@ impl Dom {
                 }
             }
         }
-        self.apply_reached(hints, out, &mut result);
+        self.apply_reached(hints, &out, &mut result);
         result
     }
 
@@ -988,17 +1012,17 @@ impl Dom {
     fn apply_reached(
         &mut self,
         hints: &dyn InvalidationHints,
-        out: BTreeMap<NodeId, Reached>,
+        out: &BTreeMap<NodeId, Reached>,
         result: &mut Vec<(u64, RestyleHint)>,
     ) {
-        let beside = OnceCell::new();
+        let beside = Beside::default();
         let mut budget = SUBJECTS_LOOKED_FOR;
-        for (node, reached) in out {
+        for (&node, reached) in out {
             if reached.hint.is_empty() || !self.is_alive(node) || !self.is_connected(node) {
                 continue;
             }
             let mut hint = reached.hint;
-            if let Some(subjects) = self.subjects_of(hints, node, &reached, &beside, &mut budget) {
+            if let Some(subjects) = self.subjects_of(hints, node, out, &beside, &mut budget) {
                 hint = RestyleHint(hint.0 & !BEYOND);
                 for subject in subjects {
                     self.apply_hint(subject, RestyleHint::SELF);
@@ -1018,10 +1042,12 @@ impl Dom {
         &self,
         hints: &dyn InvalidationHints,
         node: NodeId,
-        reached: &Reached,
-        beside: &OnceCell<Option<Subjects>>,
+        changes: &BTreeMap<NodeId, Reached>,
+        beside: &Beside,
         budget: &mut usize,
     ) -> Option<Vec<NodeId>> {
+        let reached = changes.get(&node)?;
+        let former = |node: NodeId| changes.get(&node).map(|reached| &reached.was);
         let is_beyond = |hint: RestyleHint| reached.hint.intersects(hint);
         if reached.is_unknown
             || !is_beyond(RestyleHint(BEYOND))
@@ -1029,28 +1055,49 @@ impl Dom {
         {
             return None;
         }
+        let element = self.element_ref(node);
         let mut wanted = Vec::new();
         let mut own;
-        if !reached.rules.is_empty() {
-            own = hints.subjects(&reached.rules)?;
-            let (classes, ids, attributes) = &reached.lost;
-            let classes: Vec<&str> = classes.iter().map(String::as_str).collect();
+        let mut rules = reached.rules.clone();
+        if let Some(element) = &element {
+            hints.keep_rules_about(&mut rules, element, &former, false);
+        }
+        if !rules.is_empty() {
+            own = hints.subjects(&rules)?;
+            let was = &reached.was;
+            let classes: Vec<&str> = was.classes.iter().map(String::as_str).collect();
             hints.note_lost(&mut own, Change::Class(&classes, &[]));
-            for id in ids {
+            for id in &was.ids {
                 hints.note_lost(&mut own, Change::Id(id));
             }
-            for name in attributes {
+            for name in &was.attributes {
                 hints.note_lost(&mut own, Change::Attribute(name));
             }
             wanted.push(&own);
         }
+        let near;
         if reached.is_beside {
-            let known = beside.get_or_init(|| {
+            let rules = beside.rules.get_or_init(|| {
                 let mut rules = Vec::new();
-                (hints.rules_beyond(Change::Siblings, &mut rules))
-                    .then(|| hints.subjects(&rules))?
+                (hints.rules_beyond(Change::Siblings, &mut rules)).then_some(rules)
             });
-            wanted.push(known.as_ref()?);
+            let rules = rules.as_ref()?;
+            let asked = beside.asked.get() + rules.len();
+            if let Some(element) = element.as_ref().filter(|_| asked < RULES_ASKED) {
+                beside.asked.set(asked);
+                let mut rules = rules.clone();
+                hints.keep_rules_about(&mut rules, element, &former, true);
+                if !rules.is_empty() {
+                    near = hints.subjects(&rules)?;
+                    wanted.push(&near);
+                }
+            } else {
+                let known = beside.subjects.get_or_init(|| hints.subjects(rules));
+                wanted.push(known.as_ref()?);
+            }
+        }
+        if wanted.is_empty() {
+            return Some(Vec::new());
         }
         let (this, mut found) = (node, Vec::new());
         let mut look = |top: NodeId, is_deep: bool| {
@@ -1139,12 +1186,7 @@ impl Dom {
     /// Whether `parent` has a child element that it had before `changed`: it was not empty then,
     /// and is not now.
     fn had_children_throughout(&self, parent: NodeId, changed: &[ChildChange]) -> bool {
-        let inserted: BTreeSet<NodeId> = (changed.iter())
-            .filter_map(|change| match *change {
-                ChildChange::Inserted(node) => Some(node),
-                ChildChange::Removed(..) => None,
-            })
-            .collect();
+        let inserted = came(changed);
         self.children(parent)
             .any(|child| self.node(child).is_element() && !inserted.contains(&child))
     }
@@ -1158,7 +1200,8 @@ impl Dom {
         changed: &[ChildChange],
         reach: SiblingReach,
     ) -> Option<Vec<NodeId>> {
-        let mut out = Vec::new();
+        let came = came(changed);
+        let mut out = self.former_ends(parent, &came, reach);
         let element = |node: NodeId| self.node(node).is_element();
         // The nearest element at or before / after a node (within `parent`).
         let back = |from: Option<NodeId>| {
@@ -1249,7 +1292,52 @@ impl Dom {
         }
         out.sort_unstable_by_key(|node| node.to_bits());
         out.dedup();
+        // (Those that came are styled with all in them.)
+        out.retain(|node| !came.contains(node));
         Some(out)
+    }
+
+    /// The children of `parent` that may have been its first or last, or of their type, before
+    /// those that `came`, and before others went.
+    fn former_ends(
+        &self,
+        parent: NodeId,
+        came: &BTreeSet<NodeId>,
+        reach: SiblingReach,
+    ) -> Vec<NodeId> {
+        let (first, last) = (self.node(parent).first_child, self.node(parent).last_child);
+        let mut out = Vec::new();
+        for (is_asked, of_type, forward) in [
+            (reach.first, reach.first_of_type, true),
+            (reach.last, reach.last_of_type, false),
+        ] {
+            if !is_asked && !of_type {
+                continue;
+            }
+            let from = if forward { first } else { last };
+            let mut children = std::iter::successors(from, |&node| {
+                let node = self.node(node);
+                if forward {
+                    node.next_sibling
+                } else {
+                    node.prev_sibling
+                }
+            })
+            .filter(|&node| self.node(node).is_element())
+            .peekable();
+            if of_type {
+                let mut types = BTreeSet::new();
+                out.extend(
+                    children.filter(|node| {
+                        !came.contains(node) && types.insert(self.local_name(*node))
+                    }),
+                );
+            } else if children.peek().is_some_and(|node| came.contains(node)) {
+                // (One that is still the first was it before, or what was before it went.)
+                out.extend(children.find(|node| !came.contains(node)));
+            }
+        }
+        out
     }
 
     /// The connected nodes removed from the tree since the last call, with the parents they
@@ -1315,6 +1403,16 @@ impl Dom {
     }
 }
 
+/// The nodes that were inserted among `changed`.
+fn came(changed: &[ChildChange]) -> BTreeSet<NodeId> {
+    (changed.iter())
+        .filter_map(|change| match *change {
+            ChildChange::Inserted(node) => Some(node),
+            ChildChange::Removed(..) => None,
+        })
+        .collect()
+}
+
 /// The bits of hints for other elements, below or after the one that has them.
 const BEYOND: u8 = RestyleHint::DESCENDANTS.0 | RestyleHint::LATER_SIBLINGS.0;
 
@@ -1322,14 +1420,29 @@ const BEYOND: u8 = RestyleHint::DESCENDANTS.0 | RestyleHint::LATER_SIBLINGS.0;
 /// other could look at the same ones over and over.)
 const SUBJECTS_LOOKED_FOR: usize = 1 << 15;
 
+/// How many rules a flush looks at for the elements beside which something changed, to find
+/// those that can be about each. (There can be many of both.) For others all rules count.
+const RULES_ASKED: usize = 1 << 17;
+
+/// The rules that what is beside an element matters to.
+#[derive(Default)]
+struct Beside {
+    /// All, if they are known.
+    rules: OnceCell<Option<Vec<u32>>>,
+    /// What they are about.
+    subjects: OnceCell<Option<Subjects>>,
+    /// How many were looked at for single elements.
+    asked: Cell<usize>,
+}
+
 /// What the changes of an element are about.
 #[derive(Default)]
 struct Reached {
     hint: RestyleHint,
     /// The rules that can match other elements differently now.
     rules: Vec<u32>,
-    /// Classes, ids and attributes that it had.
-    lost: (Vec<String>, Vec<String>, Vec<String>),
+    /// What it had before.
+    was: Former,
     /// Those for what changed beside it are among them.
     is_beside: bool,
     /// There are others, which are not known.
@@ -1351,14 +1464,7 @@ impl Reached {
             Some(Change::Siblings) => self.is_beside = true,
             Some(change) => {
                 self.is_unknown |= !hints.rules_beyond(change, &mut self.rules);
-                match change {
-                    Change::Class(old, _) => {
-                        self.lost.0.extend(old.iter().map(ToString::to_string));
-                    }
-                    Change::Id(id) => self.lost.1.push(id.to_owned()),
-                    Change::Attribute(name) => self.lost.2.push(name.to_owned()),
-                    _ => {}
-                }
+                self.was.add(change);
             }
             None => self.is_unknown = true,
         }
@@ -1657,5 +1763,161 @@ mod tests {
         assert!(hints.iter().any(|&(id, _)| id == p.to_bits()));
         assert!(dom.needs_restyle(p));
         let _ = html;
+    }
+
+    /// A seeded generator, so that failures replay.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 % bound as u64).unwrap()
+        }
+
+        fn one_of<'a>(&mut self, all: &[&'a str]) -> &'a str {
+            all[self.below(all.len())]
+        }
+    }
+
+    const PARTS: &[&str] = &[
+        "*",
+        "p",
+        "div",
+        ".a",
+        ".b",
+        ".c",
+        "#i",
+        "#j",
+        "p.a",
+        "div.b",
+        ".a.b",
+        "[class]",
+        "[class*=a]",
+        "[class^='a b']",
+        "[class~=c]",
+        "[id^=i]",
+        "[title]",
+        "[title=x]",
+        ".a[title=y]",
+        ":first-child",
+        ":last-child",
+        ".b:nth-child(2n)",
+        "p:only-child",
+        ":empty",
+        ":not(.a)",
+        ":not(.a .b)",
+        ":is(.a .b, p + .c)",
+        ".c:is(.a, #j)",
+        ":nth-last-child(2 of .b)",
+        ":nth-last-child(2)",
+        ":first-of-type",
+        "p:last-of-type",
+        ":only-of-type",
+        ":is(.a + .b, p > .c)",
+        ":where(p:first-child, .b)",
+        ":nth-child(2 of .a)",
+        ":where([title] > *)",
+    ];
+
+    fn random_selector(rng: &mut Rng) -> String {
+        let mut selector = rng.one_of(PARTS).to_owned();
+        for _ in 0..rng.below(4) {
+            selector.push_str(rng.one_of(&[" ", " ", " > ", " + ", " ~ "]));
+            selector.push_str(rng.one_of(PARTS));
+        }
+        selector
+    }
+
+    fn random_change(rng: &mut Rng, dom: &mut Dom, html: NodeId, nodes: &mut Vec<NodeId>) {
+        let node = nodes[rng.below(nodes.len())];
+        match rng.below(8) {
+            0..=2 => {
+                let classes = rng.one_of(&["", "a", "b", "c", "a b", "b a", " a  c", "a b c"]);
+                dom.set_attribute(node, "class", classes).unwrap();
+            }
+            3 => dom
+                .set_attribute(node, "id", rng.one_of(&["i", "j", "k"]))
+                .unwrap(),
+            4 => dom
+                .set_attribute(node, "title", rng.one_of(&["x", "y"]))
+                .unwrap(),
+            5 => {
+                dom.remove_attribute(node, rng.one_of(&["class", "id", "title"]));
+            }
+            6 => {
+                let name = rng.one_of(&["p", "div"]);
+                let new = dom.create_element(dom.document(), name).unwrap();
+                dom.set_attribute(new, "class", rng.one_of(&["a", "b", "c"]))
+                    .unwrap();
+                let before = dom.first_child(node).filter(|_| rng.below(2) == 0);
+                dom.insert_before(node, new, before).unwrap();
+                nodes.push(new);
+            }
+            _ => {
+                // (Somewhere else, or nowhere.)
+                dom.remove(node);
+                let at = nodes[rng.below(nodes.len())];
+                let at = if rng.below(4) == 0 { html } else { at };
+                let _ = dom.append_child(at, node);
+            }
+        }
+    }
+
+    /// Whatever changes, only what is told restyles, and that is all that has to.
+    #[test]
+    fn random_changes_restyle_all_that_they_are_about() {
+        const PROPERTIES: [&str; 8] = [
+            "margin-top",
+            "margin-left",
+            "margin-right",
+            "margin-bottom",
+            "padding-top",
+            "padding-left",
+            "padding-right",
+            "padding-bottom",
+        ];
+        for seed in 1..=2_000_u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let rules: Vec<String> = (PROPERTIES.iter())
+                .map(|property| format!("{} {{ {property}: 1px }}", random_selector(&mut rng)))
+                .collect();
+            let sheet = Stylesheet::parse(
+                &rules.join("\n"),
+                Origin::Author,
+                &mut ParseOptions::default(),
+            );
+            let mut stylist = Stylist::without_user_agent_sheet(Device::default());
+            stylist.add_stylesheet(Arc::new(sheet));
+            let (mut dom, html, div) = styled();
+            let mut nodes = vec![div];
+            for _ in 0..25 {
+                random_change(&mut rng, &mut dom, html, &mut nodes);
+            }
+            let mut map = StyleMap::new();
+            stylist.restyle(&dom.element_ref(html).unwrap(), &mut map, &NoContainers);
+            let _ = dom.flush_invalidations(&stylist);
+            dom.clear_style_dirty(dom.document());
+            for step in 0..12 {
+                for _ in 0..=rng.below(3) {
+                    random_change(&mut rng, &mut dom, html, &mut nodes);
+                }
+                dom.flush_invalidations_into(&stylist, &mut map);
+                let root = dom.element_ref(html).unwrap();
+                stylist.restyle(&root, &mut map, &NoContainers);
+                let mut afresh = StyleMap::new();
+                stylist.restyle(&root, &mut afresh, &NoContainers);
+                for node in dom.descendants(html).filter(|&n| dom.node(n).is_element()) {
+                    let bits = node.to_bits();
+                    assert!(
+                        map.primary(bits) == afresh.primary(bits),
+                        "seed {seed}, step {step}, {:?}: {rules:#?}",
+                        dom.get_attribute(node, "class")
+                    );
+                }
+                dom.clear_style_dirty(dom.document());
+            }
+        }
     }
 }

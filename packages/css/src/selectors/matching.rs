@@ -584,18 +584,7 @@ fn match_simple<E: Element>(
 ) -> bool {
     match simple {
         SimpleSelector::Universal(namespace) => namespace_matches(namespace, element),
-        SimpleSelector::Type {
-            name,
-            lower_name,
-            namespace,
-        } => {
-            let name_matches = if element.is_html_element_in_html_document() {
-                element.local_name() == &**lower_name
-            } else {
-                element.local_name() == &**name
-            };
-            name_matches && namespace_matches(namespace, element)
-        }
+        SimpleSelector::Type { .. } => matches_type(simple, element),
         SimpleSelector::Id(id) => element.id().is_some_and(|own| {
             if context.quirks_mode == QuirksMode::Quirks {
                 own.eq_ignore_ascii_case(id)
@@ -615,6 +604,24 @@ fn match_simple<E: Element>(
     }
 }
 
+/// Whether `simple` is a type selector for `element`.
+pub fn matches_type<E: Element>(simple: &SimpleSelector, element: &E) -> bool {
+    let SimpleSelector::Type {
+        name,
+        lower_name,
+        namespace,
+    } = simple
+    else {
+        return false;
+    };
+    let name = if element.is_html_element_in_html_document() {
+        lower_name
+    } else {
+        name
+    };
+    element.local_name() == &**name && namespace_matches(namespace, element)
+}
+
 fn is_scope<E: Element>(element: &E, context: &MatchingContext<'_, E>) -> bool {
     context
         .scope
@@ -629,9 +636,15 @@ fn match_attribute<E: Element>(selector: &AttributeSelector, element: &E) -> boo
     } else {
         &selector.name
     };
-    let Some(value) = element.attribute(selector.namespace.as_deref(), name) else {
-        return false;
-    };
+    element
+        .attribute(selector.namespace.as_deref(), name)
+        .is_some_and(|value| attribute_value_matches(selector, value, html))
+}
+
+/// Whether `selector` matches an attribute with `value`, of an HTML element in an HTML document
+/// or of another.
+#[must_use]
+pub fn attribute_value_matches(selector: &AttributeSelector, value: &str, html: bool) -> bool {
     let Some((operator, expected)) = &selector.operation else {
         return true;
     };

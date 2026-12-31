@@ -25,8 +25,10 @@ use crate::stylesheet::{
 };
 use crate::values::length::ContainerSize;
 
+mod about;
 mod changes;
 
+pub use about::Former;
 pub use changes::{ChangedRules, SheetsChange};
 
 /// An element the stylist can style: selector matching plus style inputs.
@@ -320,10 +322,14 @@ impl RestyleHint {
 #[allow(clippy::struct_excessive_bools)]
 // Independent kinds of sibling dependence.
 pub struct SiblingReach {
-    /// The first element child (`:first-child`, `:first-of-type`, `:only-*`).
+    /// The first element child (`:first-child`, `:only-child`).
     pub first: bool,
-    /// The last element child (`:last-child`, `:last-of-type`, `:only-*`).
+    /// The last element child (`:last-child`, `:only-child`).
     pub last: bool,
+    /// The first element child of each type (`:first-of-type`, `:only-of-type`).
+    pub first_of_type: bool,
+    /// The last element child of each type (`:last-of-type`, `:only-of-type`).
+    pub last_of_type: bool,
     /// Every later sibling (`:nth-child()`, `:nth-of-type()`, `~`).
     pub forward: bool,
     /// Every earlier sibling (`:nth-last-child()`, `:nth-last-of-type()`).
@@ -338,6 +344,8 @@ impl SiblingReach {
         self.last |= other.last;
         self.forward |= other.forward;
         self.backward |= other.backward;
+        self.first_of_type |= other.first_of_type;
+        self.last_of_type |= other.last_of_type;
         self.adjacent = self.adjacent.max(other.adjacent);
     }
 }
@@ -403,6 +411,8 @@ fn add_lost(names: &mut Names, change: Change<'_>, quirks: bool) {
         Change::Class(old, new) => {
             let gone = old.iter().filter(|class| !new.contains(class));
             names.classes.extend(gone.map(|class| key(class)));
+            // (It may have had none, and not have the attribute now.)
+            names.attributes.insert("class".into());
         }
         Change::Id(id) => {
             names.ids.insert(key(id));
@@ -572,6 +582,7 @@ impl InvalidationMap {
             }
             return;
         }
+        self.add_reach_of_ends(selector, outer);
         let mut position = RestyleHint::SELF;
         let mut chain: u8 = 0;
         for compound in &selector.compounds {
@@ -616,6 +627,36 @@ impl InvalidationMap {
         }
     }
 
+    /// Notes how far a child list change reaches where a sibling is told by another that is the
+    /// first of the children (`:first-child + p`), or by one that has a sibling itself
+    /// (`:is(a + b) + p`).
+    fn add_reach_of_ends(&mut self, selector: &Selector, outer: RestyleHint) {
+        let siblings = (selector.compounds.iter())
+            .filter(|compound| compound.combinator.is_some_and(Combinator::is_sibling))
+            .count();
+        if siblings == 0 {
+            return;
+        }
+        if outer.intersects(RestyleHint::LATER_SIBLINGS) {
+            self.reach.forward = true;
+        }
+        let is_pseudo = |simple: &SimpleSelector| matches!(simple, SimpleSelector::PseudoClass(_));
+        let mut others = selector.compounds.iter().skip(1);
+        if others.any(|compound| compound.simple.iter().any(is_pseudo)) {
+            let far = u8::try_from(siblings + 1).unwrap_or(u8::MAX);
+            self.reach.adjacent = self.reach.adjacent.max(far);
+        }
+    }
+
+    /// Notes how far a child list change reaches where `hint` says that siblings are told by the
+    /// first or last of a type: those of other types are anywhere between.
+    const fn add_reach_of_types(&mut self, hint: RestyleHint) {
+        if hint.intersects(RestyleHint::LATER_SIBLINGS) {
+            self.reach.forward = true;
+            self.reach.backward = true;
+        }
+    }
+
     fn add_simple(
         &mut self,
         simple: &SimpleSelector,
@@ -654,27 +695,39 @@ impl InvalidationMap {
                 PseudoClass::OnlyChild | PseudoClass::OnlyOfType | PseudoClass::Empty
                     if hint.intersects(RestyleHint::HAS) => {}
                 PseudoClass::Nth(nth) => {
+                    if matches!(nth.kind, NthKind::OfType | NthKind::LastOfType) {
+                        self.add_reach_of_types(hint);
+                    }
                     let edge = nth.a == 0 && nth.b == 1 && nth.of.is_none();
                     match nth.kind {
-                        NthKind::Child | NthKind::OfType if edge => self.reach.first = true,
+                        NthKind::Child if edge => self.reach.first = true,
+                        NthKind::OfType if edge => self.reach.first_of_type = true,
                         NthKind::Child | NthKind::OfType => self.reach.forward = true,
-                        NthKind::LastChild | NthKind::LastOfType if edge => self.reach.last = true,
+                        NthKind::LastChild if edge => self.reach.last = true,
+                        NthKind::LastOfType if edge => self.reach.last_of_type = true,
                         NthKind::LastChild | NthKind::LastOfType => self.reach.backward = true,
                     }
                     self.add_structural(hint, compound, nested, rule);
                     if let Some(of) = &nth.of {
+                        let counted = match nth.kind {
+                            NthKind::Child | NthKind::OfType => RestyleHint::LATER_SIBLINGS,
+                            // (Those before it: no hint is for them alone.)
+                            NthKind::LastChild | NthKind::LastOfType => RestyleHint::DOCUMENT,
+                        };
                         for selector in of.selectors() {
-                            self.add_selector(
-                                selector,
-                                hint.union(RestyleHint::LATER_SIBLINGS),
-                                rule,
-                            );
+                            self.add_selector(selector, hint.union(counted), rule);
                         }
                     }
                 }
-                PseudoClass::OnlyChild | PseudoClass::OnlyOfType => {
+                PseudoClass::OnlyChild => {
                     self.reach.first = true;
                     self.reach.last = true;
+                    self.add_structural(hint, compound, nested, rule);
+                }
+                PseudoClass::OnlyOfType => {
+                    self.add_reach_of_types(hint);
+                    self.reach.first_of_type = true;
+                    self.reach.last_of_type = true;
                     self.add_structural(hint, compound, nested, rule);
                 }
                 PseudoClass::Empty => {

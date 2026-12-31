@@ -9,6 +9,7 @@ pub use bloom::BloomFilter;
 pub use matching::{
     Element, MatchMemo, MatchingContext, QuirksMode, matches_selector, matches_selector_list,
 };
+pub(crate) use matching::{attribute_value_matches, matches_type};
 pub use names::Names;
 pub use parser::{
     AttributeCase, AttributeOperator, AttributeSelector, Combinator, Compound, Direction,
