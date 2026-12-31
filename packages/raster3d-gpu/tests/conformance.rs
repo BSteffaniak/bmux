@@ -1,8 +1,8 @@
 //! Scenes drawn on the GPU against the CPU's, within the tolerances of `compare`.
 //!
-//! They need a software Vulkan driver (lavapipe) and fail without one;
-//! `BMUX_GPU_TESTS=off` skips them. `BMUX_RASTER3D_GPU=ADAPTER` (as `rendering.adapter`) runs
-//! them on another adapter, and `BMUX_RASTER3D_DUMP=DIR` keeps pictures of what failed.
+//! They fail without the adapter that tests draw on (`bmux_gpu::testing`).
+//! `BMUX_RASTER3D_GPU=ADAPTER` (as `rendering.adapter`) runs them on another, and
+//! `BMUX_RASTER3D_DUMP=DIR` keeps pictures of what failed.
 
 mod support;
 
@@ -29,14 +29,14 @@ fn recorded(seed: u64, cells: Size, density: [u16; 2]) -> Arc<SceneList> {
 
 #[test]
 fn the_self_check_passes() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = GpuBackend::new(&context).expect("supported");
     bmux_raster3d_gpu::check(&context, &mut gpu).expect("as the CPU draws it");
 }
 
 #[test]
 fn seeded_scenes_are_the_cpus_within_tolerance() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = GpuBackend::new(&context).expect("supported");
     let mut recorder = Recorder::new();
     let mut wrong = Vec::new();
@@ -57,7 +57,7 @@ fn seeded_scenes_are_the_cpus_within_tolerance() {
 /// [`AVERAGES`] of them for each four samples, and by no more than one sample counts.
 #[test]
 fn samples_are_the_cpus_within_tolerance() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = GpuBackend::new(&context).expect("supported");
     let mut recorder = Recorder::new();
     let mut wrong = Vec::new();
@@ -155,7 +155,7 @@ const AVERAGES: f64 = 0.002;
 /// Each pixel's samples average to what the CPU's pixels of a view of so many pixels do.
 #[test]
 fn samples_average_to_the_cpus_finer_view() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut renderer = GpuRaster3d::new(&context).expect("supported");
     let cells = Size::new(60, 30);
     let mut wrong = Vec::new();
@@ -245,7 +245,7 @@ fn wall(depth: f64, color: Rgb) -> Mesh {
 /// Two scenes in one submission keep what each needs apart.
 #[test]
 fn scenes_recorded_together_do_not_mix() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut renderer = GpuRaster3d::new(&context).expect("supported");
     let colors = [Rgb::new(200, 10, 20), Rgb::new(30, 220, 40)];
     let mut targets = colors.map(|_| SceneTargets::new(&context));
@@ -270,7 +270,7 @@ fn scenes_recorded_together_do_not_mix() {
 /// draws' own texture or a finished one, and is then drawn into again.
 #[test]
 fn a_shared_picture_is_kept_until_it_is_let_go() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut renderer = GpuRaster3d::new(&context).expect("supported");
     let wanted = Wanted {
         scene: false,
@@ -321,7 +321,7 @@ fn a_shared_picture_is_kept_until_it_is_let_go() {
 /// compile or is missing is refused.
 #[test]
 fn effects_are_the_cpus_within_tolerance() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = GpuBackend::new(&context).expect("supported");
     let mist = |level: f32| {
         let least = f64::from(level);
@@ -462,7 +462,7 @@ fn effects_are_the_cpus_within_tolerance() {
 /// reason to refuse an effect, nor to let a wrong one pass.
 #[test]
 fn an_effect_is_not_blamed_for_surfaces_in_one_plane() {
-    let Some(context) = context() else { return };
+    let context = context();
     let invert = |right: bool| {
         Effect::pixel(|pixel| {
             let Rgb { r, g, b } = pixel.color;
@@ -531,7 +531,7 @@ fn towards(from: Rgb, to: Rgb, amount: f64) -> Rgb {
 /// A preview holds the colours the stream shows, and changes none of them.
 #[test]
 fn a_preview_leaves_no_trace() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = GpuBackend::new(&context).expect("supported");
     let mut shown = |level: u8, size: Size, spec: RenderSpec| {
         let camera = Camera::new(Vec3::new(0.0, 0.0, -5.0), Vec3::ZERO).clip(0.5, 50.0);
@@ -570,7 +570,7 @@ fn a_preview_leaves_no_trace() {
 /// Targets hold depths a later pass can turn into distances, and tags.
 #[test]
 fn depths_and_tags_can_be_read_without_the_backend() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut renderer = GpuRaster3d::new(&context).expect("supported");
     let mut targets = SceneTargets::with_samples(&context, [3, 2]);
     let mut recorder = Recorder::new();
@@ -601,7 +601,7 @@ fn depths_and_tags_can_be_read_without_the_backend() {
 /// The first of two draws at one depth keeps its pixels, whatever is drawn between them.
 #[test]
 fn ties_go_to_the_first_draw() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = GpuBackend::new(&context).expect("supported");
     let mut recorder = Recorder::new();
     recorder.begin(&front(), &Environment::default());
@@ -622,7 +622,7 @@ fn ties_go_to_the_first_draw() {
 /// Meshes are sent once, and those not drawn go when there is no room.
 #[test]
 fn meshes_stay_until_there_is_no_room() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = GpuBackend::new(&context).expect("supported");
     let spec = RenderSpec::new().frame();
     let render = |gpu: &mut GpuBackend, seed| {
@@ -641,7 +641,7 @@ fn meshes_stay_until_there_is_no_room() {
 
 #[test]
 fn frames_are_collected_in_any_order_and_the_oldest_given_up() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = GpuBackend::new(&context).expect("supported");
     let spec = RenderSpec::new().frame().image(ImagePixelFormat::Rgb8);
     let scenes: Vec<_> = (0..10)
@@ -676,7 +676,7 @@ fn frames_are_collected_in_any_order_and_the_oldest_given_up() {
 
 #[test]
 fn what_it_cannot_draw_it_refuses() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = GpuBackend::new(&context).expect("supported");
     let scene = recorded(1, Size::new(4, 4), [2, 4]);
     let cells = RenderSpec::new().cells(CellOptions::new());
@@ -698,7 +698,7 @@ fn what_it_cannot_draw_it_refuses() {
 
 #[test]
 fn a_lost_device_says_so() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = GpuBackend::new(&context).expect("supported");
     let scene = recorded(1, Size::new(4, 4), [2, 4]);
     let spec = RenderSpec::new().frame();

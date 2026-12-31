@@ -1,5 +1,5 @@
 //! What draws, as the settings say and as devices come and go. As `conformance.rs`'s tests,
-//! these need a software Vulkan driver.
+//! these need the adapter that tests draw on.
 
 mod support;
 
@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bmux_gpu::policy::{AdapterSelector, Backend, Consumer, Layer, Settings, gpu_request};
-use bmux_gpu::{ContextOptions, GpuContext, RetryPolicy, SharedGpu, Unavailable, wgpu};
+use bmux_gpu::{ContextOptions, GpuContext, RetryPolicy, SharedGpu, Unavailable, testing, wgpu};
 use bmux_raster3d_gpu::{AutoBackend, GpuBackend, GpuProvider};
 use bmux_tui::geometry::Size;
 use bmux_tui::image::ImagePixelFormat;
@@ -36,7 +36,7 @@ fn settings(backend: Backend) -> Settings {
     Settings::default().layer(Layer {
         source: "test".into(),
         backend: Some(backend),
-        adapter: Some(AdapterSelector::parse("software")),
+        adapter: Some(Some(testing::selector())),
         ..Layer::default()
     })
 }
@@ -67,9 +67,6 @@ fn lose(shared: &SharedGpu) {
 
 #[test]
 fn the_cpu_draws_at_once_and_the_gpu_when_it_is_ready() {
-    if support::skipped() {
-        return;
-    }
     let mut backend = auto(shared(), Backend::Gpu);
     let first = backend.render(&scene(1), &FRAME).expect("drawn");
     let reference = CpuBackend::new().render(&scene(1), &FRAME).expect("drawn");
@@ -107,9 +104,6 @@ fn the_cpu_draws_at_once_and_the_gpu_when_it_is_ready() {
 /// An effect nobody has drawn yet is compiled and checked aside: no frame waits for it.
 #[test]
 fn a_new_effect_holds_up_no_frame() {
-    if support::skipped() {
-        return;
-    }
     // Off by less than the check minds, which tells who drew.
     let effect = Effect::pixel(|pixel| pixel.color).wgsl(
         "fn $shade(pixel: Pixel) -> vec3<f32> { return abs(pixel.color - 1.0); }",
@@ -163,9 +157,6 @@ fn software_adapters_are_only_used_when_asked_for() {
 /// Each kind of view is drawn by both, and the faster keeps it, whichever that is.
 #[test]
 fn auto_measures_and_keeps_the_faster() {
-    if support::skipped() {
-        return;
-    }
     let mut backend = auto(shared(), Backend::Auto);
     assert!(backend.settle(LONG));
     for (stream, format) in [(3, ImagePixelFormat::Rgba8), (4, ImagePixelFormat::Rgb8)] {
@@ -182,9 +173,6 @@ fn auto_measures_and_keeps_the_faster() {
 /// A frame on its way when the device goes is drawn all the same, and the GPU comes back.
 #[test]
 fn a_lost_device_costs_no_frame() {
-    if support::skipped() {
-        return;
-    }
     let shared = shared();
     let mut backend = auto(shared, Backend::Gpu);
     assert!(backend.settle(LONG));
@@ -221,9 +209,6 @@ fn a_lost_device_costs_no_frame() {
 /// A renderer that failed its check on an adapter is not used on it.
 #[test]
 fn a_failed_check_keeps_the_cpu() {
-    if support::skipped() {
-        return;
-    }
     let shared = shared();
     let request = gpu_request(Consumer::Raster3d, &settings(Backend::Gpu)).expect("a GPU");
     let context = shared
@@ -249,9 +234,6 @@ fn a_failed_check_keeps_the_cpu() {
 
 #[test]
 fn frames_given_up_and_unknown_ones_are_unknown() {
-    if support::skipped() {
-        return;
-    }
     let mut backend = auto(shared(), Backend::Gpu);
     assert!(backend.settle(LONG));
     let tickets: Vec<_> = (0..9)
@@ -271,9 +253,6 @@ fn frames_given_up_and_unknown_ones_are_unknown() {
 
 #[test]
 fn the_gpu_or_nothing_is_ready_at_once() {
-    if support::skipped() {
-        return;
-    }
     let mut gpu = GpuBackend::checked(shared(), &settings(Backend::Gpu)).expect("a GPU");
     assert!(gpu.render(&scene(1), &FRAME).is_ok());
 }
@@ -288,9 +267,6 @@ fn request(backend: Wanted, fallback: Fallback, setting: Backend) -> BackendRequ
 
 #[test]
 fn the_provider_gives_what_was_asked_for() {
-    if support::skipped() {
-        return;
-    }
     let shared = shared();
     let provider = GpuProvider::on(shared, EAGER);
     // The CPU, by the program or by the settings: no GPU is looked for.
@@ -348,9 +324,6 @@ fn quadrants(seed: u64) -> impl FnMut([u16; 2]) -> Arc<SceneList> {
 /// Late frames are the same frames, tags and all, only later.
 #[test]
 fn a_late_frame_is_whole() {
-    if support::skipped() {
-        return;
-    }
     let shared = shared();
     let mut now = raster(shared, 0, Fallback::Fail);
     // The same scene twice, and then another.
@@ -381,9 +354,6 @@ fn a_late_frame_is_whole() {
 /// next device start whole.
 #[test]
 fn cells_outlive_their_device() {
-    if support::skipped() {
-        return;
-    }
     let shared = shared();
     let mut backend = auto(shared, Backend::Gpu);
     assert!(backend.settle(LONG));

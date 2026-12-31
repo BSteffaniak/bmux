@@ -1,39 +1,21 @@
-//! Real devices. A software adapter is required, so CI covers every path; hardware adapters
-//! are covered where there are any.
+//! Real devices. The adapter of `testing` is required, so CI covers every path; others are covered
+//! where there are any.
 
 use crate::{
     ContextOptions, CreateError, GpuContext, Health, PipelineCacheFile, ReadbackError,
-    ReadbackRing, RetryPolicy, SharedGpu, Unavailable, check_device, enumerate,
+    ReadbackRing, RetryPolicy, SharedGpu, Unavailable, check_device, enumerate, testing,
 };
-use bmux_render_policy::{AdapterKind, AdapterRequest, AdapterSelector, GpuClass};
+use bmux_render_policy::{AdapterKind, AdapterRequest, AdapterSelector, GpuClass, GraphicsApi};
 use std::time::Duration;
 
-/// `BMUX_GPU_TESTS=off` skips the tests that need an adapter. Nothing else does: a machine
-/// without one fails them.
-fn skipped() -> bool {
-    std::env::var("BMUX_GPU_TESTS").is_ok_and(|value| value == "off")
-}
-
-fn software() -> AdapterRequest {
-    AdapterRequest {
-        class: GpuClass::Software,
-        ..AdapterRequest::default()
-    }
-}
-
 fn context() -> GpuContext {
-    GpuContext::create(&software(), &ContextOptions::default(), None)
-        .expect("these tests need a software Vulkan driver (lavapipe); BMUX_GPU_TESTS=off skips")
-        .context
+    testing::context(&testing::request())
 }
 
 /// Labels must stay off by default: naming an object crashes in Vulkan loaders before 1.4.345
 /// (Ubuntu 26.04 has 1.4.341) while another thread makes or drops a device.
 #[test]
 fn devices_come_and_go_while_others_make_buffers() {
-    if skipped() {
-        return;
-    }
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
@@ -54,17 +36,20 @@ fn devices_come_and_go_while_others_make_buffers() {
 }
 
 #[test]
-fn a_software_context_is_what_was_asked_for() {
-    if skipped() {
-        return;
-    }
+fn a_context_is_what_was_asked_for() {
     let context = context();
-    assert_eq!(context.kind(), AdapterKind::Software);
+    let kind = context.kind();
+    if cfg!(target_vendor = "apple") {
+        assert_eq!(context.info().api, GraphicsApi::Metal);
+    } else {
+        assert_eq!(kind, AdapterKind::Software);
+    }
     assert!(!context.is_lost());
-    assert!(context.warnings().is_empty(), "software was asked for");
+    let warnings = context.warnings();
+    assert!(warnings.is_empty(), "it was asked for: {warnings:?}");
     let summary = context.summary();
     assert!(
-        summary.contains("kind=software") && !summary.contains('\n'),
+        summary.contains(&format!("kind={}", kind.name())) && !summary.contains('\n'),
         "{summary}"
     );
     let limits = context.device().limits();
@@ -75,14 +60,11 @@ fn a_software_context_is_what_was_asked_for() {
 /// The adapter a setting names by index is the one the device is on, on every adapter.
 #[test]
 fn every_listed_adapter_can_be_picked_and_checks_out() {
-    if skipped() {
-        return;
-    }
     let adapters = enumerate();
     assert!(
         adapters
             .iter()
-            .any(|adapter| adapter.kind == AdapterKind::Software)
+            .any(|adapter| testing::selector().matches(adapter))
     );
     for (position, adapter) in adapters.iter().enumerate() {
         assert_eq!(adapter.index, position);
@@ -108,9 +90,6 @@ fn every_listed_adapter_can_be_picked_and_checks_out() {
 
 #[test]
 fn excluding_everything_leaves_nothing() {
-    if skipped() {
-        return;
-    }
     let request = AdapterRequest {
         exclude: ["vulkan", "metal", "dx12", "gl"]
             .into_iter()
@@ -135,9 +114,6 @@ fn filled(context: &GpuContext, bytes: &[u8]) -> wgpu::Buffer {
 
 #[test]
 fn a_ring_carries_frames_in_order_and_refuses_when_full() {
-    if skipped() {
-        return;
-    }
     let context = context();
     let mut ring = ReadbackRing::<2>::new(&context, "test");
     let send = |ring: &mut ReadbackRing<2>, byte: u8, size: usize| {
@@ -189,9 +165,6 @@ fn a_ring_carries_frames_in_order_and_refuses_when_full() {
 /// after the others' waits have ended.
 #[test]
 fn answers_taken_by_another_thread_are_waited_for() {
-    if skipped() {
-        return;
-    }
     let context = context();
     std::thread::scope(|scope| {
         for byte in 0..4 {
@@ -218,9 +191,6 @@ fn answers_taken_by_another_thread_are_waited_for() {
 
 #[test]
 fn a_ticket_works_once_and_only_on_its_ring() {
-    if skipped() {
-        return;
-    }
     let context = context();
     let mut one = ReadbackRing::<1>::new(&context, "one");
     let mut other = ReadbackRing::<1>::new(&context, "other");
@@ -236,16 +206,13 @@ fn a_ticket_works_once_and_only_on_its_ring() {
 /// A lost device is noticed, not used again, and replaced after the wait.
 #[test]
 fn a_lost_device_is_replaced_later() {
-    if skipped() {
-        return;
-    }
     let gpu = SharedGpu::new(RetryPolicy {
         first: Duration::from_millis(50),
         attempts: 3,
         ..RetryPolicy::default()
     });
     assert_eq!(gpu.health(), Health::Unused);
-    let acquire = || gpu.acquire("test", &software(), &ContextOptions::default());
+    let acquire = || gpu.acquire("test", &testing::request(), &ContextOptions::default());
     let first = acquire().unwrap();
     assert_eq!(
         acquire().unwrap().id(),
@@ -283,32 +250,26 @@ fn a_lost_device_is_replaced_later() {
 /// A device that stopped answering is given up by the renderer that noticed, for all.
 #[test]
 fn an_abandoned_device_is_lost_to_every_holder() {
-    if skipped() {
-        return;
-    }
     let gpu = SharedGpu::new(RetryPolicy::default());
     let options = ContextOptions::default();
-    let one = gpu.acquire("one", &software(), &options).unwrap();
-    let other = gpu.acquire("other", &software(), &options).unwrap();
+    let one = gpu.acquire("one", &testing::request(), &options).unwrap();
+    let other = gpu.acquire("other", &testing::request(), &options).unwrap();
     assert_eq!(gpu.failures(), 0);
     one.abandon("it hangs");
     assert!(other.is_lost());
     assert_eq!(other.lost_reason().as_deref(), Some("it hangs"));
     assert_eq!(gpu.failures(), 1);
     assert!(matches!(
-        gpu.acquire("one", &software(), &options),
+        gpu.acquire("one", &testing::request(), &options),
         Err(Unavailable::RetryIn(..))
     ));
 }
 
 #[test]
 fn a_failed_self_check_keeps_one_renderer_off_the_gpu() {
-    if skipped() {
-        return;
-    }
     let gpu = SharedGpu::new(RetryPolicy::default());
     let options = ContextOptions::default();
-    let context = gpu.acquire("wrong", &software(), &options).unwrap();
+    let context = gpu.acquire("wrong", &testing::request(), &options).unwrap();
     let failed = gpu.self_check("wrong", &context, |_| Err("3 pixels differ".into()));
     assert_eq!(
         failed,
@@ -316,7 +277,7 @@ fn a_failed_self_check_keeps_one_renderer_off_the_gpu() {
     );
     // Not run again, and refused from here on.
     assert!(gpu.self_check("wrong", &context, |_| Ok(())).is_err());
-    assert!(gpu.acquire("wrong", &software(), &options).is_err());
+    assert!(gpu.acquire("wrong", &testing::request(), &options).is_err());
     // A panic in a check is a failure, not a crash.
     assert!(
         gpu.self_check("panics", &context, |_| panic!("boom"))
@@ -324,19 +285,16 @@ fn a_failed_self_check_keeps_one_renderer_off_the_gpu() {
     );
     // Another renderer keeps the device.
     gpu.self_check("right", &context, check_device).unwrap();
-    assert!(gpu.acquire("right", &software(), &options).is_ok());
+    assert!(gpu.acquire("right", &testing::request(), &options).is_ok());
     assert_eq!(gpu.checks().len(), 3);
 }
 
 /// Settings that rule out the shared adapter get a context of their own, or none.
 #[test]
 fn one_renderers_settings_do_not_bind_another() {
-    if skipped() {
-        return;
-    }
     let gpu = SharedGpu::new(RetryPolicy::default());
     let options = ContextOptions::default();
-    let shared = gpu.acquire("first", &software(), &options).unwrap();
+    let shared = gpu.acquire("first", &testing::request(), &options).unwrap();
     let missing = AdapterRequest {
         adapter: AdapterSelector::parse("no such adapter"),
         ..AdapterRequest::default()
@@ -347,23 +305,22 @@ fn one_renderers_settings_do_not_bind_another() {
             Err(Unavailable::GivenUp(_))
         ));
     }
-    let again = gpu.acquire("third", &software(), &options).unwrap();
+    let again = gpu.acquire("third", &testing::request(), &options).unwrap();
     assert_eq!(again.id(), shared.id());
     let hardware = AdapterRequest {
         class: GpuClass::Hardware,
         ..AdapterRequest::default()
     };
     if let Ok(context) = gpu.acquire("fourth", &hardware, &options) {
-        assert_ne!(context.id(), shared.id());
         assert_ne!(context.kind(), AdapterKind::Software);
+        // Its own, unless the shared one is hardware too.
+        let own = context.id() != shared.id();
+        assert_eq!(own, shared.kind() == AdapterKind::Software);
     }
 }
 
 #[test]
 fn pipelines_are_kept_between_runs() {
-    if skipped() {
-        return;
-    }
     let context = context();
     let directory = bmux_test_tmp::FixtureDir::create("gpu-pipeline-cache").unwrap();
     let Some(cold) = PipelineCacheFile::open(&context, directory.path(), "test") else {

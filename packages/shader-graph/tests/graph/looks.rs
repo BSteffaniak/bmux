@@ -67,7 +67,7 @@ fn compare(name: &str, drawn: &[u8]) -> Option<String> {
 
 #[test]
 fn the_monitors_look_as_they_did() {
-    let Some(context) = context() else { return };
+    let context = context();
     let package = Catalog::default().load("crt").expect("built in");
     let package = Arc::new(package);
     let mut wrong = Vec::new();
@@ -93,7 +93,7 @@ fn the_monitors_look_as_they_did() {
 /// typing, and some only a change of its shape.
 #[test]
 fn ghostty_shaders_look_as_they_did() {
-    let Some(context) = context() else { return };
+    let context = context();
     let happened = |cursor, previous_cursor| FrameUniforms {
         time: 1.0,
         cursor,

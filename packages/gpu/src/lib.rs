@@ -22,6 +22,8 @@ mod pipeline_cache;
 mod readback;
 mod shared;
 mod surface;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;
 

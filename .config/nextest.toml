@@ -74,3 +74,19 @@ command = { command-line = "scripts/nextest-test-tmpdir.sh", relative-to = "work
 platform = 'cfg(unix)'
 filter = 'all()'
 setup = 'test-tmpdir'
+
+# For a machine that can have no GPU adapter, not even a software one: leaves out the tests that
+# need one, which nextest then counts as skipped. Everywhere else they run, and fail without an
+# adapter (see docs/development-toolchain.md).
+[profile.no-gpu]
+default-filter = """
+not (
+  (package(bmux_gpu) & test(/^tests::/))
+  | (package(bmux_raster3d) & binary(window))
+  | (package(bmux_raster3d_gpu) & kind(test))
+  | (package(bmux_shader_graph) & kind(test))
+  | (package(bterm_native_renderer) & test(/^renderer::[a-z_]+_tests::/))
+  | (package(bterm_native_renderer) & test(/^device::tests::(lost_devices|rejected_work|the_summary)/))
+  | (package(bterm_native_renderer) & test(=gpu::tests::picture_pipeline_draws_through_the_homography))
+)
+"""

@@ -9,8 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bmux_color::Rgb;
-use bmux_gpu::policy::{AdapterRequest, AdapterSelector, GpuClass};
-use bmux_gpu::{ContextOptions, GpuContext};
+use bmux_gpu::policy::{AdapterRequest, AdapterSelector};
+use bmux_gpu::{GpuContext, testing};
 use bmux_raster3d_gpu::GpuBackend;
 use bmux_raster3d_gpu::compare::compare;
 use bmux_tui::geometry::Size;
@@ -339,37 +339,20 @@ fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-/// `BMUX_GPU_TESTS=off` skips the tests that need an adapter. Nothing else does: a machine
-/// without one fails them.
-pub fn skipped() -> bool {
-    variable("BMUX_GPU_TESTS").is_some_and(|value| value == "off")
-}
-
-/// The adapter to test on: a software one, or `BMUX_RASTER3D_GPU`.
+/// The adapter to test on: the one that tests draw on, or `BMUX_RASTER3D_GPU`.
 pub fn request() -> AdapterRequest {
-    variable("BMUX_RASTER3D_GPU").map_or_else(
-        || AdapterRequest {
-            class: GpuClass::Software,
-            ..AdapterRequest::default()
-        },
-        |adapter| AdapterRequest {
-            class: GpuClass::Any,
-            adapter: AdapterSelector::parse(&adapter),
-            ..AdapterRequest::default()
-        },
-    )
+    let named = variable("BMUX_RASTER3D_GPU");
+    named.map_or_else(testing::request, |adapter| AdapterRequest {
+        adapter: AdapterSelector::parse(&adapter),
+        ..AdapterRequest::default()
+    })
 }
 
-/// A context to test on, unless the tests are skipped.
-pub fn context() -> Option<GpuContext> {
-    if skipped() {
-        return None;
-    }
-    let context = GpuContext::create(&request(), &ContextOptions::default(), None)
-        .expect("these tests need a software Vulkan driver (lavapipe); BMUX_GPU_TESTS=off skips")
-        .context;
+/// A context to test on.
+pub fn context() -> GpuContext {
+    let context = testing::context(&request());
     eprintln!("{}", context.summary());
-    Some(context)
+    context
 }
 
 /// Keep `frame` as a portable pixmap, with `marks` in red over it darkened if there are any.

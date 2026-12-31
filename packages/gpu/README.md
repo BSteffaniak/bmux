@@ -25,6 +25,7 @@ through the separate `bmux-gpu-probe` executable.
 - `drivers::leave_out` keeps a process from loading the drivers of excluded vendors
   (Linux). It changes the environment, so it comes before any thread, and
   `drivers::own_environment` gives the programs it starts the user's own.
+- `testing` (a feature) opens the adapter that tests draw on.
 - `check_device` draws and computes a known pattern and compares it with the CPU.
 
 `WGPU_BACKEND` limits which APIs are used at all. The variables that choose an
@@ -36,7 +37,10 @@ A process that ends while a thread still starts a driver waits for that, for up 
 five seconds, and then ends without unloading libraries: NVIDIA's can otherwise wait
 for ever, in the start and in the exit for each other.
 
-The tests run on whatever adapters exist and require a software one (lavapipe,
-WARP). `BMUX_GPU_TESTS=off` skips them on a machine without. Under `cargo nextest`
+The tests run on whatever adapters exist and fail without the one that
+`testing::ADAPTER` names, here and in the packages that draw with this one: a
+software one (lavapipe, WARP), and on a Mac, where Metal has none, the system's own.
+`cargo nextest run --profile no-gpu` leaves them out where there can be neither, and
+reports them as skipped. Under `cargo nextest`
 on Unix only lavapipe is loaded where it is installed; `BMUX_GPU_TESTS=hardware`
 loads every driver, and `VK_DRIVER_FILES` those it names.

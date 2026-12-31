@@ -1,5 +1,5 @@
 //! Cells made on the GPU against `CellEncoder`'s, bit for bit, whole and as changes. As
-//! `conformance.rs`'s tests, these need a software Vulkan driver.
+//! `conformance.rs`'s tests, these need the adapter that tests draw on.
 
 mod support;
 
@@ -247,7 +247,7 @@ fn paints(random: &mut Seeded) -> Vec<CellOptions> {
 
 #[test]
 fn cells_are_the_cpus_bit_for_bit() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = Gpu::new(&context);
     let mut encoder = CellEncoder::new();
     let mut random = Seeded(1);
@@ -270,7 +270,7 @@ fn cells_are_the_cpus_bit_for_bit() {
 /// Every colour there is, or nearly, through every palette.
 #[test]
 fn palettes_are_the_cpus_for_every_level() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = Gpu::new(&context);
     let mut encoder = CellEncoder::new();
     let mut random = Seeded(2);
@@ -301,7 +301,7 @@ fn palettes_are_the_cpus_for_every_level() {
 /// they are those read whole, which are the CPU's.
 #[test]
 fn changes_come_to_the_whole_frame() {
-    let Some(context) = context() else { return };
+    let context = context();
     let [mut whole, mut changes] = [Gpu::new(&context), Gpu::new(&context)];
     let mut encoder = CellEncoder::new();
     let mut random = Seeded(3);
@@ -343,7 +343,7 @@ fn changes_come_to_the_whole_frame() {
 /// Frames on their way together, collected in any order or not at all.
 #[test]
 fn frames_in_flight_keep_apart() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = Gpu::new(&context);
     let mut encoder = CellEncoder::new();
     let mut random = Seeded(4);
@@ -417,7 +417,7 @@ fn cells_of(
 /// are collected.
 #[test]
 fn a_backends_cells_belong_to_their_frame() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = GpuBackend::new(&context).expect("supported");
     for encoding in CellEncoding::ALL {
         for samples in [[1, 1], [2, 2], [2, 4]] {
@@ -483,7 +483,7 @@ fn collect(
 
 #[test]
 fn what_only_the_cpu_does_is_refused() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = GpuBackend::new(&context).expect("supported");
     let palette = |palette| PaintOptions {
         palette,

@@ -162,7 +162,7 @@ fn views(
 
 #[test]
 fn the_racers_frames_are_the_cpus_within_tolerance() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut gpu = GpuBackend::new(&context).expect("supported");
     let mut wrong = Vec::new();
     for (name, time) in [("drive", TimeOfDay::Day), ("night", TimeOfDay::Night)] {
@@ -232,7 +232,7 @@ fn timed(
 #[test]
 #[ignore = "a benchmark"]
 fn bench() {
-    let Some(context) = context() else { return };
+    let context = context();
     let spec = RenderSpec::new().image(ImagePixelFormat::Rgba8);
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     println!("load {}", load.trim());
@@ -304,7 +304,7 @@ fn bench() {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_cells() {
-    let Some(context) = context() else { return };
+    let context = context();
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     println!("load {}", load.trim());
     for area in [(40, 12), (80, 24), (200, 60), (400, 120)] {

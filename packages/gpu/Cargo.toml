@@ -24,3 +24,5 @@ bmux_test_tmp = { workspace = true }
 [features]
 default          = []
 fail-on-warnings = ["bmux_render_policy/fail-on-warnings"]
+# The adapter that tests draw on (`testing`), for the tests of the packages that draw with it.
+testing = []

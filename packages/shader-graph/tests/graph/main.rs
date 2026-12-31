@@ -41,7 +41,7 @@ fn effect(pixel: FxPixel) -> vec4<f32> {
 
 #[test]
 fn without_effects_there_is_nothing_to_show_instead() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut scene = Scene::new(&context, SIZE, &pattern(SIZE));
     let nothing = FrameUniforms::default();
     assert!(scene.frame(&[], &nothing, &Region::default()).is_none());
@@ -55,7 +55,7 @@ fn without_effects_there_is_nothing_to_show_instead() {
 
 #[test]
 fn a_shader_sees_and_writes_the_bytes_of_the_picture() {
-    let Some(context) = context() else { return };
+    let context = context();
     let picture = pattern(SIZE);
     let mut scene = Scene::new(&context, SIZE, &picture);
     let same = [Layered::new(&context, 1, &package(&[("same.wgsl", SAME)]))];
@@ -70,7 +70,7 @@ fn a_shader_sees_and_writes_the_bytes_of_the_picture() {
 
 #[test]
 fn effects_follow_one_another() {
-    let Some(context) = context() else { return };
+    let context = context();
     let picture = pattern(SIZE);
     let mut scene = Scene::new(&context, SIZE, &picture);
     let invert = package(&[("invert.wgsl", INVERT)]);
@@ -93,7 +93,7 @@ fn effects_follow_one_another() {
 
 #[test]
 fn a_panes_effect_stays_in_what_is_visible_of_the_pane() {
-    let Some(context) = context() else { return };
+    let context = context();
     let picture = pattern(SIZE);
     let mut scene = Scene::new(&context, SIZE, &picture);
     let invert = [Layered::new(
@@ -132,7 +132,7 @@ fn a_panes_effect_stays_in_what_is_visible_of_the_pane() {
 /// A frame that draws only around what changed shows what one that draws everything shows.
 #[test]
 fn drawing_only_what_changed_gives_the_whole_picture() {
-    let Some(context) = context() else { return };
+    let context = context();
     let size = [160, 100];
     let blur = package(&[
         (
@@ -213,7 +213,7 @@ fn drawing_only_what_changed_gives_the_whole_picture() {
 
 #[test]
 fn nothing_is_drawn_when_nothing_a_shader_reads_changed() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut scene = Scene::new(&context, SIZE, &pattern(SIZE));
     let clock = "fn effect(pixel: FxPixel) -> vec4<f32> {
         return vec4<f32>(fract(frame.time), 0.0, 0.0, 1.0);
@@ -240,7 +240,7 @@ fn nothing_is_drawn_when_nothing_a_shader_reads_changed() {
 
 #[test]
 fn a_feedback_buffer_holds_what_the_frame_before_drew() {
-    let Some(context) = context() else { return };
+    let context = context();
     let trail = package(&[
         (
             "shader.toml",
@@ -300,7 +300,7 @@ fn a_feedback_buffer_holds_what_the_frame_before_drew() {
 
 #[test]
 fn smaller_copies_are_averages() {
-    let Some(context) = context() else { return };
+    let context = context();
     let average = package(&[
         (
             "shader.toml",
@@ -331,7 +331,7 @@ fn smaller_copies_are_averages() {
 /// The GPU's warps are the CPU's, so that a click finds what is drawn under it.
 #[test]
 fn both_sides_warp_alike() {
-    let Some(context) = context() else { return };
+    let context = context();
     let uniforms = FrameUniforms {
         time: 3.21,
         ..FrameUniforms::default()
@@ -393,7 +393,7 @@ fn both_sides_warp_alike() {
 /// Every built-in shader, in each of its presets, over a pane and over the window.
 #[test]
 fn built_in_shaders_draw_something() {
-    let Some(context) = context() else { return };
+    let context = context();
     let picture = pattern(SIZE);
     let mut scene = Scene::new(&context, SIZE, &picture);
     let uniforms = FrameUniforms {
@@ -442,7 +442,7 @@ fn wait(mut done: impl FnMut() -> bool) {
 
 #[test]
 fn programs_are_built_on_another_thread_and_kept() {
-    let Some(context) = context() else { return };
+    let context = context();
     let (sender, built) = std::sync::mpsc::channel();
     let compiler = Compiler::new(context, FORMAT, None, move || {
         let _ = sender.send(std::thread::current().id());
@@ -465,7 +465,7 @@ fn programs_are_built_on_another_thread_and_kept() {
 
 #[test]
 fn costs_are_known_after_some_frames_and_budgets_kept() {
-    let Some(context) = context() else { return };
+    let context = context();
     let mut scene = Scene::new(&context, SIZE, &pattern(SIZE));
     if !scene.graph.measures() {
         return;

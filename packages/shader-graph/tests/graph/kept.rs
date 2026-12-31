@@ -68,7 +68,7 @@ fn change(context: &GpuContext, scene: &Scene, pixels: &mut [u8], rect: Rect) {
 
 #[test]
 fn a_pass_is_drawn_again_when_something_it_reads_changed_and_only_then() {
-    let Some(context) = context() else { return };
+    let context = context();
     let two = layered();
     let mut effects = [Layered::new(&context, 1, &two)];
     let mut picture = pattern(SIZE);
@@ -212,7 +212,7 @@ fn a_pass_is_drawn_again_when_something_it_reads_changed_and_only_then() {
 
 #[test]
 fn an_effect_that_stands_still_is_not_drawn_again_for_one_that_moves() {
-    let Some(context) = context() else { return };
+    let context = context();
     let invert = package(&[(
         "invert.wgsl",
         "fn effect(pixel: FxPixel) -> vec4<f32> {
@@ -278,7 +278,7 @@ fn trail(more: &str) -> Arc<ShaderPackage> {
 
 #[test]
 fn afterglow_ends_and_begins_again_with_new_content() {
-    let Some(context) = context() else { return };
+    let context = context();
     let effects = [Layered::new(
         &context,
         1,
@@ -318,7 +318,7 @@ fn afterglow_ends_and_begins_again_with_new_content() {
 /// A buffer without `settle_ms` is written in every frame that moves, as ever.
 #[test]
 fn feedback_that_does_not_say_when_it_settles_never_rests() {
-    let Some(context) = context() else { return };
+    let context = context();
     let effects = [Layered::new(&context, 1, &trail(""))];
     let mut scene = Scene::new(&context, SIZE, &pattern(SIZE));
     for frame in 0..30 {
@@ -331,7 +331,7 @@ fn feedback_that_does_not_say_when_it_settles_never_rests() {
 /// strip by strip.
 #[test]
 fn a_slow_average_runs_at_its_own_pace() {
-    let Some(context) = context() else { return };
+    let context = context();
     let slow = package(&[
         (
             "shader.toml",
@@ -385,7 +385,7 @@ fn a_slow_average_runs_at_its_own_pace() {
 /// While the last pass has nothing to do, the one below it draws the picture itself.
 #[test]
 fn the_last_pass_can_rest() {
-    let Some(context) = context() else { return };
+    let context = context();
     let two = package(&[
         (
             "shader.toml",
@@ -426,7 +426,7 @@ fn the_last_pass_can_rest() {
 fn the_monitor_is_the_same_whether_parts_or_all_of_it_are_drawn() {
     // Larger than what the glass reaches around a change.
     const LARGE: [u32; 2] = [640, 400];
-    let Some(context) = context() else { return };
+    let context = context();
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../render-shaders/shaders/crt");
     let mut files: BTreeMap<String, Vec<u8>> = std::fs::read_dir(folder)
         .expect("the monitor")
@@ -492,7 +492,7 @@ fn the_monitor_is_the_same_whether_parts_or_all_of_it_are_drawn() {
 /// After a while the values are built into the passes, which draws the same.
 #[test]
 fn passes_with_their_values_built_in_draw_the_same() {
-    let Some(context) = context() else { return };
+    let context = context();
     let monitor = builtin::load("crt").expect("built in").expect("valid");
     let monitor = Arc::new(monitor);
     let picture = pattern(SIZE);

@@ -4,8 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bmux_gpu::{ContextOptions, GpuContext, ReadbackRing};
-use bmux_render_policy::{AdapterRequest, GpuClass};
+use bmux_gpu::{GpuContext, ReadbackRing, testing};
 use bmux_render_shaders::{
     FrameUniforms, Limits, Origin, ParameterValues, ShaderPackage, ThemeUniforms,
 };
@@ -13,23 +12,9 @@ use bmux_shader_graph::{Chain, Effect, Frame, Graph, Program, Rect, Region, Show
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
-/// `BMUX_GPU_TESTS=off` skips the tests that need an adapter. Nothing else does: a machine
-/// without one fails them.
-pub fn context() -> Option<GpuContext> {
-    if std::env::var("BMUX_GPU_TESTS").is_ok_and(|value| value == "off") {
-        return None;
-    }
-    let request = AdapterRequest {
-        class: GpuClass::Software,
-        ..AdapterRequest::default()
-    };
-    Some(
-        GpuContext::create(&request, &ContextOptions::default(), None)
-            .expect(
-                "these tests need a software Vulkan driver (lavapipe); BMUX_GPU_TESTS=off skips",
-            )
-            .context,
-    )
+/// A device on the adapter that tests draw on.
+pub fn context() -> GpuContext {
+    testing::context(&testing::request())
 }
 
 /// Loads a package from its files.

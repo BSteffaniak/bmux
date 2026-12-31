@@ -18,6 +18,7 @@ switchy_async       = { workspace = true, features = ["owned-driver"] }
 wgpu                = { workspace = true }
 
 [dev-dependencies]
+bmux_gpu           = { workspace = true, features = ["testing"] }
 bmux_render_policy = { workspace = true }
 
 [features]

@@ -1,7 +1,7 @@
 //! Views in a window that shares its GPU: textures it samples itself, over the CPU's cells.
 //!
-//! These need a software Vulkan driver (lavapipe), or the adapter `BMUX_RASTER3D_GPU` names;
-//! `BMUX_GPU_TESTS=off` skips them.
+//! These need the adapter that tests draw on (`bmux_gpu::testing`), or the one that
+//! `BMUX_RASTER3D_GPU` names.
 
 #![cfg(feature = "gpu")]
 
@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bmux_gpu::policy::{AdapterSelector, GpuClass, Layer, Settings};
-use bmux_gpu::{ContextOptions, GpuContext, ReadbackRing, SharedGpu, SharedTexture, wgpu};
+use bmux_gpu::{ContextOptions, GpuContext, ReadbackRing, SharedGpu, SharedTexture, testing, wgpu};
 use bmux_raster3d::{
     Backend, Camera, DisplayCapabilities, Environment, FrameBuffer, Instance, Mesh, MeshRef,
     Raster3d, Raster3dBuilder, Report, Rgb, Shown, Vec3,
@@ -35,17 +35,14 @@ fn variable(name: &str) -> Option<String> {
 }
 
 /// The tests share the process's GPU, and one of them loses it.
-fn alone() -> Option<MutexGuard<'static, ()>> {
+fn alone() -> MutexGuard<'static, ()> {
     static ONE: Mutex<()> = Mutex::new(());
-    if variable("BMUX_GPU_TESTS").is_some_and(|value| value == "off") {
-        return None;
-    }
-    Some(ONE.lock().unwrap_or_else(PoisonError::into_inner))
+    ONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Settings that name the adapter to test on, so that no other is opened.
 fn settings() -> Settings {
-    let adapter = variable("BMUX_RASTER3D_GPU").unwrap_or_else(|| "software".to_owned());
+    let adapter = variable("BMUX_RASTER3D_GPU").unwrap_or_else(|| testing::ADAPTER.to_owned());
     Settings::default().layer(Layer {
         source: "test".to_owned(),
         adapter: Some(AdapterSelector::parse(&adapter)),
@@ -62,9 +59,7 @@ fn window_gpu() -> GpuContext {
         shared.acquire("test window", &request, &ContextOptions::default())
     };
     // The first may only notice that another test lost the last one.
-    acquire()
-        .or_else(|_| acquire())
-        .expect("these tests need a software Vulkan driver (lavapipe); BMUX_GPU_TESTS=off skips")
+    acquire().or_else(|_| acquire()).expect(testing::NEEDED)
 }
 
 fn token(context: &GpuContext) -> GpuContextToken {
@@ -195,7 +190,7 @@ fn about_images(report: &Report) -> (String, String) {
 /// and a texture somebody holds stays as it is.
 #[test]
 fn a_window_samples_what_the_cpu_would_show() {
-    let Some(_alone) = alone() else { return };
+    let _alone = alone();
     let gpu = window_gpu();
     let mut raster = builder().build().expect("valid");
     let cpu = || builder().backend(Backend::CPU);
@@ -259,7 +254,7 @@ fn a_window_samples_what_the_cpu_would_show() {
 /// Without the GPU there are images instead, the report says why, and a new device is taken up.
 #[test]
 fn a_lost_or_unknown_gpu_is_done_without() {
-    let Some(_alone) = alone() else { return };
+    let _alone = alone();
     let gpu = window_gpu();
     let mut raster = builder().build().expect("valid");
     let instead = |raster: &mut Raster3d, token, why: &str| {
@@ -300,7 +295,7 @@ fn a_lost_or_unknown_gpu_is_done_without() {
 /// Told that nobody looks under them, textures come alone; without the GPU there are cells.
 #[test]
 fn cells_nobody_sees_are_not_drawn() {
-    let Some(_alone) = alone() else { return };
+    let _alone = alone();
     let gpu = window_gpu();
     let mut full = builder().build().expect("valid");
     let mut bare = builder()
@@ -329,7 +324,7 @@ fn cells_nobody_sees_are_not_drawn() {
 /// A preview is shown as any frame, and those after it are what they would be without it.
 #[test]
 fn a_preview_leaves_no_trace_in_a_window() {
-    let Some(_alone) = alone() else { return };
+    let _alone = alone();
     let gpu = window_gpu();
     let [mut plain, mut previewed] = [(); 2].map(|()| {
         let mut raster = builder().hold(6).build().expect("valid");
@@ -358,7 +353,7 @@ fn a_preview_leaves_no_trace_in_a_window() {
 /// A window on another adapter than the settings let draw scenes is sent pixels.
 #[test]
 fn an_adapter_that_may_not_draw_scenes_does_not() {
-    let Some(_alone) = alone() else { return };
+    let _alone = alone();
     let gpu = window_gpu();
     let named = Settings::default().layer(Layer {
         source: "test".to_owned(),

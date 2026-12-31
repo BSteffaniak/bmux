@@ -21,7 +21,7 @@ switchy_log         = { workspace = true, optional = true }
 
 [dev-dependencies]
 # A window that shares its GPU, for the tests.
-bmux_gpu = { workspace = true }
+bmux_gpu = { workspace = true, features = ["testing"] }
 
 [features]
 default = ["gpu", "user-config"]

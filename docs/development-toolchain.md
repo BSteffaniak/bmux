@@ -109,6 +109,12 @@ checks. Nextest runs setup scripts after Cargo finishes building and before any
 tests execute; the message tells the caller to use `umask 022` and remove
 group/other write bits from `${CARGO_TARGET_DIR:-target}`.
 
+A Mac has no software adapter, and its tests draw with Metal, whose driver is part
+of the system. Anywhere else tests that draw fail without lavapipe or WARP, so that
+missing coverage shows. On a machine that can have neither,
+`cargo nextest run --profile no-gpu` leaves out the tests that need an adapter and
+counts them as skipped.
+
 ## CI and native platforms
 
 The reusable `rust-version.yml` workflow evaluates the exact Rust version from
