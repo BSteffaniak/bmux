@@ -181,6 +181,9 @@ mod tests {
 
     #[test]
     fn await_ready_returns_true_when_signal_fires() {
+        // A longer step may pass the deadline before the signal's thread ran.
+        #[cfg(feature = "simulator")]
+        switchy_time::simulator::set_step_multiplier(1);
         let tracker = ReadyTracker::new();
         tracker.declare(
             "plug.a",
@@ -190,8 +193,8 @@ mod tests {
             }],
         );
         let tracker_bg = tracker.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(25));
+        switchy_thread::thread::spawn(move || {
+            switchy_thread::thread::sleep(std::time::Duration::from_millis(25));
             tracker_bg.mark_ready("plug.a", "ready");
         });
         assert!(tracker.await_ready("plug.a", "ready", bmux_test_support::wait::HANG_GUARD));

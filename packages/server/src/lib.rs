@@ -3107,6 +3107,9 @@ mod admission_tests {
     /// override), `admin` (owner-local override), `bare` (undeclared on an
     /// interface that declares nothing is tested separately).
     fn server_with_routes(effects: &Arc<std::sync::atomic::AtomicUsize>) -> BmuxServer {
+        // A longer step may pass the deadline of a call before the server served it.
+        #[cfg(feature = "simulator")]
+        switchy_time::simulator::set_step_multiplier(1);
         let server = BmuxServer::new(IpcEndpoint::unix_socket("remote-access-test"));
         for operation in ["read", "write", "admin"] {
             let effects = Arc::clone(effects);
