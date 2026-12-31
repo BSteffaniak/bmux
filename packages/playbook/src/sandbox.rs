@@ -443,7 +443,8 @@ fn write_playbook_manifest(
 ///   `LC_ALL`, and `HOME`. Any explicit `@env` entries are applied last.
 ///
 /// - **Clean mode**: calls `env_clear()` first, then sets only `BMUX_*` paths,
-///   deterministic defaults, `PATH`/`USER`/`SHELL` from the parent, and
+///   deterministic defaults, `PATH`/`USER`/`SHELL` and what the system's
+///   programs need ([`bmux_config::SYSTEM_ENVIRONMENT`]) from the parent, and
 ///   explicit `@env` entries. Maximally deterministic.
 pub(crate) fn apply_sandbox_env(
     cmd: &mut ProcessCommand,
@@ -484,6 +485,11 @@ pub(crate) fn apply_sandbox_env(
     // In Clean mode, PATH/USER/SHELL must be explicitly inherited because
     // env_clear() removed them. In Inherit mode they're already present.
     if env_mode == super::types::SandboxEnvMode::Clean {
+        for name in bmux_config::SYSTEM_ENVIRONMENT {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
         // Where executable digests are remembered: proofs, not configuration, so a
         // sandbox reuses the caller's rather than hashing its executable again.
         if let Some(cache) = std::env::var_os("BMUX_EXECUTABLE_DIGEST_CACHE") {
@@ -1454,6 +1460,36 @@ mod tests {
                 .contains("@sandbox-config cannot be combined")
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The name of a server's pipe has the user's in it, which a cleared environment has to keep:
+    /// the caller waits for the server at the pipe of its own environment.
+    #[test]
+    fn a_clean_sandbox_names_the_user_as_its_caller_does() {
+        let root = std::env::temp_dir().join("bmux-playbook-clean-env-test");
+        let paths = ConfigPaths::new(
+            root.join("c"),
+            root.join("r"),
+            root.join("d"),
+            root.join("s"),
+        );
+        let mut command = ProcessCommand::new("sh");
+        apply_sandbox_env(
+            &mut command,
+            &paths,
+            &root,
+            &BTreeMap::new(),
+            super::super::types::SandboxEnvMode::Clean,
+        );
+        // What `ConfigPaths::server_named_pipe` reads.
+        let of_caller = std::env::var_os("USER").or_else(|| {
+            cfg!(windows)
+                .then(|| std::env::var_os("USERNAME"))
+                .flatten()
+        });
+        let of_sandbox =
+            command_env_value(&command, "USER").or_else(|| command_env_value(&command, "USERNAME"));
+        assert_eq!(of_sandbox, of_caller);
     }
 
     #[test]

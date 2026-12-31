@@ -796,7 +796,9 @@ fn isolated_environment(
             return matches!(
                 key.as_ref(),
                 "PATH" | "USER" | "SHELL" | "TERM" | "LANG" | "LC_ALL"
-            );
+            ) || bmux_config::SYSTEM_ENVIRONMENT
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(name));
         }
         !key.starts_with("BMUX_") && !key.starts_with("BTERM_") && !key.starts_with("XDG_")
     });

@@ -279,7 +279,7 @@ pub mod web;
 
 pub use bmux_config_doc::{ConfigDocSchema, FieldDoc};
 pub use keybind::{KeyBindingConfig, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS, ResolvedTimeout};
-pub use paths::{ConfigPaths, ENV_OVERRIDE_DOCS, EnvOverrideDoc};
+pub use paths::{ConfigPaths, ENV_OVERRIDE_DOCS, EnvOverrideDoc, SYSTEM_ENVIRONMENT};
 pub use rendering::{
     RenderingBtermConfig, RenderingConfig, RenderingHtmlConfig, RenderingRaster3dConfig,
 };

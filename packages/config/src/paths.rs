@@ -123,6 +123,18 @@ pub static ENV_OVERRIDE_DOCS: &[EnvOverrideDoc] = &[
 // Every rendering variable is listed above.
 const _: () = assert!(RENDERING == 10);
 
+/// The variables a program needs from its caller also in an environment made for it, or it does
+/// not run properly, or does not find the bmux server of the same directories.
+///
+/// On Windows, programs load system libraries and make temporary files by these, and the name
+/// of the server's pipe has the user's in it ([`ConfigPaths::server_named_pipe`]). Elsewhere
+/// there are none.
+pub const SYSTEM_ENVIRONMENT: &[&str] = if cfg!(windows) {
+    &["SystemRoot", "WINDIR", "TEMP", "TMP", "USER", "USERNAME"]
+} else {
+    &[]
+};
+
 /// Configuration paths for bmux
 #[derive(Debug, Clone)]
 pub struct ConfigPaths {
@@ -329,6 +341,9 @@ impl ConfigPaths {
     }
 
     /// Get the server named pipe path for Windows transports.
+    ///
+    /// A process started with an environment of its own finds the same pipe only with the
+    /// variables of [`SYSTEM_ENVIRONMENT`].
     ///
     /// The value is deterministic and user-scoped so multiple users on the same
     /// machine do not collide.

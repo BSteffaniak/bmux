@@ -3288,6 +3288,11 @@ fn apply_sandbox_env(
         SandboxEnvModeArg::Clean | SandboxEnvModeArg::Hermetic
     ) {
         command.env_clear();
+        for name in bmux_config::SYSTEM_ENVIRONMENT {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
     }
 
     command
@@ -3304,16 +3309,11 @@ fn apply_sandbox_env(
         .env("TERM", "xterm-256color")
         .env("LANG", "C.UTF-8")
         .env("LC_ALL", "C.UTF-8");
-    // Windows programs look for the temporary directory and the user's name here.
+    // Windows programs look for the temporary directory here.
     #[cfg(windows)]
-    {
-        command
-            .env("TMP", &sandbox.tmp_dir)
-            .env("TEMP", &sandbox.tmp_dir);
-        if let Some(user) = std::env::var_os("USERNAME") {
-            command.env("USERNAME", user);
-        }
-    }
+    command
+        .env("TMP", &sandbox.tmp_dir)
+        .env("TEMP", &sandbox.tmp_dir);
 
     if matches!(env_mode, SandboxEnvModeArg::Clean) {
         if let Ok(path) = std::env::var("PATH") {
