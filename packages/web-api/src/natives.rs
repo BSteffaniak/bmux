@@ -1360,6 +1360,22 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         ])
     });
 
+    // matchesMedia(query) -> 1, 0, or -1 when it is not known
+    native!("matchesMedia", |s, rt, a| {
+        let matches = s.host.matches_media(&a.string(0)?);
+        JsResult::Ok(matches.map_or(-1.0, |matches| if matches { 1.0 } else { 0.0 }))
+    });
+    // supportsCss(property, value), supportsCss("", condition)
+    native!("supportsCss", |s, rt, a| {
+        let (property, value) = (a.string(0)?, a.string(1)?);
+        let property = Some(property.as_str()).filter(|property| !property.is_empty());
+        JsResult::Ok(if s.host.supports_css(property, &value) {
+            1.0
+        } else {
+            0.0
+        })
+    });
+
     // ---- window ----
     // scriptPlace(name, line) -> [address, line]
     native!("scriptPlace", |s, rt, a| {

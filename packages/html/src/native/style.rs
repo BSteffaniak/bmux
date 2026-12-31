@@ -473,6 +473,11 @@ impl Styles {
         self.media = media;
     }
 
+    /// Whether the media query list `query` matches in `viewport`.
+    pub fn matches_media(&self, query: &str, viewport: crate::models::Viewport) -> bool {
+        bmux_css::media::MediaQueryList::parse_str(query).matches(&device(viewport, self.media))
+    }
+
     /// The `@page` box of `page` from the sheets whose media match (CSS Paged Media 3).
     pub fn page_box(
         &self,

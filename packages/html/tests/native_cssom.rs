@@ -149,6 +149,39 @@ mod scripted {
     }
 
     #[test]
+    fn scripts_ask_what_stylesheets_do() {
+        let document = load("<p>x</p>");
+        // 80 cells of 8px.
+        for (query, matches) in [
+            ("(width > 600px)", true),
+            ("(600px <= width < 640px)", false),
+            ("(min-width: 40em) and (hover)", true),
+            ("not all and (min-width: 600px)", false),
+            ("(max-width: 100px) or (orientation: landscape)", true),
+            ("print, (min-width: 1px)", true),
+            ("print", false),
+            ("(unheard-of: 1)", false),
+            ("", true),
+        ] {
+            let asked = document.evaluate(&format!("matchMedia('{query}').matches"));
+            assert_eq!(asked.unwrap(), matches.to_string(), "{query}");
+        }
+        for (arguments, supported) in [
+            ("'display', 'grid'", true),
+            ("'display', 'flexbox'", false),
+            ("'--x', '1'", true),
+            ("'', 'grid'", false),
+            ("'display: grid'", true),
+            ("'(display: grid) and (gap: 1px)'", true),
+            ("'selector(:has(a))'", true),
+            ("'selector(:unheard-of)'", false),
+        ] {
+            let asked = document.evaluate(&format!("CSS.supports({arguments})"));
+            assert_eq!(asked.unwrap(), supported.to_string(), "{arguments}");
+        }
+    }
+
+    #[test]
     fn script_geometry_is_unsnapped_css_pixels() {
         let document = load(
             "<div id=a style=\"margin-left:3px;width:13px;height:7px;border:1px solid\"></div>",

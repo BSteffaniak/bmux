@@ -98,6 +98,27 @@ impl SupportsCondition {
     }
 }
 
+/// Whether a declaration of `property` with `value` is supported (`CSS.supports()` with two
+/// arguments). An `!important` is not part of a value.
+#[must_use]
+pub fn supports_declaration(property: &str, value: &str) -> bool {
+    let source = crate::syntax::preprocess(value);
+    let values = crate::syntax::parse_component_values(&source);
+    // (What ends a declaration cannot be in one.)
+    !values.iter().any(|value| value.is_token(&Token::Semicolon))
+        && strip_important(&values).len() == values.len()
+        && parse_property_declaration(property, &values).is_some()
+}
+
+/// Whether the condition `text` holds (`CSS.supports()` with one argument): as in `@supports`,
+/// or a declaration without its parentheses.
+#[must_use]
+pub fn supports_condition(text: &str) -> bool {
+    SupportsCondition::parse_str(text)
+        .or_else(|| SupportsCondition::parse_str(&format!("({text})")))
+        .is_some_and(|condition| condition.evaluate())
+}
+
 fn parse_in_parens(
     cursor: &mut Cursor<'_>,
     namespaces: &Namespaces,
@@ -203,6 +224,25 @@ mod tests {
         assert!(supports("(--custom: anything)"));
         assert!(supports("((display: flex))"));
         assert!(SupportsCondition::parse_str("(a: b) and (c: d) or (e: f)").is_none());
+    }
+
+    #[test]
+    fn declarations_by_themselves() {
+        assert!(supports_declaration("display", "grid"));
+        assert!(supports_declaration("--any", "thing"));
+        assert!(supports_declaration("width", "var(--any)"));
+        assert!(!supports_declaration("display", "flexbox"));
+        assert!(!supports_declaration("display", "grid !important"));
+        assert!(!supports_declaration("--any", "a; b"));
+        assert!(!supports_declaration(" display", "grid"));
+        assert!(supports_condition("display: grid"));
+        assert!(supports_condition(
+            "(display: grid) and (not (display: flexbox))"
+        ));
+        assert!(supports_condition("selector(a > b)"));
+        assert!(!supports_condition("display: flexbox"));
+        assert!(!supports_condition("(display: grid) or display: block"));
+        assert!(!supports_condition(""));
     }
 
     #[test]

@@ -985,6 +985,14 @@ impl WebHost for PageHost {
         self.viewport.get()
     }
 
+    fn matches_media(&self, query: &str) -> Option<bool> {
+        self.page.borrow().matches_media(query, self.viewport.get())
+    }
+
+    fn supports_css(&self, property: Option<&str>, value: &str) -> bool {
+        self.page.borrow().supports_css(property, value)
+    }
+
     fn log(&self, level: ConsoleLevel, text: String) {
         self.log_at(level, text, None);
     }

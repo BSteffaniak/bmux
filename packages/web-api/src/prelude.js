@@ -3468,6 +3468,8 @@
   G.getComputedStyle = computedStyle;
 
   function evalMedia(query) {
+    const known = H.matchesMedia(String(query));
+    if (known >= 0) return known === 1;
     const v = viewport();
     const width = v.cols * v.cw, height = v.rows * v.ch;
     const one = (q) => {
@@ -4422,7 +4424,12 @@
 
   // ---------- misc globals ----------
   G.CSS = {
-    supports() { return false; },
+    supports(property, value) {
+      if (!arguments.length) throw new TypeError("CSS.supports needs a condition, or a property and a value");
+      if (arguments.length === 1) return H.supportsCss("", String(property)) === 1;
+      property = String(property);
+      return property !== "" && H.supportsCss(property, String(value)) === 1;
+    },
     escape(s) { return String(s).replace(/([^\w-])/g, "\\$1").replace(/^(\d)/, "\\3$1 "); },
   };
   G.crypto = {

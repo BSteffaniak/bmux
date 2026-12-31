@@ -2716,6 +2716,17 @@ impl StyleEngine for NativePage {
         self.styles.property(&style, property, None)
     }
 
+    fn matches_media(&self, query: &str, viewport: Viewport) -> Option<bool> {
+        Some(self.styles.matches_media(query, viewport))
+    }
+
+    fn supports_css(&self, property: Option<&str>, value: &str) -> bool {
+        property.map_or_else(
+            || bmux_css::supports::supports_condition(value),
+            |property| bmux_css::supports::supports_declaration(property, value),
+        )
+    }
+
     fn style_identity(&mut self, node: NodeId) -> Option<u64> {
         let id = self.id(node)?;
         self.restyle(self.viewport);

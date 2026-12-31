@@ -451,6 +451,18 @@ pub trait WebHost {
     fn computed_property(&self, node: NodeId, property: &str) -> Option<String>;
     /// The viewport the document was last laid out in.
     fn viewport(&self) -> Viewport;
+    /// Whether the media query list `query` matches ([`Self::viewport`]). `None` (the default):
+    /// the few features that need no CSS engine are looked at.
+    fn matches_media(&self, query: &str) -> Option<bool> {
+        let _ = query;
+        None
+    }
+    /// Whether stylesheets support `property` with `value`, or without a `property` the
+    /// `@supports` condition `value`. By default nothing is.
+    fn supports_css(&self, property: Option<&str>, value: &str) -> bool {
+        let _ = (property, value);
+        false
+    }
 
     // ---- window ----
 

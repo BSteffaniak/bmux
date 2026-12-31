@@ -443,6 +443,20 @@ pub trait StyleEngine: Dom {
         self.computed_property(node, property)
     }
 
+    /// Whether the media query list `query` matches when the document is shown in `viewport`, as
+    /// for its stylesheets. `None` (the default) when that is not known.
+    fn matches_media(&self, query: &str, viewport: Viewport) -> Option<bool> {
+        let _ = (query, viewport);
+        None
+    }
+
+    /// Whether stylesheets support `property` with `value`, or without a `property` the
+    /// `@supports` condition `value`. By default nothing is.
+    fn supports_css(&self, property: Option<&str>, value: &str) -> bool {
+        let _ = (property, value);
+        false
+    }
+
     /// A number that elements have in common only when [`Self::property_before_layout`] is the
     /// same for them, for every property, until the document changes. `None` when that is not
     /// known.
