@@ -536,6 +536,7 @@ mod tests {
         fs::write(&path, old).unwrap();
         let children: Vec<_> = (0..PROCESSES)
             .map(|name| {
+                let _starting = crate::tests::process_starts();
                 switchy_process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "shared::tests::shared_log_child"])
                     .env(CHILD_PATH, &path)

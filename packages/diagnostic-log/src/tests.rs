@@ -2,6 +2,15 @@ use super::*;
 use std::process::{Child, Command, Stdio};
 use switchy_fs::standard::temp_dir::tempdir;
 
+/// Taken to start a process, and by who tests that a lock was let go of: until it runs its own
+/// program, a new process holds every lock of this one.
+pub fn process_starts() -> std::sync::MutexGuard<'static, ()> {
+    static STARTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    STARTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn test_config(root_dir: PathBuf) -> DiagnosticLogConfig {
     DiagnosticLogConfig {
         root_dir,
@@ -381,6 +390,7 @@ fn start_child(root: &Path, run: &str) -> Child {
         .env("BMUX_LOG_TEST_RUN", run)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
+    let _starting = process_starts();
     command.spawn().unwrap()
 }
 

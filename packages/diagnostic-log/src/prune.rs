@@ -394,7 +394,9 @@ mod tests {
     /// The process id of a child that ended.
     #[cfg(unix)]
     fn ended_pid() -> u32 {
+        let starting = crate::tests::process_starts();
         let mut child = switchy_process::Command::new("true").spawn().unwrap();
+        drop(starting);
         child.wait().unwrap();
         child.id()
     }
@@ -403,6 +405,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_live_run_stays_however_old_and_a_dead_one_goes_though_its_pid_is_in_use() {
+        let _no_starts = crate::tests::process_starts();
         let runs = Runs::new();
         let own_pid = switchy_process::id();
         let live = runs.add("live", own_pid, false, true, DAY * 30);
@@ -460,6 +463,7 @@ mod tests {
 
     #[test]
     fn the_run_written_to_last_stays_longest() {
+        let _no_starts = crate::tests::process_starts();
         let runs = Runs::new();
         for (name, days) in [("b", 1), ("a", 3), ("c", 2)] {
             drop(runs.add(name, 0, true, true, DAY * days));
