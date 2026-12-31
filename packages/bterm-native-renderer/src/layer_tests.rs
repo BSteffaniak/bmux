@@ -106,9 +106,7 @@ fn shown(renderer: &mut NativeRenderer, paint: impl FnOnce(&mut PaintCx<'_, '_>)
 
 #[test]
 fn a_layer_shows_what_an_image_of_its_pixels_does() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let bytes = shades(RED);
     let shared = texture(renderer.context(), &bytes, 1);
     let paint = |cx: &mut PaintCx<'_, '_>, view: &dyn Fn(&mut PaintCx<'_, '_>)| {
@@ -148,9 +146,7 @@ fn a_layer_shows_what_an_image_of_its_pixels_does() {
 /// shows, and the source is not touched.
 #[test]
 fn what_cannot_be_sampled_leaves_its_fallback() {
-    let (Some(mut first), Some(second)) = (renderer(), renderer()) else {
-        return;
-    };
+    let (mut first, second) = (renderer(), renderer());
     let fallback = shades(GREEN);
     let expected = shown(&mut first, |cx| {
         cx.push_image(image("view", &fallback, PLACE))
@@ -203,9 +199,7 @@ fn what_cannot_be_sampled_leaves_its_fallback() {
 /// A frame repaints where a layer changed, moved or went, and nothing when nothing did.
 #[test]
 fn incremental_output_is_the_full_output() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let mut state = PresentationState::new(area);
     state.set_picture_capabilities(renderer.picture_capabilities());
@@ -251,9 +245,7 @@ fn incremental_output_is_the_full_output() {
 /// without making anything for them again.
 #[test]
 fn sources_are_held_until_their_frames_are_finished() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let shared = [
         texture(renderer.context(), &shades(RED), 1),
         texture(renderer.context(), &shades(GREEN), 2),

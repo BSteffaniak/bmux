@@ -142,9 +142,9 @@ mod tests {
     use bmux_render_policy::{AdapterKind, AdapterSelector};
     use std::time::Duration;
 
-    /// A device of the test's own, unless skipping for want of one is allowed.
-    fn context() -> Option<GpuContext> {
-        own(&environment_request()).map_or_else(|error| no_adapter(&error), Some)
+    /// A device of the test's own.
+    fn context() -> GpuContext {
+        own(&environment_request()).unwrap_or_else(|error| no_adapter(&error))
     }
 
     fn lose(context: &GpuContext) {
@@ -216,9 +216,6 @@ mod tests {
     /// once: the window has no other way to draw.
     #[test]
     fn lost_devices_are_replaced_and_the_third_by_a_software_one() {
-        if context().is_none() {
-            return;
-        }
         let shared = SharedGpu::new(RetryPolicy {
             first: Duration::from_millis(500),
             longest: Duration::from_secs(600),
@@ -251,7 +248,7 @@ mod tests {
 
     #[test]
     fn rejected_work_is_reported_to_the_scopes_around_it() {
-        let Some(context) = context() else { return };
+        let context = context();
         let texture = |side| {
             context.device().create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -279,7 +276,7 @@ mod tests {
 
     #[test]
     fn the_summary_is_fields_on_one_line() {
-        let Some(context) = context() else { return };
+        let context = context();
         let summary = summary(&context);
         assert!(summary.starts_with("gpu=\""), "{summary}");
         assert!(summary.contains(&format!("gpu_kind={}", context.kind().name())));

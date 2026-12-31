@@ -166,7 +166,8 @@ The renderer's pixel tests (`src/native_render_tests.rs`) now fail when no
 adapter is
 found, rather than passing without running: install software Vulkan (lavapipe)
 where there
-is no GPU, or set `BTERM_RENDER_TESTS_ALLOW_NO_ADAPTER=1` to skip them.
+is no GPU, or leave them out with
+`cargo nextest run --profile no-gpu`, which counts them as skipped.
 
 ### Server memory per pane
 

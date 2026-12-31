@@ -76,8 +76,8 @@ struct Gated {
 }
 
 impl Gated {
-    fn new() -> Option<Self> {
-        let mut renderer = renderer()?;
+    fn new() -> Self {
+        let mut renderer = renderer();
         let uploads = renderer.gpu.uploads();
         let (begin, begun) = channel();
         let (woken, wakes) = channel();
@@ -101,12 +101,12 @@ impl Gated {
         );
         renderer.set_telemetry_enabled(true);
         let area = area(&renderer);
-        Some(Self {
+        Self {
             renderer,
             area,
             begun,
             wakes,
-        })
+        }
     }
 
     /// Present a frame showing `payload` with `text` beside it.
@@ -145,9 +145,7 @@ impl Gated {
 /// it is drawn, and only it.
 #[test]
 fn a_frame_never_waits_for_a_decode() {
-    let Some(mut gated) = Gated::new() else {
-        return;
-    };
+    let mut gated = Gated::new();
     let payload = png(GREEN, 4096);
     let mut frame = gated.show(&payload);
     let placeholder = gated.shown();
@@ -186,9 +184,7 @@ fn a_frame_never_waits_for_a_decode() {
 #[test]
 fn a_replaced_image_shows_the_last_content_there_was() {
     for side in SIZES {
-        let Some(mut gated) = Gated::new() else {
-            return;
-        };
+        let mut gated = Gated::new();
         let [red, green, blue, white] = [RED, GREEN, BLUE, [255; 4]].map(|color| png(color, side));
         let frame = gated.show(&red);
         let first = gated.begun(&red);
@@ -216,9 +212,7 @@ fn a_replaced_image_shows_the_last_content_there_was() {
 #[test]
 fn a_removed_image_is_cancelled() {
     for side in SIZES {
-        let Some(mut gated) = Gated::new() else {
-            return;
-        };
+        let mut gated = Gated::new();
         let payload = png(RED, side);
         gated.show(&payload);
         let decode = gated.begun(&payload);
@@ -242,9 +236,7 @@ fn a_removed_image_is_cancelled() {
 /// Closing the window cancels the decodes under way and waits for none of them.
 #[test]
 fn closing_does_not_wait_for_decodes() {
-    let Some(mut gated) = Gated::new() else {
-        return;
-    };
+    let mut gated = Gated::new();
     let payloads = [png(RED, SIZES[0]), png(GREEN, SIZES[1])];
     let frame = prepare(gated.area, PictureCapabilities::default(), |cx| {
         show(cx, "one", &payloads[0]);
@@ -266,9 +258,7 @@ fn closing_does_not_wait_for_decodes() {
 #[test]
 fn a_failed_decode_is_not_repeated() {
     for side in SIZES {
-        let Some(mut gated) = Gated::new() else {
-            return;
-        };
+        let mut gated = Gated::new();
         let good = png(RED, side);
         let ImagePayload::Png {
             bytes,
@@ -304,9 +294,7 @@ fn a_failed_decode_is_not_repeated() {
 /// Small images and raw pixels (a view redrawn every frame) show in the frame that has them.
 #[test]
 fn what_is_quick_is_decoded_within_the_frame() {
-    let Some(mut gated) = Gated::new() else {
-        return;
-    };
+    let mut gated = Gated::new();
     gated.show(&png(RED, 64));
     assert_eq!(gated.shown(), RED);
     gated.show(&ImagePayload::Pixels {
@@ -322,9 +310,7 @@ fn what_is_quick_is_decoded_within_the_frame() {
 /// Several images show one content: it is decoded once, and all of them are repainted.
 #[test]
 fn one_content_is_decoded_once() {
-    let Some(mut gated) = Gated::new() else {
-        return;
-    };
+    let mut gated = Gated::new();
     let payload = png(RED, SIZES[0]);
     let beside = Rect::new(20, 2, 8, 4);
     let frame = prepare(gated.area, PictureCapabilities::default(), |cx| {
@@ -346,9 +332,7 @@ fn one_content_is_decoded_once() {
 /// An image in a retained local grid (a zoomed pane) is repainted when it comes in.
 #[test]
 fn images_of_a_local_grid_come_in_too() {
-    let Some(mut gated) = Gated::new() else {
-        return;
-    };
+    let mut gated = Gated::new();
     let payload = png(RED, SIZES[1]);
     let buffer = bmux_tui::buffer::Buffer::empty(Rect::new(0, 0, 16, 8));
     let grid = PreparedGridFragment::new(
@@ -391,9 +375,7 @@ fn raw(
 #[test]
 fn large_raw_pixels_are_uploaded_in_the_background() {
     use bmux_tui::image::ImagePixelFormat::{Rgb8, Rgba8, Rgba8Opaque};
-    let Some(mut gated) = Gated::new() else {
-        return;
-    };
+    let mut gated = Gated::new();
     let mut shown = gated.shown();
     // The last byte of an opaque pixel is not looked at.
     for (color, format, expected) in [
@@ -476,9 +458,7 @@ fn source(payload: ImagePayload, mips: bool) -> Source {
 #[test]
 fn strips_hold_the_pixels_of_a_whole_decode() {
     use bmux_tui::image::ImagePixelFormat::{Rgb8, Rgba8, Rgba8Opaque};
-    let Some(renderer) = renderer() else {
-        return;
-    };
+    let renderer = renderer();
     let uploads = renderer.gpu.uploads();
     for (width, height) in [
         (1, 1),
@@ -572,9 +552,7 @@ fn strips_hold_the_pixels_of_a_whole_decode() {
 /// own, and what is given up halfway is never shown.
 #[test]
 fn a_half_uploaded_image_is_not_shown() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let uploads = renderer.gpu.uploads();
     let (at_half, half) = channel();
     let (woken, wakes) = channel();
@@ -650,9 +628,6 @@ fn a_half_uploaded_image_is_not_shown() {
 /// renderer fails its next frame by itself, and what replaces it loads the image again.
 #[test]
 fn a_device_lost_halfway_ends_the_upload() {
-    if renderer().is_none() {
-        return;
-    }
     let own = crate::device::own(&crate::device::environment_request()).unwrap();
     let uploads = crate::image_upload::Uploads::new(own.device(), own.queue());
     let mut asked = 0;
@@ -674,9 +649,7 @@ fn a_device_lost_halfway_ends_the_upload() {
 /// image comes.
 #[test]
 fn a_replaced_texture_is_used_again_and_then_given_back() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let (woken, wakes) = channel();
     renderer.decode_images_in_background(move || {
         let _ = woken.send(());

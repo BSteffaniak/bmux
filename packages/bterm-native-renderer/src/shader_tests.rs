@@ -107,9 +107,7 @@ impl Output {
 /// Without shaders there is nothing of them, and after them it is as before.
 #[test]
 fn a_window_without_shaders_is_as_if_there_were_none() {
-    let (Some(mut plain), Some(mut shaded)) = (renderer(), renderer()) else {
-        return;
-    };
+    let (mut plain, mut shaded) = (renderer(), renderer());
     for renderer in [&mut plain, &mut shaded] {
         renderer.set_telemetry_enabled(true);
     }
@@ -139,9 +137,7 @@ fn a_window_without_shaders_is_as_if_there_were_none() {
 /// only a row changed.
 #[test]
 fn a_shader_changes_what_is_shown_and_not_what_is_kept() {
-    let (Some(mut plain), Some(mut shaded)) = (renderer(), renderer()) else {
-        return;
-    };
+    let (mut plain, mut shaded) = (renderer(), renderer());
     let invert = program(&shaded, &[("invert.wgsl", INVERT)]);
     shaded.set_shaders(Some(over_all(&shaded, &invert)));
     let (mut left, mut right) = (Output::new(), Output::new());
@@ -165,9 +161,7 @@ fn a_shader_changes_what_is_shown_and_not_what_is_kept() {
 /// A new value alone draws a frame, and the same scene again does not.
 #[test]
 fn a_frame_is_drawn_for_shaders_only_when_their_scene_changed() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let timed = program(
         &renderer,
         &[(
@@ -194,9 +188,7 @@ fn a_frame_is_drawn_for_shaders_only_when_their_scene_changed() {
 /// written over goes away.
 #[test]
 fn a_layer_holds_its_part_of_the_composition() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let manifest = r#"
         [shader]
         name = "text-only"
@@ -243,9 +235,7 @@ fn a_layer_holds_its_part_of_the_composition() {
 /// A resized window's shaders draw all of it, and an exposed one shows them again.
 #[test]
 fn shaders_follow_a_resize_and_an_exposure() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let invert = program(&renderer, &[("invert.wgsl", INVERT)]);
     renderer.set_shaders(Some(over_all(&renderer, &invert)));
     let mut output = Output::new();
@@ -265,9 +255,7 @@ fn shaders_follow_a_resize_and_an_exposure() {
 /// A lost device fails frames with shaders as it does without.
 #[test]
 fn a_lost_device_with_shaders_fails_quietly() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let invert = program(&renderer, &[("invert.wgsl", INVERT)]);
     renderer.set_shaders(Some(over_all(&renderer, &invert)));
     let mut output = Output::new();

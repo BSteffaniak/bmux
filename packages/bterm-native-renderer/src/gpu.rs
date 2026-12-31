@@ -3430,18 +3430,12 @@ mod tests {
 
     /// The picture pipeline on a real adapter, without a window: a four-colour texture drawn
     /// through a perspective homography lands where `native::uv_map` says, per pixel, and
-    /// draws nothing behind the horizon or outside the picture. Skipped (with a note) where
-    /// no adapter exists, such as a headless CI machine.
+    /// draws nothing behind the horizon or outside the picture.
     #[test]
     fn picture_pipeline_draws_through_the_homography() {
         use crate::native::{apply_uv_map, uv_map};
-        let context = match device::own(&device::environment_request()) {
-            Ok(context) => context,
-            Err(error) => {
-                crate::renderer::native_render_tests::no_adapter::<()>(&error);
-                return;
-            }
-        };
+        let context = device::own(&device::environment_request())
+            .unwrap_or_else(|error| crate::renderer::native_render_tests::no_adapter(&error));
         let (device, queue) = (context.device(), context.queue());
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
         let (tw, th) = (16_u32, 8_u32);

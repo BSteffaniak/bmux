@@ -2,9 +2,8 @@
 //! layering with images, damage after them, texture reuse, and the cells-only path.
 //!
 //! A machine without a GPU runs them on a software adapter (Mesa's lavapipe on Linux, WARP
-//! on Windows): a missing adapter fails them, so they never pass by not running. Set
-//! `BTERM_RENDER_TESTS_ALLOW_NO_ADAPTER=1` to skip them instead, where no adapter can be
-//! installed.
+//! on Windows): a missing adapter fails them, so they never pass by not running.
+//! Where none can be installed, `cargo nextest run --profile no-gpu` leaves them out.
 use super::*;
 use bmux_gpu::policy::GraphicsApi;
 use bmux_tui::{
@@ -25,42 +24,30 @@ use bmux_tui::{
 
 const CARD: Rect = Rect::new(0, 0, 12, 5);
 
-pub(super) fn renderer() -> Option<NativeRenderer> {
-    match switchy_async::owned::block_on(NativeRenderer::offscreen(RendererOptions {
+pub(super) fn renderer() -> NativeRenderer {
+    switchy_async::owned::block_on(NativeRenderer::offscreen(RendererOptions {
         size: PhysicalSize {
             width: 480,
             height: 360,
         },
         ..RendererOptions::default()
-    })) {
-        Ok(renderer) => Some(renderer),
-        Err(error) => no_adapter(&error),
-    }
+    }))
+    .unwrap_or_else(|error| no_adapter(&error))
 }
 
-/// Whether a test may skip for want of an adapter (`BTERM_RENDER_TESTS_ALLOW_NO_ADAPTER=1`).
-pub(crate) fn adapter_optional() -> bool {
-    std::env::var_os("BTERM_RENDER_TESTS_ALLOW_NO_ADAPTER").is_some_and(|value| value == "1")
-}
-
-/// Fail for the missing adapter, or skip (returning `None`) when that was allowed.
-pub(crate) fn no_adapter<T>(error: &dyn std::fmt::Display) -> Option<T> {
-    assert!(
-        adapter_optional(),
+/// Fail for the missing adapter.
+pub(crate) fn no_adapter(error: &dyn std::fmt::Display) -> ! {
+    panic!(
         "no GPU adapter ({error}): install a software one (Mesa lavapipe: \
-         mesa-vulkan-drivers, or `eval \"$(scripts/headless-window.sh env)\"`), or set \
-         BTERM_RENDER_TESTS_ALLOW_NO_ADAPTER=1 to skip"
-    );
-    eprintln!("no GPU adapter ({error}): native renderer test skipped (allowed)");
-    None
+         mesa-vulkan-drivers, or `eval \"$(scripts/headless-window.sh env)\"`); \
+         `cargo nextest run --profile no-gpu` leaves these tests out"
+    )
 }
 
 /// A renderer whose device is gone fails every frame, saying why, and never panics.
 #[test]
 fn a_lost_device_fails_frames_and_resizes_quietly() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let prepared = PresentationState::new(area(&renderer))
         .prepare(Damage::Full, |_| {})
         .unwrap();
@@ -80,9 +67,7 @@ fn a_lost_device_fails_frames_and_resizes_quietly() {
 /// GPU is asked nothing.
 #[test]
 fn telemetry_reports_gpu_times_of_an_earlier_frame() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let mut state = PresentationState::new(area);
     let mut frame = |renderer: &mut NativeRenderer, text: &str| {
@@ -215,9 +200,7 @@ fn shown_centre(renderer: &NativeRenderer, draw: &NativePicture) -> (u32, u32) {
 /// repaints exactly what the draw covered.
 #[test]
 fn native_draws_replace_their_fallback_and_damage_what_they_covered() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     renderer.set_telemetry_enabled(true);
     let area = area(&renderer);
     let draw_card = |cx: &mut PaintCx<'_, '_>| {
@@ -274,9 +257,7 @@ fn native_draws_replace_their_fallback_and_damage_what_they_covered() {
 /// repainted, and the output equals a full rebuild.
 #[test]
 fn panning_reuses_the_texture_and_repaints_both_positions() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     renderer.set_telemetry_enabled(true);
     let area = area(&renderer);
     let picture = card();
@@ -300,9 +281,7 @@ fn panning_reuses_the_texture_and_repaints_both_positions() {
 /// An image contributed after the draw shows above it; one contributed before it is below.
 #[test]
 fn images_layer_by_the_draw_boundary() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let probe = prepare(area, crate::PICTURE_CAPABILITIES, |cx| {
         cx.draw_picture_projected(&card(), &perspective(0.0))
@@ -334,9 +313,7 @@ fn images_layer_by_the_draw_boundary() {
 /// A label painted over the draw hides it at the label's cells: they show the cells.
 #[test]
 fn cells_painted_over_the_draw_hide_it() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let probe = prepare(area, crate::PICTURE_CAPABILITIES, |cx| {
         cx.draw_picture_projected(&card(), &perspective(0.0))
@@ -384,9 +361,7 @@ fn cells_painted_over_the_draw_hide_it() {
 /// a cell of the edge is blended.
 #[test]
 fn rotated_edges_show_the_picture_and_what_lies_under_it() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     // Over the default background, and over a backdrop of coloured glyphs on a coloured
     // background, so the cells under the edges reach the GPU glyph and colour alike.
     let backdrops: [fn(&mut PaintCx<'_, '_>, Rect); 2] = [
@@ -479,9 +454,7 @@ fn rotated_edges_over(renderer: &mut NativeRenderer, backdrop: fn(&mut PaintCx<'
 /// mid grey (its stripes averaged), not scattered texels of either colour.
 #[test]
 fn minified_pictures_are_filtered_through_their_mips() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let (columns, rows) = (96_u16, 32_u16);
     let striped = PictureRecording::new(Rect::new(0, 0, columns, rows))
@@ -549,20 +522,14 @@ fn large_images_show_a_view_at_pixel_resolution() {
     use bmux_tui_components::world::{Camera, Vec3};
 
     const WIDTH: u32 = 1280;
-    let mut renderer =
-        match switchy_async::owned::block_on(NativeRenderer::offscreen(RendererOptions {
-            size: PhysicalSize {
-                width: WIDTH,
-                height: 800,
-            },
-            ..RendererOptions::default()
-        })) {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                no_adapter::<()>(&error);
-                return;
-            }
-        };
+    let mut renderer = switchy_async::owned::block_on(NativeRenderer::offscreen(RendererOptions {
+        size: PhysicalSize {
+            width: WIDTH,
+            height: 800,
+        },
+        ..RendererOptions::default()
+    }))
+    .unwrap_or_else(|error| no_adapter(&error));
     let pixel = |pixels: &[u8], x: u32, y: u32| {
         let at = ((y * WIDTH + x) * 4) as usize;
         [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
@@ -724,9 +691,7 @@ fn large_images_show_a_view_at_pixel_resolution() {
 /// it again; new typography shows it texel for pixel once more.
 #[test]
 fn output_scale_stretches_the_frame_without_drawing_it() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     renderer.set_telemetry_enabled(true);
     let area = area(&renderer);
     let frame = prepare(area, PictureCapabilities::default(), |cx| {
@@ -788,9 +753,7 @@ fn output_scale_stretches_the_frame_without_drawing_it() {
 /// An unchanged frame is not drawn or presented again; an exposure shows it again.
 #[test]
 fn unchanged_output_is_presented_only_for_an_exposure() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let frame = prepare(area, PictureCapabilities::default(), |_| {});
     assert!(renderer.present_shared(frame.clone()).unwrap().drawn);
@@ -809,9 +772,7 @@ fn unchanged_output_is_presented_only_for_an_exposure() {
 #[test]
 fn the_window_is_told_only_of_frames_that_are_presented() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let told = std::sync::Arc::new(AtomicUsize::new(0));
     let count = told.clone();
     renderer.set_before_present(move || {
@@ -853,9 +814,7 @@ fn the_window_is_told_only_of_frames_that_are_presented() {
 /// next is encoded, and every frame draws exactly what a full rebuild would.
 #[test]
 fn consecutive_frames_alternate_instance_buffers() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let frame = |label: &'static str| {
         prepare(area, PictureCapabilities::CELLS_ONLY, move |cx| {
@@ -878,9 +837,7 @@ fn consecutive_frames_alternate_instance_buffers() {
 /// everything around it still draws.
 #[test]
 fn malformed_images_show_a_placeholder_and_the_frame_still_draws() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let destination = Rect::new(2, 2, 4, 2);
     let frame = prepare(area, PictureCapabilities::default(), |cx| {
@@ -946,9 +903,7 @@ fn cursor_probes(renderer: &NativeRenderer, pixels: &[u8]) -> ([u8; 4], [u8; 4],
 #[test]
 fn cursor_shapes_focus_and_blinking_are_drawn() {
     use bmux_tui::frame::{CursorShape, CursorStyle};
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let palette = crate::palette::TerminalPalette {
         foreground: [200, 200, 200],
@@ -1061,9 +1016,7 @@ fn cursor_shapes_focus_and_blinking_are_drawn() {
 /// visual bell lays its color over everything until it ends.
 #[test]
 fn the_palette_background_and_the_visual_bell_are_drawn() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     renderer.set_palette(crate::palette::TerminalPalette {
         background: [40, 0, 80],
@@ -1138,9 +1091,7 @@ fn scrolling_moves_rows_and_draws_only_new_ones() {
     let mut whole_heights = 0;
     // The last pair makes cells a whole number of pixels tall.
     for (scale, font_size) in [(1.0, 16.0), (1.25, 16.0), (1.5, 16.0), (1.0, 25.0)] {
-        let Some(mut renderer) = renderer() else {
-            return;
-        };
+        let mut renderer = renderer();
         let typography = RendererTypography {
             font_size,
             ..RendererTypography::default()
@@ -1213,9 +1164,7 @@ fn scrolling_with_a_changing_cursor_matches_a_full_rebuild() {
     });
     let shapes = [CursorShape::Block, CursorShape::Underline, CursorShape::Bar];
     for scale in [1.0, 1.25] {
-        let Some(mut renderer) = renderer() else {
-            return;
-        };
+        let mut renderer = renderer();
         renderer
             .set_typography_and_scale(RendererTypography::default(), scale)
             .unwrap();
@@ -1272,9 +1221,7 @@ fn scrolling_with_a_changing_cursor_matches_a_full_rebuild() {
 /// A palette change redraws native pictures too, whose textures hold the old colors.
 #[test]
 fn native_pictures_follow_the_palette() {
-    let (Some(mut changed), Some(mut fresh)) = (renderer(), renderer()) else {
-        return;
-    };
+    let (mut changed, mut fresh) = (renderer(), renderer());
     let mut palette = TerminalPalette::default();
     palette.ansi[4] = [0, 90, 0];
     let frame = prepare(area(&changed), crate::PICTURE_CAPABILITIES, |cx| {
@@ -1297,9 +1244,7 @@ fn native_pictures_follow_the_palette() {
 /// what is beside them alone.
 #[test]
 fn part_of_the_screen_scrolls_beside_the_rest() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let mut state = PresentationState::new(area);
     let first = state
@@ -1347,9 +1292,7 @@ fn part_of_the_screen_scrolls_beside_the_rest() {
 /// Full blocks and box lines join from row to row at every row height, and a shade is even.
 #[test]
 fn blocks_and_lines_join_across_rows() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     for size in [9.0, 13.0, 16.0, 17.5] {
         renderer
             .set_typography(RendererTypography {
@@ -1405,9 +1348,7 @@ fn blocks_and_lines_join_across_rows() {
 /// Lines and the cursor are as thick as the display's scale asks, in whole pixels.
 #[test]
 fn lines_and_cursor_follow_the_display_scale() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     for (scale, line, cursor) in [(1.0, 1, 2), (1.25, 1, 3), (2.0, 2, 4), (3.0, 3, 6)] {
         renderer.set_scale_factor(scale).unwrap();
         let mut state = PresentationState::new(area(&renderer));
@@ -1453,9 +1394,7 @@ fn lines_and_cursor_follow_the_display_scale() {
 /// none; repeated glyphs and images are uploaded once.
 #[test]
 fn quads_and_uploads_are_only_what_the_frame_needs() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let mut state = PresentationState::new(area);
     let blank = state.prepare(Damage::Full, |_| {}).unwrap();
@@ -1494,9 +1433,7 @@ fn quads_and_uploads_are_only_what_the_frame_needs() {
 /// Frames that draw ever new glyphs never fail for want of atlas room, and stay exact.
 #[test]
 fn endless_new_glyphs_are_always_drawn() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     renderer.set_scale_factor(3.0).unwrap();
     let area = area(&renderer);
     let mut next = 0_u32;
@@ -1528,9 +1465,7 @@ fn endless_new_glyphs_are_always_drawn() {
 #[test]
 fn a_cell_layout_agrees_with_the_renderer() {
     use crate::text::{CellLayout, RendererTypography};
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let mut layout = CellLayout::new(renderer.typography().clone(), 1.0).unwrap();
     assert_eq!(layout.geometry(), renderer.geometry());
     let mut larger = 0;

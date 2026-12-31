@@ -74,9 +74,7 @@ fn middle_of(renderer: &NativeRenderer, pixels: &[u8], cells: Rect) -> [u8; 4] {
 /// colour atlas: its colour mixed with what is behind it in linear light.
 #[test]
 fn translucent_images_show_the_same_at_any_size() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let place = Rect::new(0, 0, 20, 10);
     for (color, expected) in [
@@ -114,9 +112,7 @@ fn translucent_images_show_the_same_at_any_size() {
 /// has the atlas emptied. Its frames take turns in one texture.
 #[test]
 fn an_animation_leaves_the_atlas_alone() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let place = Rect::new(2, 4, 20, 8);
     for step in 0..200_u8 {
@@ -141,9 +137,7 @@ fn an_animation_leaves_the_atlas_alone() {
 /// not drawn again itself.
 #[test]
 fn an_image_on_screen_keeps_its_texture() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     draw_background(&mut renderer);
     let area = area(&renderer);
     let still = solid([255, 0, 0, 255], 64, 64);
@@ -175,9 +169,7 @@ fn an_image_on_screen_keeps_its_texture() {
 /// is drawn from the atlas.
 #[test]
 fn the_limit_frees_what_was_drawn_longest_ago_but_nothing_on_screen() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     renderer.gpu.limit_image_textures(3);
     draw_background(&mut renderer);
     let area = area(&renderer);
@@ -224,9 +216,7 @@ fn the_limit_frees_what_was_drawn_longest_ago_but_nothing_on_screen() {
 /// Images that only move, pictures that only move and an animation make nothing on the GPU.
 #[test]
 fn moving_images_and_pictures_makes_no_gpu_objects() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let bounds = Rect::new(0, 0, 12, 5);
     let picture = bmux_tui::picture::PictureRecording::new(bounds)
@@ -264,9 +254,7 @@ fn moving_images_and_pictures_makes_no_gpu_objects() {
 /// once, when it was larger before, and when its pixels change.
 #[test]
 fn shrunk_images_show_the_mean_of_their_pixels() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let [cw, ch] = renderer.cell_size();
     // Every other column white, on the even ones or the odd ones.
@@ -339,14 +327,8 @@ fn a_second_start_finds_its_pipelines_compiled() {
             pipeline_cache: Some(directory.clone()),
             ..RendererOptions::default()
         };
-        let mut renderer = match switchy_async::owned::block_on(NativeRenderer::offscreen(options))
-        {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                native_render_tests::no_adapter::<()>(&error);
-                return;
-            }
-        };
+        let mut renderer = switchy_async::owned::block_on(NativeRenderer::offscreen(options))
+            .unwrap_or_else(|error| native_render_tests::no_adapter(&error));
         if !renderer.context().granted().pipeline_cache {
             return;
         }
@@ -371,9 +353,7 @@ fn a_second_start_finds_its_pipelines_compiled() {
 /// One key may stand for two contents in a frame: in the window, and in a zoomed pane.
 #[test]
 fn one_key_shows_two_contents() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let (pane, beside) = (Rect::new(0, 0, 8, 4), Rect::new(12, 0, 8, 4));
     let buffer = bmux_tui::buffer::Buffer::empty(pane);
@@ -416,9 +396,7 @@ fn one_key_shows_two_contents() {
 /// More images than textures are kept for: the rest show too.
 #[test]
 fn hundreds_of_images_all_show() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     draw_background(&mut renderer);
     let area = area(&renderer);
     let columns = usize::from(area.width);
@@ -451,9 +429,7 @@ fn hundreds_of_images_all_show() {
 /// whatever their rows are padded to there.
 #[test]
 fn rgb_images_show_as_rgba_ones() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let place = Rect::new(1, 1, 30, 12);
     // Large to small and back: what they pass through is used again.
@@ -499,9 +475,7 @@ fn a_grown_atlas_is_given_back_when_idle() {
         atlas::Slot,
         gpu::{Bitmap, IDLE_TEXTURE_LIFE},
     };
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let frame = prepare(area(&renderer), PictureCapabilities::default(), |_| {});
     draw(&mut renderer, &frame);
     let shown = renderer.readback().unwrap();
@@ -544,9 +518,7 @@ fn a_grown_atlas_is_given_back_when_idle() {
 /// no frame beside them decodes, reads or uploads any again.
 #[test]
 fn pictures_without_room_are_left_out_not_decoded_again() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let side = 64_u32;
     let bytes = u64::from(side * side * 4);
