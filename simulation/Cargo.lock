@@ -542,6 +542,9 @@ dependencies = [
  "bmux_snapshot_plugin",
  "bmux_snapshot_plugin_api",
  "bmux_socket_path",
+ "bmux_start_screen",
+ "bmux_start_screen_cells",
+ "bmux_start_sessions",
  "bmux_tab_bar_plugin",
  "bmux_tab_bar_plugin_api",
  "bmux_tabs_plugin",
@@ -2073,6 +2076,42 @@ version = "0.0.1-alpha.5"
 dependencies = [
  "libc",
  "switchy_digest",
+]
+
+[[package]]
+name = "bmux_start_screen"
+version = "0.0.1-alpha.5"
+
+[[package]]
+name = "bmux_start_screen_cells"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_keyboard",
+ "bmux_start_screen",
+ "bmux_terminal",
+ "bmux_tui",
+ "libm",
+ "switchy_async",
+ "switchy_time",
+]
+
+[[package]]
+name = "bmux_start_sessions"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_client",
+ "bmux_config",
+ "bmux_contexts_plugin_api",
+ "bmux_error",
+ "bmux_pane_runtime_plugin_api",
+ "bmux_sessions_plugin_api",
+ "bmux_start_screen",
+ "bmux_tabs_plugin_api",
+ "bmux_workspaces_plugin_api",
+ "serde",
+ "serde_json",
+ "switchy_fs",
+ "switchy_uuid",
 ]
 
 [[package]]
