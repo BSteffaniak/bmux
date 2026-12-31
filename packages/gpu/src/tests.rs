@@ -171,10 +171,13 @@ fn a_ring_carries_frames_in_order_and_refuses_when_full() {
             Err(ticket) => pending = Some(ticket),
         }
     }
-    // Discarded results give their buffers back.
+    // Discarded results give their buffers back, once the GPU is done with them.
     for byte in 0..8 {
-        let ticket = send(&mut ring, byte, 64).unwrap();
-        ring.discard(ticket);
+        assert!(ring.has_room());
+        let [one, other] = [(); 2].map(|()| send(&mut ring, byte, 64).unwrap());
+        assert!(!ring.has_room(), "both are taken");
+        ring.discard(one);
+        ring.discard(other);
         context
             .device()
             .poll(wgpu::PollType::wait_indefinitely())

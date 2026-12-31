@@ -146,6 +146,14 @@ impl<const N: usize> ReadbackRing<N> {
         }
     }
 
+    /// Whether a copy would find a buffer, as far as the device has said when it was last
+    /// polled: a discarded result keeps its buffer until the GPU is done with it.
+    #[must_use]
+    pub fn has_room(&mut self) -> bool {
+        self.reclaim();
+        self.slots.iter().any(|slot| slot.state == State::Free)
+    }
+
     /// Takes a free buffer of at least `size` bytes.
     fn reserve(&mut self, size: u64, bytes_per_row: usize, row_bytes: usize) -> Option<Ticket> {
         self.reclaim();

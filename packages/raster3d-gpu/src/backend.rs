@@ -152,10 +152,11 @@ impl GpuBackend {
     }
 
     fn ring(&mut self) -> Ring {
-        // The one used last: big buffers stay few.
-        self.spare
-            .pop()
-            .unwrap_or_else(|| Ring::new(self.renderer.context(), "raster3d readback"))
+        // The one used last: big buffers stay few. Those of frames given up wait for the GPU.
+        match self.spare.iter_mut().rposition(Ring::has_room) {
+            Some(at) => self.spare.remove(at),
+            None => Ring::new(self.renderer.context(), "raster3d readback"),
+        }
     }
 
     fn part(
