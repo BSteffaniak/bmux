@@ -13,8 +13,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Console::{
     CONSOLE_MODE, CONSOLE_SCREEN_BUFFER_INFO, ENABLE_ECHO_INPUT, ENABLE_EXTENDED_FLAGS,
     ENABLE_LINE_INPUT, ENABLE_MOUSE_INPUT, ENABLE_PROCESSED_INPUT,
-    ENABLE_VIRTUAL_TERMINAL_PROCESSING, ENABLE_WINDOW_INPUT, GetConsoleMode,
-    GetConsoleScreenBufferInfo, SetConsoleMode,
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING, ENABLE_WINDOW_INPUT, FlushConsoleInputBuffer,
+    GetConsoleMode, GetConsoleScreenBufferInfo, SetConsoleMode,
 };
 
 /// Input modes whose presence means the console is not in raw mode.
@@ -108,6 +108,16 @@ pub fn disable_raw_mode() -> io::Result<()> {
     let input = ConsoleHandle::input()?;
     let mode = input.mode()?;
     input.set_mode(mode | COOKED_INPUT_MODES)
+}
+
+/// Drop what was typed and not read yet.
+pub fn discard_input() -> io::Result<()> {
+    let input = ConsoleHandle::input()?;
+    // SAFETY: valid console input handle.
+    if unsafe { FlushConsoleInputBuffer(input.raw()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 pub fn is_raw_mode_enabled() -> io::Result<bool> {

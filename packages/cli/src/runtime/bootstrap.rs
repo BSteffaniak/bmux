@@ -93,34 +93,103 @@ pub(super) async fn run_default_server_attach(
         // remote host runs its own build.
         selected.connect("bmux-cli-default-attach").await?
     };
-    let Some(target) = super::start::choose(&mut client, &settings, options.start_screen).await?
-    else {
-        return Ok(0);
+    let server = selected.is_local().then(running_server).flatten();
+    let target = match super::start::choose(&mut client, &settings, options.start_screen).await {
+        Ok(Some(target)) => target,
+        Ok(None) => return Ok(0),
+        // The start screen may have been open for hours.
+        Err(error) => {
+            let Some(server) = server
+                .filter(|server| server_was_stopped(&ConfigPaths::default().runtime_dir, server))
+            else {
+                return Err(error);
+            };
+            switchy_log::info!(pid = server.pid, %error, "attach.bootstrap.server_stopped");
+            switchy_process::println!("{}", super::attach::connection_banner::STOPPED_MESSAGE);
+            return Ok(0);
+        }
     };
     switchy_log::info!(session_id = %target, "attach.bootstrap.target_resolved");
     let target = target.to_string();
     // A connector-backed client reconnects through its connector.
-    let reconnect = selected.is_local().then(default_attach_reconnect);
+    let reconnect = selected
+        .is_local()
+        .then(|| default_attach_reconnect(server));
     run_session_attach_with_client(client, Some(target.as_str()), None, false, None, reconnect)
         .await
         .map(|outcome| outcome.status_code)
 }
 
+/// How long after a server was stopped on purpose a bare `bmux` waits for one to run again
+/// (a service manager may restart it) before it ends.
+const STOPPED_SERVER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The default local attach reconnects the way it connected: it starts the
-/// server when none runs (unless the server announced it was stopping).
-fn default_attach_reconnect() -> super::attach::reconnect::AttachReconnect {
-    super::attach::reconnect::AttachReconnect::new(move |attempt| async move {
-        if !attempt.server_stopped {
-            ensure_server_running_for_default_attach(ConnectionContext::new(Some("local")), None)
+/// server when none runs, unless the last one was stopped on purpose. That one
+/// says so before the connection ends; when that does not arrive, the record of
+/// its shutdown says it.
+///
+/// `server` is the one that the attachment was made on.
+fn default_attach_reconnect(
+    server: Option<crate::connection::ServerRuntimeMetadata>,
+) -> super::attach::reconnect::AttachReconnect {
+    use super::attach::reconnect::{AttachReconnect, ServerStopped};
+    use switchy_thread::sync::{Arc, Mutex, PoisonError};
+    let attached_to = Arc::new(Mutex::new(server));
+    AttachReconnect::new(move |attempt| {
+        let attached_to = Arc::clone(&attached_to);
+        async move {
+            let last = attached_to
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let stopped = attempt.server_stopped
+                || last.is_some_and(|last| {
+                    server_was_stopped(&ConfigPaths::default().runtime_dir, &last)
+                });
+            if !stopped {
+                ensure_server_running_for_default_attach(
+                    ConnectionContext::new(Some("local")),
+                    None,
+                )
                 .await?;
-        }
-        Ok(
-            BmuxClient::connect_default("bmux-cli-default-attach-reconnect")
+            }
+            let client = BmuxClient::connect_default("bmux-cli-default-attach-reconnect")
                 .await
-                .map_err(map_client_connect_error)?
-                .into(),
-        )
+                .map_err(|error| {
+                    let error = map_client_connect_error(error);
+                    if stopped {
+                        error.context(ServerStopped)
+                    } else {
+                        error
+                    }
+                })?;
+            *attached_to.lock().unwrap_or_else(PoisonError::into_inner) = running_server();
+            Ok(client.into())
+        }
     })
+    .ending_when_stopped(STOPPED_SERVER_PATIENCE)
+}
+
+fn running_server() -> Option<crate::connection::ServerRuntimeMetadata> {
+    crate::connection::read_server_runtime_metadata()
+        .ok()
+        .flatten()
+}
+
+/// Whether `server` recorded in `runtime_dir` that it began an orderly shutdown, which nothing
+/// takes back. A crash or a kill leaves no record, and that of another server does not count.
+fn server_was_stopped(
+    runtime_dir: &std::path::Path,
+    server: &crate::connection::ServerRuntimeMetadata,
+) -> bool {
+    use bmux_plugin_runtime::shutdown_progress::ShutdownProgressSnapshot;
+    switchy_fs::sync::read(runtime_dir.join("shutdown-progress.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<ShutdownProgressSnapshot>(&bytes).ok())
+        .is_some_and(|record| {
+            record.pid == server.pid && record.started_at_epoch_ms == server.started_at_epoch_ms
+        })
 }
 
 /// An explicit attach reconnects the way it connected, without starting a

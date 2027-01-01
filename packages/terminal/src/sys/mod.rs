@@ -13,7 +13,9 @@ use unix as native;
 use windows as native;
 
 #[cfg(not(feature = "simulator"))]
-pub use native::{disable_raw_mode, enable_raw_mode, is_raw_mode_enabled, size, window_size};
+pub use native::{
+    disable_raw_mode, discard_input, enable_raw_mode, is_raw_mode_enabled, size, window_size,
+};
 // It asks through the functions here, so a simulated process asks the terminal it was given.
 pub use native::supports_keyboard_enhancement;
 #[cfg(all(unix, not(feature = "simulator")))]
@@ -37,6 +39,7 @@ macro_rules! by_caller {
 #[cfg(feature = "simulator")]
 by_caller! {
     fn disable_raw_mode() -> std::io::Result<()>;
+    fn discard_input() -> std::io::Result<()>;
     fn enable_raw_mode() -> std::io::Result<()>;
     fn is_raw_mode_enabled() -> std::io::Result<bool>;
     fn size() -> std::io::Result<(u16, u16)>;

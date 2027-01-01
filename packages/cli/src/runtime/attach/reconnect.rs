@@ -87,8 +87,21 @@ pub type AttachConnectFuture =
     Pin<Box<dyn Future<Output = bmux_error::Result<AttachConnection>> + Send>>;
 type AttachConnector = Arc<dyn Fn(AttachReconnectAttempt) -> AttachConnectFuture + Send + Sync>;
 
+/// Marks a connector failure where no server runs because the last one was
+/// stopped on purpose (attach it with `error.context(ServerStopped)`): the
+/// connector starts none.
+#[derive(Clone, Copy, Debug)]
+pub struct ServerStopped;
+
+impl std::fmt::Display for ServerStopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the server was stopped on purpose")
+    }
+}
+
 /// When reconnect attempts run. They never run out: reconnecting ends only
-/// when the attachment is back, it cannot come back, or the user leaves.
+/// when the attachment is back, it cannot come back, the server was stopped
+/// ([`Self::ends_when_stopped`]), or the user leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReconnectPolicy {
     pub backoff: ReconnectBackoff,
@@ -100,6 +113,10 @@ pub struct ReconnectPolicy {
     /// just come back may answer before it has restored its sessions, so one
     /// answer is not proof.
     pub gone_confirmations: u32,
+    /// Once the server was stopped on purpose, how long after the connection
+    /// was lost the attachment ends unless a server runs again (`None`: it
+    /// waits until the user quits).
+    pub ends_when_stopped: Option<Duration>,
 }
 
 impl ReconnectPolicy {
@@ -108,6 +125,7 @@ impl ReconnectPolicy {
         backoff: ReconnectBackoff::INTERACTIVE,
         first_delay: None,
         gone_confirmations: bmux_client::reconnect::GONE_CONFIRMATIONS,
+        ends_when_stopped: None,
     };
 
     fn delay(&self, attempt: u32, seed: u64) -> Duration {
@@ -143,6 +161,14 @@ impl AttachReconnect {
     #[must_use]
     pub const fn with_policy(mut self, policy: ReconnectPolicy) -> Self {
         self.policy = policy;
+        self
+    }
+
+    /// End the attachment `limit` after the connection was lost when the
+    /// server was stopped on purpose and none runs again.
+    #[must_use]
+    pub const fn ending_when_stopped(mut self, limit: Duration) -> Self {
+        self.policy.ends_when_stopped = Some(limit);
         self
     }
 
@@ -347,12 +373,37 @@ fn next_countdown_change(now: Instant, due: Instant) -> Instant {
     due.checked_sub(next).unwrap_or(due).max(now)
 }
 
-/// Count down to `attempt`, which is due at `due`: `Some` ends reconnecting.
+/// What the banner says while reconnecting.
+#[derive(Clone, Copy)]
+struct Outage {
+    attempt: u32,
+    /// The last attempt reached a host that refuses this device.
+    refused: bool,
+    /// When the attachment ends because the server was stopped on purpose.
+    ends_at: Option<Instant>,
+}
+
+impl Outage {
+    /// The banner at `now`, while the attempt waits until `due` or runs (`None`).
+    fn banner(self, now: Instant, due: Option<Instant>) -> ConnectionBanner {
+        self.ends_at.map_or_else(
+            || ConnectionBanner::Reconnecting {
+                attempt: self.attempt,
+                next_in: due.map(|due| due.saturating_duration_since(now)),
+                refused: self.refused,
+            },
+            |ends_at| ConnectionBanner::Stopped {
+                ends_in: ends_at.saturating_duration_since(now),
+            },
+        )
+    }
+}
+
+/// Count down to the attempt, which is due at `due`: `Some` ends reconnecting.
 async fn wait_until_due(
     host: &mut (impl ReconnectHost + ?Sized),
     presses: &mut BannerPresses,
-    attempt: u32,
-    refused: bool,
+    outage: Outage,
     due: Instant,
 ) -> bmux_error::Result<Option<AttachExitReason>> {
     loop {
@@ -360,12 +411,9 @@ async fn wait_until_due(
         if now >= due {
             return Ok(None);
         }
-        let banner = ConnectionBanner::Reconnecting {
-            attempt,
-            next_in: Some(due - now),
-            refused,
-        };
+        let banner = outage.banner(now, Some(due));
         host.show(&banner)?;
+        let change = next_countdown_change(now, outage.ends_at.unwrap_or(due)).min(due);
         switchy_async::select! {
             biased;
             exit = next_exit(host, presses, &banner) => {
@@ -373,15 +421,16 @@ async fn wait_until_due(
                     return Ok(Some(reason));
                 }
             }
-            () = switchy_async::time::sleep_until(next_countdown_change(now, due)) => {}
+            () = switchy_async::time::sleep_until(change) => {}
         }
     }
 }
 
 /// Reconnect a lost attachment in place: wait out the backoff, then run
 /// `attempt_once` (connect and re-admit the attachment), until that
-/// succeeds, the session is gone, no attempt can succeed any more, or the
-/// user leaves: never just because attempts keep failing.
+/// succeeds, the session is gone, no attempt can succeed any more, the server
+/// was stopped on purpose and [`ReconnectPolicy::ends_when_stopped`] is over,
+/// or the user leaves: never just because attempts keep failing.
 /// The banner says which attempt is next and when; keys it does not answer
 /// are dropped, and those that leave count when pressed on purpose
 /// ([`BannerPresses`]).
@@ -407,21 +456,26 @@ where
     let mut gone_answers = 0_u32;
     // The last attempt reached a host that refuses this device.
     let mut refused = false;
+    let stopped_ends_at = policy.ends_when_stopped.map(|limit| lost_at + limit);
+    let mut ends_at = stopped_ends_at.filter(|_| server_stopped);
     let mut presses = BannerPresses::default();
     presses.showing(true, lost_at);
     loop {
         attempt = attempt.saturating_add(1);
         let backoff = policy.delay(attempt, seed);
         let due = Instant::now() + backoff;
-        if let Some(reason) = wait_until_due(host, &mut presses, attempt, refused, due).await? {
+        // One attempt more just before the attachment ends.
+        let due = ends_at.map_or(due, |ends_at| due.min(ends_at));
+        let outage = Outage {
+            attempt,
+            refused,
+            ends_at,
+        };
+        if let Some(reason) = wait_until_due(host, &mut presses, outage, due).await? {
             return Ok(ReconnectEnd::Exit(reason));
         }
 
-        let banner = ConnectionBanner::Reconnecting {
-            attempt,
-            next_in: None,
-            refused,
-        };
+        let banner = outage.banner(Instant::now(), None);
         host.show(&banner)?;
         let reattached = attempt_once(AttachReconnectAttempt {
             number: attempt,
@@ -483,6 +537,13 @@ where
             Err(ReattachFailure::Retry(error)) => {
                 gone_answers = 0;
                 refused = error.downcast_ref::<ReconnectRefused>().is_some();
+                if error.downcast_ref::<ServerStopped>().is_some() {
+                    ends_at = stopped_ends_at;
+                }
+                if ends_at.is_some_and(|ends_at| Instant::now() >= ends_at) {
+                    switchy_log::info!(attempt, "attach.reconnect.server_stopped");
+                    return Ok(ReconnectEnd::Exit(AttachExitReason::ServerStopped));
+                }
                 if refused {
                     switchy_log::warn!(attempt, error = %format!("{error:#}"), "attach.reconnect.refused");
                 } else {

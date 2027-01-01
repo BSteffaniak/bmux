@@ -42,6 +42,9 @@ pub enum ConnectionBanner {
     /// The server refused to resync the view too many times in a row; no more
     /// are tried until the user asks.
     Stalled { reason: String },
+    /// The server was stopped on purpose: the attachment ends in `ends_in`, unless one runs
+    /// again by then.
+    Stopped { ends_in: Duration },
     /// The connection came back, but the attached session no longer exists.
     Gone,
 }
@@ -214,6 +217,10 @@ impl ConnectionBanner {
                 severity: BannerSeverity::Error,
                 actions: &[BannerAction::Quit, BannerAction::DetachLocal],
             },
+            Self::Stopped { .. } => BannerSpec {
+                severity: BannerSeverity::Warning,
+                actions: &[BannerAction::Quit],
+            },
             Self::Stalled { .. } => BannerSpec {
                 severity: BannerSeverity::Error,
                 actions: &[
@@ -277,6 +284,10 @@ impl ConnectionBanner {
                 )
             }
             Self::Stalled { reason } => format!("view out of sync with the server: {reason}"),
+            Self::Stopped { ends_in } => format!(
+                "{STOPPED_MESSAGE} — closing in {}s unless it runs again",
+                ends_in.as_millis().div_ceil(1000)
+            ),
             Self::Gone => GONE_MESSAGE.to_owned(),
         };
         for action in self.spec().actions {
@@ -288,6 +299,9 @@ impl ConnectionBanner {
         text
     }
 }
+
+/// What the attach client says when it ends because the server was stopped on purpose.
+pub const STOPPED_MESSAGE: &str = "bmux server was stopped";
 
 /// What the attach client says when it ends because its session is gone.
 pub const GONE_MESSAGE: &str = "tab no longer exists — attach ended";

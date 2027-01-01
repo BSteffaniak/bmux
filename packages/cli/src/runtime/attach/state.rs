@@ -76,6 +76,8 @@ pub enum AttachExitReason {
     ConnectionLost,
     /// The connection came back but the attached session no longer exists.
     SessionGone,
+    /// The server was stopped on purpose and did not come back.
+    ServerStopped,
     Quit,
 }
 
@@ -88,6 +90,7 @@ impl AttachExitReason {
             Self::StreamClosed => "stream_closed",
             Self::ConnectionLost => "connection_lost",
             Self::SessionGone => "session_gone",
+            Self::ServerStopped => "server_stopped",
             Self::Quit => "quit",
         }
     }
@@ -97,7 +100,10 @@ impl AttachExitReason {
     /// (An attachment that can reconnect does so in place before ending.)
     #[must_use]
     pub const fn server_went_away(self) -> bool {
-        matches!(self, Self::StreamClosed | Self::ConnectionLost)
+        matches!(
+            self,
+            Self::StreamClosed | Self::ConnectionLost | Self::ServerStopped
+        )
     }
 }
 

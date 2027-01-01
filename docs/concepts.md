@@ -256,8 +256,8 @@ says what is wrong until it is resolved:
 - "connection lost — reconnecting (attempt N, next in Xs)": the connection
   dropped. The last screen stays up and the client reconnects in place, with
   backoff, to the same tab, then redraws it. A bare `bmux` starts
-  the server again if none runs (unless it was stopped on purpose); an explicit
-  `bmux attach` waits for one. `q` quits, `d` detaches locally; other keys are
+  the server again if none runs, unless it was stopped on purpose (see below); an
+  explicit `bmux attach` waits for one. `q` quits, `d` detaches locally; other keys are
   dropped (there is nothing to send them to), and the status line says so once
   the client is back. `q` and `d` count only when pressed by themselves: once
   the banner has shown for a second, with nothing else typed or pasted 0.4 s
@@ -268,6 +268,13 @@ says what is wrong until it is resolved:
   gives up on its own. If the host refuses this device (it was revoked), the
   banner says "host refuses this device (pair it again)" and retrying goes on,
   so pairing again resumes in place.
+- "bmux server was stopped — closing in Ns unless it runs again": `bmux server
+  stop`, or a signal such as the one of a service manager, ended the server that
+  a bare `bmux` was attached to. It starts none. If one runs again within 10
+  seconds, because a service was restarted, it reconnects in place; else it ends
+  with "bmux server was stopped" and exit status 0. `q` ends it sooner. The start
+  screen ends the same way when you go on from it after the stop. A server
+  that crashed or was killed is started again as above.
 - "view out of sync with the server: … press r to retry": the server refused
   to resync the view several times in a row; it is not retried again until
   you press `r`.
