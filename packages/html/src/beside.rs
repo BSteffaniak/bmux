@@ -11,7 +11,10 @@
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::native::sheets::{Parts, parse_ahead};
 
 /// Most threads at a time: a fixed count, not the machine's, so that a simulated run
 /// schedules the same threads on any machine.
@@ -55,12 +58,30 @@ pub fn compile(
 
 /// Parses the stylesheet `source` for [`crate::native::sheets`] on another thread, before any
 /// script, then calls `done` as [`compile`] does.
+///
+/// A long one is parsed in parts, by as many threads as there are.
 pub fn parse(source: String, done: impl FnOnce() + Send + 'static) {
-    run(
-        move || crate::native::sheets::parse_ahead(&source),
-        done,
-        true,
-    );
+    let parts = match Parts::of(source) {
+        Ok(parts) => Arc::new(parts),
+        Err(source) => return run(move || parse_ahead(&source), done, true),
+    };
+    let left = Arc::new(AtomicUsize::new(parts.count()));
+    let done = Arc::new(Mutex::new(Some(done)));
+    for at in 0..parts.count() {
+        let (part, parts) = (parts.clone(), parts.clone());
+        let (left, done) = (left.clone(), done.clone());
+        let end = move || {
+            if left.fetch_sub(1, Ordering::AcqRel) > 1 {
+                return;
+            }
+            let _ = catch_unwind(AssertUnwindSafe(|| parts.join()));
+            let done = done.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(done) = done {
+                done();
+            }
+        };
+        run(move || part.parse(at), end, true);
+    }
 }
 
 fn run(work: impl FnOnce() + Send + 'static, done: impl FnOnce() + Send + 'static, is_first: bool) {
@@ -143,5 +164,21 @@ mod tests {
         all.sort_unstable();
         all.dedup_by_key(|(at, _)| *at);
         assert_eq!(all.len(), SCRIPTS);
+    }
+
+    /// The page finds the sheet of a long text when it is told, as if it was parsed at once.
+    #[test]
+    fn a_long_stylesheet_is_there_when_its_page_is_told() {
+        use bmux_css::stylesheet::{Origin, ParseOptions, Stylesheet};
+        let rules = (0..20_000).map(|at| format!(".long{at}{{width:{at}px}}"));
+        let text: String = rules.collect();
+        assert!(Parts::of(text.clone()).is_ok_and(|parts| parts.count() > 4));
+        let (told, tells) = channel();
+        parse(text.clone(), move || told.send(()).unwrap());
+        tells.recv_timeout(Duration::from_mins(1)).unwrap();
+        // (It is known, so there is nothing left to do for it.)
+        assert!(Parts::of(text.clone()).is_err());
+        let whole = Stylesheet::parse(&text, Origin::Author, &mut ParseOptions::default());
+        assert_eq!(*crate::native::sheets::parsed(&text, None).sheet, whole);
     }
 }

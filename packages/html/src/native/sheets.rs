@@ -5,15 +5,20 @@
 //! is parsed there ([`crate::beside`]) before the page asks for it.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bmux_css::stylesheet::{ImportResolver, Origin, ParseOptions, Stylesheet};
+use bmux_css::{ParsedPart, SheetPart, split_stylesheet};
 
 /// The most source text whose parsed sheets are kept. (A parsed sheet takes several times the
 /// size of its text.)
 const MAX_KEPT_TEXT: usize = 6 * 1024 * 1024;
 /// Shorter ones are parsed faster than they are worth keeping.
 const MIN_KEPT_TEXT: usize = 256;
+/// The least text that is worth a thread, which parses it in a few milliseconds.
+const MIN_PART: usize = 32 * 1024;
+/// The most parts of one text, about.
+const MAX_PARTS: usize = 8;
 
 /// A sheet and what is known of its text.
 #[derive(Clone)]
@@ -103,6 +108,66 @@ pub fn parsed(text: &str, imports: Option<&mut dyn ImportResolver>) -> Parsed {
 pub fn parse_ahead(text: &str) {
     if text.len() >= MIN_KEPT_TEXT && !has_imports(text) {
         parsed(text, None);
+    }
+}
+
+/// A long text that is parsed for a page in parts, at the same time.
+pub struct Parts {
+    text: String,
+    pieces: Vec<SheetPart>,
+    parsed: Mutex<Vec<Option<ParsedPart>>>,
+}
+
+impl Parts {
+    /// The parts of `text`, or `text` if it is to be parsed as a whole, or is already.
+    pub fn of(text: String) -> Result<Self, String> {
+        let pieces = split_stylesheet(&text, MIN_PART.max(text.len() / MAX_PARTS));
+        let is_known = || {
+            let mut sheets = SHEETS.lock().unwrap_or_else(PoisonError::into_inner);
+            sheets
+                .find(super::style::fingerprint(&text), &text)
+                .is_some()
+        };
+        if pieces.len() < 2 || is_known() {
+            return Err(text);
+        }
+        let parsed = Mutex::new(pieces.iter().map(|_| None).collect());
+        Ok(Self {
+            text,
+            pieces,
+            parsed,
+        })
+    }
+
+    pub const fn count(&self) -> usize {
+        self.pieces.len()
+    }
+
+    /// Parses the part `at`.
+    pub fn parse(&self, at: usize) {
+        let parsed = self.pieces[at].parse(&self.text, Origin::Author);
+        self.lock()[at] = Some(parsed);
+    }
+
+    /// Keeps the sheet for the page, if all parts were parsed.
+    pub fn join(&self) {
+        let parts: Option<Vec<_>> = self.lock().iter_mut().map(Option::take).collect();
+        let Some(parts) = parts else {
+            return;
+        };
+        let parsed = Parsed {
+            sheet: Arc::new(Stylesheet::joined(Origin::Author, parts)),
+            is_viewport_dependent: is_viewport_dependent(&self.text),
+        };
+        let key = super::style::fingerprint(&self.text);
+        let mut sheets = SHEETS.lock().unwrap_or_else(PoisonError::into_inner);
+        let gone = sheets.keep(key, &self.text, parsed);
+        drop(sheets);
+        drop(gone);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<Option<ParsedPart>>> {
+        self.parsed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

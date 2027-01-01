@@ -12,6 +12,7 @@ use crate::selectors::{
     Combinator, Compound, Namespaces, Selector, SelectorContext, SelectorList, SimpleSelector,
     parse_selector_list,
 };
+use crate::split::ParsedPart;
 use crate::supports::SupportsCondition;
 use crate::syntax::parser::parse_component_values_with_errors;
 use crate::syntax::{
@@ -156,6 +157,20 @@ pub enum CssRule {
     StartingStyle(Vec<Self>),
 }
 
+impl CssRule {
+    /// The rules in this one, if it is a group of them.
+    const fn contents_mut(&mut self) -> Option<&mut Vec<Self>> {
+        match self {
+            Self::Media(_, rules)
+            | Self::Supports(_, rules)
+            | Self::LayerBlock(_, rules)
+            | Self::Container(_, _, rules)
+            | Self::StartingStyle(rules) => Some(rules),
+            _ => None,
+        }
+    }
+}
+
 /// Resolves `@import` URLs to stylesheet text.
 pub trait ImportResolver {
     /// The text of the stylesheet at `url`, or `None` when unavailable.
@@ -219,6 +234,28 @@ impl Stylesheet {
         let (text, _) =
             crate::syntax::decode_stylesheet_bytes(bytes, protocol_encoding, environment_encoding);
         Self::parse(&text, origin, options)
+    }
+
+    /// The sheet of a text whose parts ([`crate::split_stylesheet`]) were parsed to `parts`.
+    #[must_use]
+    pub fn joined(origin: Origin, parts: impl IntoIterator<Item = ParsedPart>) -> Self {
+        let mut rules: Vec<CssRule> = Vec::new();
+        for part in parts {
+            let mut more = part.sheet.rules.into_iter();
+            if part.continues
+                && let Some(group) = rules.last_mut().and_then(CssRule::contents_mut)
+                && let Some(mut first) = more.next()
+                && let Some(contents) = first.contents_mut()
+            {
+                group.append(contents);
+            }
+            rules.extend(more);
+        }
+        Self {
+            origin,
+            rules,
+            namespaces: Namespaces::default(),
+        }
     }
 
     fn parse_nested<'r>(

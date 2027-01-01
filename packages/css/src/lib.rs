@@ -25,6 +25,7 @@ mod names;
 pub mod page;
 pub mod properties;
 pub mod selectors;
+mod split;
 pub mod stylesheet;
 pub mod stylist;
 pub mod supports;
@@ -35,6 +36,7 @@ pub mod values;
 pub use cascade::FontMetricsProvider;
 pub use media::Device;
 pub use properties::ComputedValues;
+pub use split::{ParsedPart, SheetPart, split_stylesheet};
 pub use stylesheet::{Origin, ParseOptions, Stylesheet};
 pub use stylist::{ElementStyles, RestyleHint, SiblingReach, StyleMap, StyledElement, Stylist};
 
