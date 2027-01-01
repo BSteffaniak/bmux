@@ -20,6 +20,7 @@ plugins/agents-plugin-api/bpdl/agents-plugin.bpdl agents-state b62b94e03d872fffd
 plugins/application-resurrection-plugin-api/bpdl/application-resurrection.bpdl resurrection-host-v1 9178a2706726d1fb41b4bdbd3adbd9f49ea71fa4c8357584b1b29ff0665fe43d
 plugins/application-resurrection-plugin-api/bpdl/application-resurrection.bpdl resurrection-launch-v1 2d7c06b0eef6bc75653140934c70ea3b6b2e03d4bfcd97b18855522fce58ad54
 plugins/application-resurrection-plugin-api/bpdl/application-resurrection.bpdl resurrection-launch-v2 40590c63400b10125a0ddddc5581fe15e7fb653de94bbd4d7731a256f8045254
+plugins/application-resurrection-plugin-api/bpdl/application-resurrection.bpdl resurrection-recovery-v1 16f35bb94dae7249a17b925a7db7373b93d7e181c384c72b18849deeabdc08db
 plugins/broadcast-plugin-api/bpdl/broadcast-plugin.bpdl broadcast-presentation-v1 b90ba1a65bcababc23e8b43294247933c5f5cf8d321825a021c61daf05c11afe
 plugins/broadcast-plugin-api/bpdl/broadcast-plugin.bpdl broadcast-indicator-state-v1 adc24af2910e36dae6e73b86b0d739122e36bb151c2dffd4cd4cc6da9e1d6f6f
 plugins/broadcast-plugin-api/bpdl/broadcast-plugin.bpdl broadcast-turnkey-v1 2704836ae57c87f5a659b8058ef0eaa1f364179cabae295a7d85a5fbb886c7b9
@@ -261,6 +262,7 @@ plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-state d78a04f7d7b
 plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-commands/v2 d664fad1d8df4a0948c9b006c8162af48542a21fb50f4ed03f9e0713d84153b4
 plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-adopt-v1 60da3ba315447e723b0d1d79d5948345b88a480e743daf56a36214fa43cf5b93
 plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-changes-v1 243381f4cc381195f69a70d88d5fa35f3678f4e04bbb839994e99b18217719ca
+plugins/snapshot-plugin-api/bpdl/snapshot-plugin.bpdl snapshot-removals-v1 586fa138aff1c2cdd9b5a684b76e6546410125c390a8683d058c2dcc0e1f1947
 plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl presentation-actions/v2 7a30a2deb0cc9500d13264f9d563a944e97ba24ce0bae13be1545995d81a3b67
 plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl status-items-list d5c2b37d5d531466b23f30e1075dd12a863b9efc416902fe98579c37f07b69e0
 plugins/tab-bar-plugin-api/bpdl/tab-bar-plugin.bpdl status-items b101d7daf7e26eebb246559ab2c8e3678be6a6cd38348ee609b225bd50352540
