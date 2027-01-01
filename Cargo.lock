@@ -6609,6 +6609,7 @@ dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "bmux_plugin_ui",
+ "bmux_sessions_plugin_api",
  "bmux_toml",
  "serde",
 ]

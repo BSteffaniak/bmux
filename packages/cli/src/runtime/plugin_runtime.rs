@@ -18,7 +18,9 @@ mod process_host;
 #[cfg(feature = "bundled-plugin-recording")]
 pub(super) mod recording_binding;
 mod selected;
+mod started;
 pub(super) use selected::{HostSelection, ProductionPlugin};
+pub(super) use started::Start;
 
 use bmux_attach_input_protocol::extension_points::presentation_v1 as presentation_point;
 use bmux_client::ServerEvent;
@@ -2741,12 +2743,31 @@ fn is_kept_from_plugins(event: &ServerEvent) -> bool {
 }
 
 /// Queue what the server reports for the plugins that handle events. Never
-/// ends: the server's own run does. Begun after `server_started`, which every
+/// ends: the server's own run does. Begins after `server_started`, which every
 /// plugin so hears first.
 pub(super) async fn deliver_host_events(
     live_plugins: LivePlugins,
     mut events: bmux_server::HostEvents,
+    start: Start,
 ) {
+    if start.until_told().await == started::Told::Early {
+        // What the plugins read then may have been replaced since.
+        let live_plugins = live_plugins.clone();
+        let replaced = async {
+            start.steps_done().await;
+            event_queue::queue_missed(&live_plugins.snapshot(), live_plugins.held_events(), 0);
+            std::future::pending::<()>().await;
+        };
+        switchy_async::select! {
+            () = replaced => {}
+            () = queue_host_events(&live_plugins, &mut events) => {}
+        }
+    } else {
+        queue_host_events(&live_plugins, &mut events).await;
+    }
+}
+
+async fn queue_host_events(live_plugins: &LivePlugins, events: &mut bmux_server::HostEvents) {
     while let Some(event) = events.next().await {
         let event = match event {
             HostEvent::Reported(event) => event,

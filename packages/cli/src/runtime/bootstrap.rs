@@ -472,6 +472,10 @@ fn server_start_future_size_diagnostic() {
             deliver_host_events(
                 crate::runtime::plugin_runtime::LivePlugins::new(Vec::new()),
                 BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket("size")).host_events(|_| true),
+                super::plugin_runtime::Start::after_steps(
+                    &bmux_plugin_runtime::startup::StartupRegistry::default(),
+                )
+                .expect("a start"),
             )
         })
     );
@@ -876,6 +880,9 @@ async fn run_server_start_inner(
         &server.startup_registry(),
         &server.shutdown_registry(),
     )?;
+    // After the plugins' own steps, the last one tells them all.
+    let start = super::plugin_runtime::Start::after_steps(&server.startup_registry())
+        .map_err(bmux_error::Error::msg)?;
     super::dispatch::startup_future_marker("plugins.after_activate", 0);
     // A plugin that does not handle an event has a problem, not the server.
     dispatch_event(
@@ -899,12 +906,6 @@ async fn run_server_start_inner(
             server_identity.started_at_epoch_ms,
         )
         .map_err(bmux_error::Error::msg)?;
-    dispatch_event(
-        &loaded_plugins,
-        plugin_system_event("server_started"),
-        STARTING_WAIT,
-    )
-    .await;
     let ownership = startup_ownership
         .as_ref()
         .context("foreground startup has no lifetime claim")?;
@@ -1000,14 +1001,13 @@ async fn run_server_start_inner(
     };
     let (plugins_stopping_tx, mut plugin_changes_shutdown_rx) =
         switchy_async::sync::watch::channel(false);
-    // Every plugin was told that the server started; the rest follows that.
-    let host_events = deliver_host_events(live_plugins.clone(), host_events);
+    let host_events = deliver_host_events(live_plugins.clone(), host_events, start.clone());
     switchy_async::pin!(host_events);
     // Changes since the configuration was read are found, too.
     let config_watch = super::config_watch::watch(config_files)
         .inspect_err(|error| warn!("configuration changes need a restart: {error}"))
         .ok();
-    let mut plugin_changes = Box::pin(plugin_host.serve(&mut plugin_changes_shutdown_rx));
+    let mut plugin_changes = Box::pin(plugin_host.serve(&start, &mut plugin_changes_shutdown_rx));
     let run_result = switchy_async::select! {
         result = single_terminal => result,
         () = &mut managed_idle => unreachable!("idle watcher remains pending after shutdown request"),

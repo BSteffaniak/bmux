@@ -12,6 +12,7 @@
 //! on the same state. When it stopped and the new one does not start, the old
 //! plugin is started again.
 use super::event_queue::{AskLimits, EventTarget as _, Stuck, ask_plugin_until};
+use super::started::{Start, Told};
 use super::{
     LOADED_PLUGIN_CACHE, LiveFacts, LivePlugins, MISSING, PluginLoading, PluginSnapshot,
     ProductionPlugin, STARTING_WAIT, activate_loaded_plugins, backend_enabled_plugins,
@@ -172,6 +173,13 @@ impl SettingsRefusals {
     }
 }
 
+/// The event that says the server started.
+const STARTED: &str = "server_started";
+
+fn not_handled(event: &str, reason: &str) -> String {
+    format!("it failed to handle '{event}': {reason}")
+}
+
 /// When a plugin starts.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Moment {
@@ -291,6 +299,31 @@ impl<'a> PluginHost<'a> {
         Ok(())
     }
 
+    /// Tell every plugin that the server started.
+    async fn tell_started(&mut self) {
+        let running = self.live.snapshot();
+        let event = plugin_system_event(STARTED);
+        for failure in dispatch_event(&running, event, STARTING_WAIT).await {
+            // What the host was built with is not among the problems of what
+            // was installed; the log has it.
+            if self
+                .live
+                .get(&failure.plugin_id)
+                .is_none_or(|plugin| plugin.registered.bundled_static)
+            {
+                continue;
+            }
+            let mut reasons: Vec<_> = self
+                .failed
+                .get(&failure.plugin_id)
+                .cloned()
+                .into_iter()
+                .collect();
+            reasons.push(not_handled(STARTED, &failure.reason));
+            self.runs(&failure.plugin_id, Some(reasons.join("; ")));
+        }
+    }
+
     fn report_problems(&self, left_out: installed::Problems, registry: &PluginRegistry) {
         let mut problems = left_out;
         for id in missing_enabled_plugins(&self.config, registry) {
@@ -320,7 +353,21 @@ impl<'a> PluginHost<'a> {
     /// Carry out changes, of plugins and of the configuration, until
     /// `stopping` turns true. A change under way is completed first, so the
     /// caller finds every instance either running or stopped.
-    pub async fn serve(&mut self, stopping: &mut watch::Receiver<bool>) {
+    pub async fn serve(&mut self, start: &Start, stopping: &mut watch::Receiver<bool>) {
+        if *stopping.borrow() {
+            return;
+        }
+        // No plugin changes before that, so that each hears of the start once.
+        switchy_async::select! {
+            _ = stopping.changed() => return,
+            told = start.time_to_tell() => {
+                if told == Told::Early {
+                    warn!("startup steps still run; plugins hear now that the server started");
+                }
+                self.tell_started().await;
+                start.told(told);
+            }
+        }
         while !*stopping.borrow() {
             let request = switchy_async::select! {
                 changed = stopping.changed() => {
@@ -830,9 +877,12 @@ impl<'a> PluginHost<'a> {
             .await
             .with_context(|| format!("plugin '{plugin_id}' extension contributions"))?;
         let mut problems = Vec::new();
-        for event in ["server_starting", "server_started"] {
-            // The host's lifecycle steps run between the two, as at startup.
-            if event == "server_started" && moment == Moment::Running {
+        for event in ["server_starting", STARTED] {
+            if event == STARTED {
+                if moment == Moment::Startup {
+                    // With the others, after the host's startup steps.
+                    break;
+                }
                 bmux_plugin::host_lifecycle::join(
                     &points,
                     plugin_id,
@@ -845,7 +895,7 @@ impl<'a> PluginHost<'a> {
             problems.extend(
                 failures
                     .iter()
-                    .map(|failure| format!("it failed to handle '{event}': {}", failure.reason)),
+                    .map(|failure| not_handled(event, &failure.reason)),
             );
         }
         crate::runtime::bootstrap::forward_plugin_publications(self.server, &plugin.declaration);

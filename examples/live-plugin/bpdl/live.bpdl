@@ -2,6 +2,7 @@
 // that the next version could not take over, so it declares `live-reload`.
 plugin example.live version 1;
 import attach_input = bmux.attach_input;
+import sessions = bmux.sessions;
 
 capability LIVE = example.live.use;
 
@@ -45,6 +46,7 @@ world live {
     provide live-events capability example.live.use;
     provide capability example.live.input;
     require capability bmux.plugins.manage;
+    require sessions.sessions-state;
     publish "example.live/live-events" state forward;
 }
 

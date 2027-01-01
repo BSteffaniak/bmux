@@ -526,7 +526,10 @@ impl<P: Send + Sync + 'static> Declarations<P> {
     /// Hear that host events were lost, with how many at most. The host drops
     /// the oldest events of a plugin that is far behind. This is called where
     /// they are missing and means: read again whatever you keep. Events that
-    /// happened since may repeat what was read. Without this handler
+    /// happened since may repeat what was read. A count of 0 says that nothing
+    /// was lost, but what plugins may keep was replaced as a whole. When the
+    /// server starts, `bmux.core/server_started` asks for the same: what was
+    /// restored is there, and no event tells of it. Without this handler
     /// [`Declarations::on_event`]'s gets the event
     /// ([`PluginEvent::missed_events`]).
     ///
