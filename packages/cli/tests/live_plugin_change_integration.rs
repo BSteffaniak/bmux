@@ -1308,7 +1308,7 @@ async fn the_marketplace_screen_installs_on_both_machines() {
     enter("live");
     shows(&repository.fingerprint());
     press(&["y"]);
-    shows("for this client");
+    shows("For this client");
     press(&["y"]);
     shows("is in use");
     press(&["Escape"]);
@@ -1326,7 +1326,7 @@ async fn the_marketplace_screen_installs_on_both_machines() {
     press(&["ctrl+alt+p"]);
     shows("Updates 1");
     press(&["Tab", "Tab", "Enter"]);
-    shows("for this client");
+    shows("For this client");
     press(&["y"]);
     shows("is in use");
     press(&["Escape"]);

@@ -887,16 +887,17 @@ fn plans(server: (&Planned, &Machine), client: Option<(&Ours, &Machine)>) -> Vec
     let mut lines = Vec::new();
     let ours = client.iter().flat_map(|(ours, here)| {
         let plans = ours.plans.iter();
-        plans.map(|plan| ((plan, *here), "for this client"))
+        plans.map(|plan| ((plan, *here), "For this client"))
     });
-    let plans = std::iter::once((server, "for the server"))
+    let plans = std::iter::once((server, "For the server"))
         .chain(ours)
         .collect::<Vec<_>>();
     let both = plans.len() > 1;
     for ((plan, machine), part) in &plans {
         if !plan.steps.is_empty() {
             lines.push(Line::Heading(if both {
-                format!("On {}, {part}", machine.name)
+                // A long name is cut at the end of the line, so what tells the two apart is first.
+                format!("{part}, on {}", machine.name)
             } else {
                 format!("On {}", machine.name)
             }));
