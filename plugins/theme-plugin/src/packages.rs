@@ -11,6 +11,7 @@ use bmux_color::Rgb;
 use bmux_plugin::InstalledResources;
 use bmux_plugin_sdk::HostConnectionInfo;
 use bmux_toml::{Table, Value};
+use switchy_fs::sync as fs;
 use switchy_log::warn;
 
 use crate::control_contract::appearance_origins_v1::Package;
@@ -123,7 +124,7 @@ fn installed(connection: &HostConnectionInfo) -> Vec<InstalledResources> {
 }
 
 fn files_in(directory: &Path) -> impl Iterator<Item = String> {
-    let entries = std::fs::read_dir(directory).into_iter().flatten().flatten();
+    let entries = fs::read_dir_sorted(directory).into_iter().flatten();
     entries.filter_map(|entry| entry.file_name().into_string().ok())
 }
 
@@ -142,7 +143,8 @@ fn theme_name(file: &str) -> Option<&str> {
 fn shaders_in(package: &Path) -> BTreeSet<String> {
     files_in(&package.join(SHADERS))
         .filter_map(|file| {
-            let is_folder = package.join(SHADERS).join(&file).is_dir();
+            let is_folder = fs::metadata(package.join(SHADERS).join(&file))
+                .is_ok_and(|metadata| metadata.is_dir());
             shader_name(&file, is_folder).map(str::to_owned)
         })
         .collect()
@@ -163,13 +165,13 @@ fn theme_file(
     shaders: &BTreeSet<String>,
 ) -> Result<(Table, ThemeConfig), String> {
     let path = package.directory.join(THEMES).join(format!("{name}.toml"));
-    let size = std::fs::metadata(&path)
+    let size = fs::metadata(&path)
         .map_err(|error| error.to_string())?
         .len();
     if size > MOST_BYTES {
         return Err("it is too large".to_owned());
     }
-    let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
     read(&text, &package.plugin_id, shaders)
 }
 
@@ -480,9 +482,9 @@ mod tests {
         let package = installed.join("example.pack");
         let files = package.join("resources").join("a".repeat(64));
         for folder in [THEMES, SHADERS] {
-            std::fs::create_dir_all(files.join(folder)).unwrap();
+            fs::create_dir_all(files.join(folder)).unwrap();
         }
-        let write = |path: &str, text: &str| std::fs::write(files.join(path), text).unwrap();
+        let write = |path: &str, text: &str| fs::write(files.join(path), text).unwrap();
         write(
             "plugin.toml",
             "id = \"example.pack\"\nversion = \"1.0.0\"\n",
@@ -513,13 +515,13 @@ mod tests {
         ] {
             assert_eq!(text(&connection, none), None);
         }
-        std::fs::remove_dir_all(package).unwrap();
+        fs::remove_dir_all(package).unwrap();
         assert!(
             catalog(&connection)
                 .iter()
                 .all(|one| !one.name.contains('/'))
         );
-        std::fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
