@@ -529,9 +529,9 @@ class Harness:
         local = PRESENTER.Mirror(self.command + ['attach', target], self.env)
         self.terminals.append(local)
         progressing('reattached 120x40')
-        self.run('split-pane', '--session', target, '--direction', 'vertical')
+        self.run('split-pane', '--tab', target, '--direction', 'vertical')
         progressing('split pane layout')
-        self.run('new-tab', '--session', target)
+        self.run('new-tab')
         progressing('new tab selection')
         tabs = self.run('list-tabs', '--json').stdout
         tab_values = json.loads(tabs)
