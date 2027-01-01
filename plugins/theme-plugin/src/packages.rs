@@ -291,7 +291,7 @@ pub fn check_package(
     }
     // What is wrong with the declaration itself is told by who publishes it.
     let declaration: Declaration = files
-        .get("plugin.toml")
+        .get(bmux_plugin::DEFAULT_PLUGIN_MANIFEST_FILE)
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
         .and_then(|text| bmux_toml::from_str(text).ok())
         .unwrap_or_default();
