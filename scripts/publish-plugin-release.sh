@@ -94,8 +94,16 @@ if [ -n "$resources" ]; then
   done
 fi
 
+# Signing again adds no plugin, so one that only the next release brings is not
+# on offer yet.
+offered=""
+if [ -z "$packaged" ]; then
+  offered="$(jq -r '.payload | fromjson | .plugins[].id' "$site/index.json")"
+fi
 for plugin in "${featured[@]}"; do
-  arguments+=(--featured "$plugin")
+  if [ -n "$packaged" ] || grep -qxF "$plugin" <<<"$offered"; then
+    arguments+=(--featured "$plugin")
+  fi
 done
 
 report="$("$bmux" plugin repository publish "$site" \
