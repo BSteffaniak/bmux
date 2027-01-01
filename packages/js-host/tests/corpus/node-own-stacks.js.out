@@ -1,0 +1,31 @@
+stack,message get,set,enumerable,configurable false true function undefined stack,message,cause stack,message,cause,errors
+stack,message get,set,enumerable,configurable false true function undefined
+stack,message Error: x
+stack,message get,set,enumerable,configurable false true function undefined Error: i true undefined false
+true {} {} []
+true false
+new new 
+5 get,set,enumerable,configurable false true function undefined
+undefined get,set,enumerable,configurable false true function undefined
+null get,set,enumerable,configurable false true function undefined
+text get,set,enumerable,configurable false true function undefined
+true undefined undefined
+7 value,writable,enumerable,configurable true true undefined number
+Error: z
+undefined
+3 value,writable,enumerable,configurable true true undefined number
+def value,writable,enumerable,configurable false true undefined string
+message,stack Error: g
+[] stack Error
+Error: a stack,message
+field value,writable,enumerable,configurable true true undefined string
+stack,message,name Named: m false
+message,stack Error: o
+{ sites: true, message: 'p' } true get,set,enumerable,configurable false true function undefined
+true
+Error: k
+    at x {
+  code: 1
+}
+true
+stack,message,errors

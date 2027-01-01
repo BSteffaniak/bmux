@@ -87,6 +87,8 @@ intrinsics! {
     bigint_prototype,
     error,
     error_prototype,
+    error_stack_get,
+    error_stack_set,
     type_error,
     type_error_prototype,
     range_error,

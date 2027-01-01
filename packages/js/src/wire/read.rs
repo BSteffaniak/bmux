@@ -603,18 +603,14 @@ impl Reader {
                 let error = rt.new_object_with(Some(proto), ObjectKind::Error(None));
                 let hidden = WRITABLE | CONFIGURABLE;
                 let stack_key = rt.key("stack");
-                let has_stack = stack.is_some();
                 for (key, value) in [
+                    (stack_key, Some(stack.unwrap_or_default())),
                     (names::MESSAGE.into(), message),
-                    (stack_key, stack),
                     (names::CAUSE.into(), cause),
                 ] {
                     if let Some(value) = value {
                         rt.define_value(error, key, value, hidden);
                     }
-                }
-                if !has_stack {
-                    rt.define_value(error, stack_key, Value::Undefined, hidden);
                 }
                 self.objects[id] = Some(Value::Object(error));
                 error

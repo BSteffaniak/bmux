@@ -2102,6 +2102,7 @@ impl Runtime {
     fn make_error_of(&mut self, proto: Gc, msg: JsStr) -> Value {
         let stack = Some(Box::new(self.capture_stack(None)));
         let o = self.new_object_with(Some(proto), ObjectKind::Error(stack));
+        self.add_own_stack(o);
         let m = Value::String(msg);
         self.define_value(
             o,

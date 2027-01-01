@@ -264,3 +264,32 @@ fn hosts_choose_what_an_assigned_stack_is() {
         ":s,:5,:s,stack:s,stack:s,:s,{\"code\":1}"
     );
 }
+
+/// A host that wants stacks as V8 has them: each error has its own.
+#[test]
+fn errors_can_have_a_stack_of_their_own() {
+    let src = "const names = (o) => Object.getOwnPropertyNames(o).join('+');\n\
+        class Own extends Error { get stack() { return 'class'; } }\n\
+        class Named extends Error { constructor(m) { super(m); Error.captureStackTrace(this, Named); this.name = 'Named'; } }\n\
+        const e = new Error('m', { cause: 1 }), heir = Object.create(e), gone = new Error('g');\n\
+        const { get, enumerable, configurable } = Object.getOwnPropertyDescriptor(e, 'stack') ?? {};\n\
+        let thrown; try { null.x; } catch (error) { thrown = error; }\n\
+        delete gone.stack; const without = typeof gone.stack; Error.captureStackTrace(gone);\n\
+        const named = new Named('n'), frozen = Object.freeze(new Error('f')); frozen.stack = 's';\n\
+        [names(e), names(thrown), names(new AggregateError([1], 'm')), names(named), names(new Own('a')), \
+         typeof get, enumerable, configurable, heir.stack === e.stack, new Own('a').stack.split('\\n')[0], \
+         without, typeof gone.stack, names(gone), named.stack.split('\\n')[0], frozen.stack, \
+         JSON.stringify(e), Object.keys(e).length].join()";
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    rt.set_stacks_replaced(true);
+    assert_eq!(
+        eval_in(&mut rt, src),
+        "stack+message+cause,stack+message,stack+message+errors,stack+message+name,stack+message,\
+         function,false,true,true,Error: a,undefined,string,message+stack,Named: n,s,{},0"
+    );
+    let mut rt = Runtime::new(RuntimeOptions::default());
+    assert_eq!(
+        eval_in(&mut rt, "Object.getOwnPropertyNames(new Error('m')).join()"),
+        "message"
+    );
+}

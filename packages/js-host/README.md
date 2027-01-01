@@ -185,7 +185,7 @@ What else differs from Node:
   functions are not among them.
 - `Error.captureStackTrace(object)` writes the first line of `object.stack` at
   once; Node does when it is first read, with the `message` it has by then. An
-  error has no `stack` of its own (`Object.hasOwn(error, "stack")` is false).
+  object that is no error gets a plain property, not an accessor.
 
 **`console`**
 

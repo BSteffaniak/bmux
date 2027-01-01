@@ -45,5 +45,6 @@ Error: a
     at golden/errors.js:17:14 {
   cause: [Circular *1]
 }
-[[Error: null prototype]: orphan]
+[Error: null prototype]: orphan
+    at golden/errors.js:19:35
 AbortError

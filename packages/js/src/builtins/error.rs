@@ -31,11 +31,14 @@ pub(super) fn install(rt: &mut Runtime) {
     );
     rt.define_method(ep, "toString", 0, error_to_string);
     // V8's stack API, which pages and error reporters rely on: a lazily formatted `stack`
-    // (an accessor here, so errors carry no extra own property), `Error.captureStackTrace`
+    // (an accessor here, so errors carry no extra own property unless the host wants it: see
+    // `Runtime::set_stacks_replaced`), `Error.captureStackTrace`
     // and `Error.stackTraceLimit`.
     let get = rt.native_fn("get stack", 0, stack_getter, false);
     let set = rt.native_fn("set stack", 1, stack_setter, false);
-    rt.define_accessor(ep, names::STACK.into(), Some(get), Some(set), CONFIGURABLE);
+    rt.intrinsics.error_stack_get = get;
+    rt.intrinsics.error_stack_set = set;
+    rt.place_stack();
     rt.define_method(e, "captureStackTrace", 2, capture_stack_trace);
     rt.define_value(
         e,
@@ -106,6 +109,7 @@ fn make_error_object(
     let proto = rt.proto_from_ctor(nt.as_ref(), default_proto)?;
     let stack = Some(Box::new(rt.capture_stack(None)));
     let o = rt.new_object_with(Some(proto), ObjectKind::Error(stack));
+    rt.add_own_stack(o);
     if !message.is_undefined() {
         let m = rt.to_string(message)?;
         rt.define_value(
@@ -243,7 +247,8 @@ fn stack_getter(rt: &mut Runtime, this: &Value, _: &[Value], _: Option<&Value>) 
     let Value::Object(o) = this else {
         return rt.type_error("Error.prototype.stack getter called on non-object");
     };
-    Ok(rt.error_stack(*o)?.unwrap_or_default())
+    let holder = rt.stack_holder(*o);
+    Ok(rt.error_stack(holder)?.unwrap_or_default())
 }
 
 fn stack_setter(

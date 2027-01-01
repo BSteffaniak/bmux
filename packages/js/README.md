@@ -181,7 +181,8 @@ Every error object records, when it is created, a compact list of the active
 bytecode frames
 (code and instruction index, at most `Error.stackTraceLimit`, 10 by default).
 The first read of
-`stack` (an accessor on `Error.prototype`, so errors get no extra own property)
+`stack` (an accessor on `Error.prototype`, so errors get no extra own property
+unless the host asks for V8's with `set_stacks_replaced`)
 maps the
 instructions to source positions (statements, calls and `new` expressions are
 recorded; line

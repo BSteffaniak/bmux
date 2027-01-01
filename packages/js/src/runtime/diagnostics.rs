@@ -593,14 +593,18 @@ impl Runtime {
         let o = *o;
         let skip_to = skip.as_object().filter(|_| self.is_callable(skip));
         let stack = self.capture_stack(skip_to);
-        let has_own = self
-            .heap
-            .obj(o)
-            .get_named(&self.shapes, names::STACK)
-            .is_some();
-        if !has_own && let ObjectKind::Error(slot) = &mut self.heap.obj_mut(o).kind {
+        let own = self.heap.obj(o).get_named(&self.shapes, names::STACK);
+        let get = Some(self.intrinsics.error_stack_get);
+        // (None, or that of an error from the start.)
+        let is_ours = own.is_none_or(
+            |(_, own)| matches!(own.slot, Slot::Accessor { get: one, .. } if one == get),
+        );
+        if is_ours && let ObjectKind::Error(slot) = &mut self.heap.obj_mut(o).kind {
             crate::heap::external::note(stack.heap_bytes());
             *slot = Some(Box::new(stack));
+            if self.get_own_property(o, names::STACK.into())?.is_none() && self.is_extensible(o)? {
+                self.add_own_stack(o);
+            }
             return Ok(());
         }
         let value = self.stack_value(o, stack)?;
@@ -618,8 +622,51 @@ impl Runtime {
     /// Whether a script that assigns `stack` of an error replaces what was captured, with any
     /// value, as in V8 (off by default). The proposal for the accessor, which test262 checks, asks
     /// for an own enumerable property and a string.
-    pub const fn set_stacks_replaced(&mut self, replaced: bool) {
+    ///
+    /// Errors made from then on have `stack` as their own property, too, which hides one of their
+    /// class: an accessor that is not enumerable, before all others. `Error.prototype` has none then
+    /// (in this realm, and those made from then on).
+    pub fn set_stacks_replaced(&mut self, replaced: bool) {
         self.traces.are_replaced = replaced;
+        self.place_stack();
+    }
+
+    /// Gives `Error.prototype` the accessor `stack`, or takes it away if errors have their own.
+    pub(crate) fn place_stack(&mut self) {
+        let prototype = self.intrinsics.error_prototype;
+        if self.traces.are_replaced {
+            let prototype = self.heap.obj_mut(prototype);
+            prototype.remove_named(&self.shapes, names::STACK);
+        } else {
+            self.define_stack(prototype);
+        }
+    }
+
+    fn define_stack(&mut self, o: Gc) {
+        let own = &self.intrinsics;
+        let (get, set) = (Some(own.error_stack_get), Some(own.error_stack_set));
+        self.define_accessor(o, names::STACK.into(), get, set, crate::shape::CONFIGURABLE);
+    }
+
+    /// Gives the new error `o` a `stack` of its own, if the host wants them.
+    pub(crate) fn add_own_stack(&mut self, o: Gc) {
+        if self.traces.are_replaced {
+            self.define_stack(o);
+        }
+    }
+
+    /// The error whose stack `stack` of `o` is: with stacks of their own, what inherits from an
+    /// error has that of the error.
+    pub(crate) fn stack_holder(&self, o: Gc) -> Gc {
+        let mut at = self.traces.are_replaced.then_some(o);
+        while let Some(holder) = at {
+            let object = self.heap.obj(holder);
+            if matches!(object.kind, ObjectKind::Error(_)) {
+                return holder;
+            }
+            at = object.proto;
+        }
+        o
     }
 
     /// The `Error.prototype.stack` setter (`SetterThatIgnoresPrototypeProperties` of the
@@ -635,7 +682,7 @@ impl Runtime {
         let Value::Object(o) = this else {
             return self.type_error("Error.prototype.stack setter called on non-object");
         };
-        let o = *o;
+        let o = self.stack_holder(*o);
         if self.traces.are_replaced
             && let ObjectKind::Error(slot) = &mut self.heap.obj_mut(o).kind
         {
@@ -644,7 +691,7 @@ impl Runtime {
             *slot = Some(Box::new(stack));
             return Ok(());
         }
-        if !matches!(v, Value::String(_)) {
+        if !matches!(v, Value::String(_)) && !self.traces.are_replaced {
             return self.type_error("Error.prototype.stack must be set to a string");
         }
         if o == self.intrinsics.error_prototype {
