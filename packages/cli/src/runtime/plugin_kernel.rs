@@ -721,8 +721,6 @@ pub(super) fn enter_invoking_transport(
 }
 
 switchy_async::task_local! {
-    // Set only by the selected host dispatch below, never decoded from requests.
-    static SELECTED_PLUGIN_CALLER: String;
     // Marks selected work, which holds a selected slot while it runs: nothing it does may
     // wait for a pool slot (see `holds_host_slot`). Set only by the selected host dispatch
     // below, never decoded from requests.
@@ -744,7 +742,6 @@ pub(in crate::runtime) struct CallbackDependency {
 
 #[derive(Clone)]
 pub(in crate::runtime) struct AuthenticatedServiceInvocation {
-    caller_plugin: Option<String>,
     context: bmux_server::ServiceInvokeContext,
     runtime: switchy_async::runtime::Handle,
     cancellation: bmux_plugin_sdk::ServiceCancellation,
@@ -1331,12 +1328,7 @@ impl AuthenticatedServiceInvocation {
             let result = if authority.cancellation.is_cancelled() {
                 Err(protocol("authenticated invocation cancelled".into()))
             } else {
-                let execution = authority.context.execute_request(request);
-                let response = if let Some(caller_id) = authority.caller_plugin {
-                    SELECTED_PLUGIN_CALLER.scope(caller_id, execution).await
-                } else {
-                    execution.await
-                };
+                let response = authority.context.execute_request(request).await;
                 match response {
                     Ok(bmux_ipc::Response::Ok(bmux_ipc::ResponsePayload::ServiceInvoked {
                         payload,
@@ -1479,13 +1471,10 @@ impl AuthenticatedServiceInvocation {
             let result = if authority.cancellation.is_cancelled() {
                 Err(protocol("authenticated invocation cancelled".into()))
             } else {
-                let execution = authority.context.execute_request(request);
-                let result = if let Some(caller) = authority.caller_plugin {
-                    SELECTED_PLUGIN_CALLER.scope(caller, execution).await
-                } else {
-                    execution.await
-                };
-                result
+                authority
+                    .context
+                    .execute_request(request)
+                    .await
                     .map_err(|error| protocol(format!("authenticated dispatch failed: {error:#}")))
             };
             let result = result.and_then(|response| {
@@ -1550,8 +1539,10 @@ impl AuthenticatedServiceInvocation {
         run()
     }
 
+    /// This invocation as `caller`'s own call. Whom it serves sees `caller`, not whoever
+    /// called `caller`, which the context this was made from may name.
     pub(in crate::runtime) fn with_plugin_caller(mut self, caller: &bmux_plugin::PluginId) -> Self {
-        self.caller_plugin = Some(caller.as_str().to_string());
+        self.context = self.context.with_caller_plugin_id(caller.as_str());
         self
     }
 
@@ -1575,7 +1566,6 @@ impl AuthenticatedServiceInvocation {
 
     pub(in crate::runtime) fn new(context: bmux_server::ServiceInvokeContext) -> Self {
         Self {
-            caller_plugin: None,
             context,
             runtime: switchy_async::runtime::Handle::current(),
             cancellation: bmux_plugin_sdk::ServiceCancellation::new(),
@@ -1693,10 +1683,7 @@ impl AuthenticatedServiceInvocation {
         }
         let kind = invoke_kind_from_service_kind(request.kind)
             .ok_or_else(|| protocol("unsupported streaming service kind".into()))?;
-        let context = self.caller_plugin.as_ref().map_or_else(
-            || self.context.clone(),
-            |caller| self.context.with_caller_plugin_id(caller),
-        );
+        let context = self.context.clone();
         let context = match request.timeout {
             Some(_) => {
                 let deadline = call_deadline(
@@ -2798,16 +2785,11 @@ impl ProviderRoute {
             .into());
         }
         // The caller is the plugin the server authenticated for this
-        // invocation, the plugin a selected host dispatch is acting for, or
-        // the host itself. Never decoded from the payload.
-        let caller_plugin_id = invoke_context.caller_plugin_id().map_or_else(
-            || {
-                SELECTED_PLUGIN_CALLER
-                    .try_with(Clone::clone)
-                    .unwrap_or_else(|_| HOST_CALLER_PLUGIN_ID.to_string())
-            },
-            ToString::to_string,
-        );
+        // invocation, or the host itself. Never decoded from the payload.
+        let caller_plugin_id = invoke_context
+            .caller_plugin_id()
+            .unwrap_or(HOST_CALLER_PLUGIN_ID)
+            .to_string();
         let mut service_context = bmux_plugin_sdk::NativeServiceContext {
             host_service_port: None,
             plugin_id: data.plugin_id.clone(),
@@ -3388,26 +3370,9 @@ mod tests {
         }).await.unwrap();
     }
 
-    #[switchy_async::test]
-    async fn selected_plugin_origin_is_scoped_and_not_request_metadata() {
-        assert!(SELECTED_PLUGIN_CALLER.try_with(Clone::clone).is_err());
-        SELECTED_PLUGIN_CALLER
-            .scope("test.owner".to_string(), async {
-                assert_eq!(SELECTED_PLUGIN_CALLER.with(Clone::clone), "test.owner");
-                let nested = SELECTED_PLUGIN_CALLER
-                    .scope("test.nested".to_string(), async {
-                        SELECTED_PLUGIN_CALLER.with(Clone::clone)
-                    })
-                    .await;
-                assert_eq!(nested, "test.nested");
-                assert_eq!(SELECTED_PLUGIN_CALLER.with(Clone::clone), "test.owner");
-            })
-            .await;
-        assert!(SELECTED_PLUGIN_CALLER.try_with(Clone::clone).is_err());
-    }
-
-    #[switchy_async::test]
-    async fn selected_host_dispatch_preserves_owner_and_restores_task_origin() {
+    /// A provider sees the plugin that calls it, also when another plugin's call led to that.
+    #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_nested_call_names_the_plugin_that_makes_it() {
         let directory = private_scope_directory();
         let server = BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
             directory.path().join("s"),
@@ -3418,11 +3383,44 @@ mod tests {
                 InvokeServiceKind::Query,
                 "origin/v1",
                 "read",
-                |_, _, _| async {
-                    Ok(SELECTED_PLUGIN_CALLER
-                        .try_with(Clone::clone)
-                        .unwrap_or_else(|_| "unbound".to_string())
-                        .into_bytes())
+                |_, context, _| async move {
+                    Ok(context.caller_plugin_id().unwrap_or("none").into())
+                },
+            )
+            .unwrap();
+        let asker = bmux_plugin::PluginId::new("example.asker").unwrap();
+        // The context of a call that `bmux.first` made to `example.asker`.
+        let serving = server
+            .host_service_context()
+            .with_caller_plugin_id("bmux.first");
+        let authority = AuthenticatedServiceInvocation::new(serving).with_plugin_caller(&asker);
+        let request = service_request("test.origin", "origin/v1");
+        let response = AuthenticatedServiceInvocation::dispatch_host_callback(
+            switchy_async::runtime::Handle::current(),
+            move || authority.execute_response(&request),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(&response, bmux_ipc::ResponsePayload::ServiceInvoked { payload } if payload == b"example.asker"),
+            "{response:?}"
+        );
+    }
+
+    #[switchy_async::test]
+    async fn selected_host_dispatch_names_its_owner() {
+        let directory = private_scope_directory();
+        let server = BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket(
+            directory.path().join("s"),
+        ));
+        server
+            .register_service_handler(
+                "test.origin",
+                InvokeServiceKind::Query,
+                "origin/v1",
+                "read",
+                |_, context, _| async move {
+                    Ok(context.caller_plugin_id().unwrap_or("unbound").into())
                 },
             )
             .unwrap();
@@ -3445,7 +3443,6 @@ mod tests {
         assert!(
             matches!(response, bmux_ipc::ResponsePayload::ServiceInvoked { payload } if payload == b"test.owner")
         );
-        assert!(SELECTED_PLUGIN_CALLER.try_with(Clone::clone).is_err());
     }
 
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4927,11 +4924,9 @@ mod tests {
                 InvokeServiceKind::Query,
                 "fast/v1",
                 "echo",
-                |_, _, payload| async move {
-                    let caller = SELECTED_PLUGIN_CALLER
-                        .try_with(Clone::clone)
-                        .unwrap_or_else(|_| "none".into());
-                    let mut out = caller.into_bytes();
+                |_, context, payload| async move {
+                    let caller = context.caller_plugin_id().unwrap_or("none");
+                    let mut out = caller.as_bytes().to_vec();
                     out.push(b':');
                     out.extend_from_slice(&payload);
                     Ok(out)
