@@ -1,6 +1,8 @@
 //! Base64 throughput, for `scripts/bench-kernels.sh`. Rates count the decoded bytes.
 
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
+// A simulated clock times nothing.
+#![cfg(not(feature = "simulator"))]
 
 use std::hint::black_box;
 

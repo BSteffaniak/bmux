@@ -1,6 +1,8 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use bmux_cpu_dispatch::testing::{for_each_tier, report_header, report_throughput};
+use bmux_cpu_dispatch::testing::for_each_tier;
+#[cfg(not(feature = "simulator"))]
+use bmux_cpu_dispatch::testing::{report_header, report_throughput};
 use proptest::prelude::*;
 
 use super::*;
@@ -785,7 +787,8 @@ fn every_tier_unprojects_a_row_as_its_points() {
     }
 }
 
-/// For `scripts/bench-kernels.sh`.
+/// For `scripts/bench-kernels.sh`. A simulated clock times nothing.
+#[cfg(not(feature = "simulator"))]
 #[test]
 #[ignore = "benchmark"]
 fn bench_kernels() {

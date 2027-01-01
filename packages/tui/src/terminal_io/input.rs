@@ -974,6 +974,7 @@ mod tests {
         assert!(decoder.next(now).is_err());
     }
 
+    #[cfg(not(feature = "simulator"))]
     fn assert_pty_key_kinds(master: &mut std::fs::File, reader: &mut RawInput) {
         use bmux_terminal::event::{Event as CEvent, KeyCode as CCode, KeyEventKind as Kind};
         use std::io::Write;
@@ -994,9 +995,11 @@ mod tests {
     }
 
     /// Raw input has one process-wide owner: pty tests take turns.
+    #[cfg(not(feature = "simulator"))]
     static PTY_OWNER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// A raw-mode pty: its master and a reader owning its nonblocking slave.
+    #[cfg(not(feature = "simulator"))]
     fn raw_pty() -> (std::fs::File, RawInput) {
         use std::os::fd::{AsRawFd, FromRawFd};
         let mut master = -1;
@@ -1043,6 +1046,7 @@ mod tests {
         (master, RawInput::from_owned_tty(slave).unwrap())
     }
 
+    #[cfg(not(feature = "simulator"))]
     fn set_pty_size(master: &std::fs::File, cols: u16, rows: u16) {
         use std::os::fd::AsRawFd;
         let size = libc::winsize {
@@ -1058,6 +1062,8 @@ mod tests {
         );
     }
 
+    // Not in simulator builds: it reads a real terminal.
+    #[cfg(not(feature = "simulator"))]
     #[test]
     fn waits_reassemble_split_sequences_and_wake_on_events_only() {
         use std::io::Write;
@@ -1122,6 +1128,8 @@ mod tests {
         );
     }
 
+    // Not in simulator builds: it reads a real terminal.
+    #[cfg(not(feature = "simulator"))]
     #[test]
     fn real_pty_fragmented_packets_resize_and_flags() {
         use std::io::Write;
