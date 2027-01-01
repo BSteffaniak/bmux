@@ -11,6 +11,7 @@
 
 mod access;
 mod builtins;
+mod ciphers;
 mod colors;
 mod commonjs;
 mod completion;

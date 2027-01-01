@@ -256,9 +256,17 @@ What else differs from Node:
 **`crypto`**
 
 - There are hashes, HMAC, random values, `timingSafeEqual`, `pbkdf2`, `hkdf`,
-  `scrypt`, keys and signatures, and in `webcrypto` `getRandomValues`,
-  `randomUUID` and `subtle.digest`. Not there yet: ciphers, making key pairs,
-  encryption with RSA, Diffie-Hellman, `X509Certificate`, primes and `argon2`.
+  `scrypt`, ciphers, keys and signatures, and in `webcrypto` `getRandomValues`,
+  `randomUUID` and `subtle.digest`. Not there yet: making keys, encryption with
+  RSA, Diffie-Hellman, `X509Certificate`, primes and `argon2`.
+- Ciphers are AES with 128, 192 and 256 bits in CBC, CTR and GCM. All others, as
+  ECB, CCM, XTS and ChaCha20-Poly1305, are an `Unknown cipher`, and
+  `getCiphers()` does not have them.
+- With GCM, what `update()` of a `Decipheriv` gives is not checked yet, as in
+  Node: only `final()` knows whether the bytes are those that were encrypted, and
+  throws if they are not or if there was no `setAuthTag()`. Use nothing of them
+  before that. With one key and start value it encrypts at most 2^39 - 256 bits,
+  as the standard says; more is an error.
 - Keys with two halves are RSA (512 to 16384 bits), elliptic curves P-256, P-384
   and P-521, and Ed25519. Those of `rsa-pss`, `secp256k1`, X25519, X448, Ed448,
   DSA and Diffie-Hellman are not read, and no curves that a file describes

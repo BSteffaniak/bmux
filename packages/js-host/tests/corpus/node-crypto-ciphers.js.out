@@ -1,0 +1,370 @@
+names [ [ 'createCipheriv', 'createCipheriv', 4 ], [ 'createDecipheriv', 'createDecipheriv', 4 ], [ 'Cipheriv', 'Cipheriv', 4 ], [ 'Decipheriv', 'Decipheriv', 4 ], [ 'getCiphers', '', 0 ], [ 'getCipherInfo', 'getCipherInfo', 2 ] ]
+names [
+  'aes-128-cbc',   'aes-128-ctr',
+  'aes-128-gcm',   'aes-192-cbc',
+  'aes-192-ctr',   'aes-192-gcm',
+  'aes-256-cbc',   'aes-256-ctr',
+  'aes-256-gcm',   'aes128',
+  'aes192',        'aes256',
+  'id-aes128-GCM', 'id-aes192-GCM',
+  'id-aes256-GCM'
+]
+info aes-128-gcm { mode: 'gcm', name: 'id-aes128-gcm', nid: 895, blockSize: 1, ivLength: 12, keyLength: 16 }
+info id-aes256-GCM { mode: 'gcm', name: 'id-aes256-gcm', nid: 901, blockSize: 1, ivLength: 12, keyLength: 32 }
+info AES-256-CBC { mode: 'cbc', name: 'aes-256-cbc', nid: 427, blockSize: 16, ivLength: 16, keyLength: 32 }
+info aes256 { mode: 'cbc', name: 'aes-256-cbc', nid: 427, blockSize: 16, ivLength: 16, keyLength: 32 }
+info aes-192-ctr { mode: 'ctr', name: 'aes-192-ctr', nid: 905, blockSize: 1, ivLength: 16, keyLength: 24 }
+info nope undefined
+info 427 { mode: 'cbc', name: 'aes-256-cbc', nid: 427, blockSize: 16, ivLength: 16, keyLength: 32 }
+info 901 { mode: 'gcm', name: 'id-aes256-gcm', nid: 901, blockSize: 1, ivLength: 12, keyLength: 32 }
+info 1 undefined
+info undefined ! TypeError ERR_INVALID_ARG_TYPE The "nameOrNid" argument must be one of type string or number. Received undefined  
+info [object Object] ! TypeError ERR_INVALID_ARG_TYPE The "nameOrNid" argument must be one of type string or number. Received an instance of Object  
+info 1.5 ! RangeError ERR_OUT_OF_RANGE The value of "nameOrNid" is out of range. It must be an integer. Received 1.5  
+info __proto__ undefined
+info aes-256-gcm { keyLength: 3 } undefined
+info aes-256-cbc { keyLength: 3 } undefined
+info aes-256-gcm { keyLength: 32 } { mode: 'gcm', name: 'id-aes256-gcm', nid: 901, blockSize: 1, ivLength: 12, keyLength: 32 }
+info aes-256-cbc { keyLength: 32 } { mode: 'cbc', name: 'aes-256-cbc', nid: 427, blockSize: 16, ivLength: 16, keyLength: 32 }
+info aes-256-gcm { ivLength: 7 } { mode: 'gcm', name: 'id-aes256-gcm', nid: 901, blockSize: 1, ivLength: 7, keyLength: 32 }
+info aes-256-cbc { ivLength: 7 } undefined
+info aes-256-gcm { ivLength: 16 } { mode: 'gcm', name: 'id-aes256-gcm', nid: 901, blockSize: 1, ivLength: 16, keyLength: 32 }
+info aes-256-cbc { ivLength: 16 } { mode: 'cbc', name: 'aes-256-cbc', nid: 427, blockSize: 16, ivLength: 16, keyLength: 32 }
+info aes-256-gcm { ivLength: 129 } { mode: 'gcm', name: 'id-aes256-gcm', nid: 901, blockSize: 1, ivLength: 129, keyLength: 32 }
+info aes-256-cbc { ivLength: 129 } undefined
+info aes-256-gcm { ivLength: 'a' } ! TypeError ERR_INVALID_ARG_TYPE The "options.ivLength" property must be of type number. Received type string ('a')  
+info aes-256-cbc { ivLength: 'a' } ! TypeError ERR_INVALID_ARG_TYPE The "options.ivLength" property must be of type number. Received type string ('a')  
+info aes-256-gcm { keyLength: 1.5 } ! RangeError ERR_OUT_OF_RANGE The value of "options.keyLength" is out of range. It must be an integer. Received 1.5  
+info aes-256-cbc { keyLength: 1.5 } ! RangeError ERR_OUT_OF_RANGE The value of "options.keyLength" is out of range. It must be an integer. Received 1.5  
+info aes-256-gcm {} { mode: 'gcm', name: 'id-aes256-gcm', nid: 901, blockSize: 1, ivLength: 12, keyLength: 32 }
+info aes-256-cbc {} { mode: 'cbc', name: 'aes-256-cbc', nid: 427, blockSize: 16, ivLength: 16, keyLength: 32 }
+info aes-256-gcm 1 ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)  
+info aes-256-cbc 1 ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)  
+info aes-256-gcm null ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null  
+info aes-256-cbc null ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null  
+aes-128-cbc 0 [ 'jt0ypFLOvxaYOWShojIgzQ==', undefined, '0 0 0 0 0', true ]
+aes-128-cbc 1 [ 'N+mS0/tsSiSbyShrKTlB7w==', undefined, '0 0 0 0 1', true ]
+aes-128-cbc 15 [ 'qF9EkkTitBuh1VSlNoiBKA==', undefined, '0 0 0 0 15', true ]
+aes-128-cbc 16 [ 'XTG0ta9kX5sGs311+PS3lST3PTHDf1r1SfTqOzQpAb4=', undefined, '0 0 0 16 0 0 0', true ]
+aes-128-cbc 17 [ 'XTG0ta9kX5sGs311+PS3lct5AdeXn5Xm+6NIPrMosb8=', undefined, '0 0 0 16 0 0 1', true ]
+aes-128-cbc 32 [ 'XTG0ta9kX5sGs311+PS3lXo/aj1P1t5kBmJ824t79ZnUnToNG78Ke1botd5wFUPe', undefined, '0 0 0 16 0 16 0 0', true ]
+aes-128-cbc 33 [ 'XTG0ta9kX5sGs311+PS3lXo/aj1P1t5kBmJ824t79ZmXUEYN9urvUOQwjj4q8DvH', undefined, '0 0 0 16 0 16 0 1', true ]
+aes-128-cbc 100 [ 'XTG0ta9kX5sGs311+PS3lXo/aj1P1t5kBmJ824t79ZntRG9uP/JAZwZ2XCLwKU6zd6zpeGAb+GtH7o5P7RWmL5pHsvYHIfv4DoUetBDzHgRP0OPHUHnksXg79FDPFuedtaPv3Zm1BO6wbJviFsOzjA==', undefined, '0 0 0 16 0 16 16 16 16 0 16 0 4', true ]
+aes-192-cbc 0 [ 'Xs/3u2mZLjnnaoyP0hvWCQ==', undefined, '0 0 0 0 0', true ]
+aes-192-cbc 1 [ 'AWfZpQQgu1Jl/LNLvBSXuw==', undefined, '0 0 0 0 1', true ]
+aes-192-cbc 15 [ 'LlE/H4XsRPy+b2J9OT1OoQ==', undefined, '0 0 0 0 15', true ]
+aes-192-cbc 16 [ 'PBxN1/+PDHge6PsKzvm/gtZk9mERDEcc9AaOzbCyS9Y=', undefined, '0 0 0 16 0 0 0', true ]
+aes-192-cbc 17 [ 'PBxN1/+PDHge6PsKzvm/goO1tzBQ6qrI+4t/saNd5kA=', undefined, '0 0 0 16 0 0 1', true ]
+aes-192-cbc 32 [ 'PBxN1/+PDHge6PsKzvm/gvG10YrMcmxfsMWyc7EvHuxAOEAM7Oiohp34LDV2XH2h', undefined, '0 0 0 16 0 16 0 0', true ]
+aes-192-cbc 33 [ 'PBxN1/+PDHge6PsKzvm/gvG10YrMcmxfsMWyc7EvHuy+EW3JeHDTgM6glMAuVeT9', undefined, '0 0 0 16 0 16 0 1', true ]
+aes-192-cbc 100 [ 'PBxN1/+PDHge6PsKzvm/gvG10YrMcmxfsMWyc7EvHuwQ8VYvoVNp4+ZLNyI2L5V90FStpiytNfhzpH3QUOdojcld8hnkXycKHMezgRKHhgzg3N1NSD1P/E/8mIcugFIN+rOdCxLcqit2WNVKfGbx7Q==', undefined, '0 0 0 16 0 16 16 16 16 0 16 0 4', true ]
+aes-256-cbc 0 [ 'fLSGlDk10h/y7jz86sBC/w==', undefined, '0 0 0 0 0', true ]
+aes-256-cbc 1 [ 'GBH73DvN6yvxMhifyODHaw==', undefined, '0 0 0 0 1', true ]
+aes-256-cbc 15 [ 'IpGcYaBny32xVQeFwaAVgA==', undefined, '0 0 0 0 15', true ]
+aes-256-cbc 16 [ 'drS5+XpAfNzuYgTrR+JKzS7Az6gaQoojkVISdvWy6wE=', undefined, '0 0 0 16 0 0 0', true ]
+aes-256-cbc 17 [ 'drS5+XpAfNzuYgTrR+JKzfXhke3v7FI8+p9n2809aGA=', undefined, '0 0 0 16 0 0 1', true ]
+aes-256-cbc 32 [ 'drS5+XpAfNzuYgTrR+JKzVyG2dN/J06GnI8d9LwDQXz38AeJt3PZB3f1n4mnSzkt', undefined, '0 0 0 16 0 16 0 0', true ]
+aes-256-cbc 33 [ 'drS5+XpAfNzuYgTrR+JKzVyG2dN/J06GnI8d9LwDQXz1FgTlRxO8dAkC4ddhWzBq', undefined, '0 0 0 16 0 16 0 1', true ]
+aes-256-cbc 100 [ 'drS5+XpAfNzuYgTrR+JKzVyG2dN/J06GnI8d9LwDQXxC28YXiDDGMcd1ZeCa1cYX21DXp7QFAIENqkUBImxEsoS+yYZMzyXUvuFLNAl9RDtgEeAsOsw/g59v5My+XyW4YLw2LP8g+2w47zZMSco14Q==', undefined, '0 0 0 16 0 16 16 16 16 0 16 0 4', true ]
+aes-128-ctr 0 [ '', undefined, '0', true ]
+aes-128-ctr 1 [ '5Q==', undefined, '1 0', true ]
+aes-128-ctr 15 [ '5fnqfaSQ1AMHpR5dSLcq', undefined, '1 5 2 7 0', true ]
+aes-128-ctr 16 [ '5fnqfaSQ1AMHpR5dSLcq+A==', undefined, '1 5 2 8 0', true ]
+aes-128-ctr 17 [ '5fnqfaSQ1AMHpR5dSLcq+CQ=', undefined, '1 5 2 9 0', true ]
+aes-128-ctr 32 [ '5fnqfaSQ1AMHpR5dSLcq+CQdGv36itnoWd+jdXJLTxo=', undefined, '1 5 2 10 4 10 0', true ]
+aes-128-ctr 33 [ '5fnqfaSQ1AMHpR5dSLcq+CQdGv36itnoWd+jdXJLTxqD', undefined, '1 5 2 10 4 11 0', true ]
+aes-128-ctr 100 [ '5fnqfaSQ1AMHpR5dSLcq+CQdGv36itnoWd+jdXJLTxqDfj0QSU2xx3PYl2eIm4jCfRMcYxGvHztzFZ6JJQiHE4hebBWotGvSyk7Ad6V/iyuvCGLalrzzwvwM05iahj1uj8YCfw==', undefined, '1 5 2 10 4 20 8 17 16 11 6 0', true ]
+aes-192-ctr 0 [ '', undefined, '0', true ]
+aes-192-ctr 1 [ 'Lg==', undefined, '1 0', true ]
+aes-192-ctr 15 [ 'LlHyBLgNw7lJXig9iA0y', undefined, '1 5 2 7 0', true ]
+aes-192-ctr 16 [ 'LlHyBLgNw7lJXig9iA0yXw==', undefined, '1 5 2 8 0', true ]
+aes-192-ctr 17 [ 'LlHyBLgNw7lJXig9iA0yX8U=', undefined, '1 5 2 9 0', true ]
+aes-192-ctr 32 [ 'LlHyBLgNw7lJXig9iA0yX8W5SpW6e+VuukkMGKoZI58=', undefined, '1 5 2 10 4 10 0', true ]
+aes-192-ctr 33 [ 'LlHyBLgNw7lJXig9iA0yX8W5SpW6e+VuukkMGKoZI5/R', undefined, '1 5 2 10 4 11 0', true ]
+aes-192-ctr 100 [ 'LlHyBLgNw7lJXig9iA0yX8W5SpW6e+VuukkMGKoZI5/RPBxFBpXvokjf/Qz0dgYD19G96DAesA3iirPNUCdFd2HNqLlAj/2zM/dQvYVk7sdgQWSWe5AfUMBoQRU+7+iO+7+MQQ==', undefined, '1 5 2 10 4 20 8 17 16 11 6 0', true ]
+aes-256-ctr 0 [ '', undefined, '0', true ]
+aes-256-ctr 1 [ 'aw==', undefined, '1 0', true ]
+aes-256-ctr 15 [ 'ayt5X8qpmnHGhnjIEvZb', undefined, '1 5 2 7 0', true ]
+aes-256-ctr 16 [ 'ayt5X8qpmnHGhnjIEvZb2Q==', undefined, '1 5 2 8 0', true ]
+aes-256-ctr 17 [ 'ayt5X8qpmnHGhnjIEvZb2Rk=', undefined, '1 5 2 9 0', true ]
+aes-256-ctr 32 [ 'ayt5X8qpmnHGhnjIEvZb2RkrT9u8YCXTssrxcQzeFJc=', undefined, '1 5 2 10 4 10 0', true ]
+aes-256-ctr 33 [ 'ayt5X8qpmnHGhnjIEvZb2RkrT9u8YCXTssrxcQzeFJdR', undefined, '1 5 2 10 4 11 0', true ]
+aes-256-ctr 100 [ 'ayt5X8qpmnHGhnjIEvZb2RkrT9u8YCXTssrxcQzeFJdRpOAetB4gv8lw9UR6Dszl5F9w1+tIjyz4r1TJo+CRIyI3S2N/24e6OQdLDCn20XaMP9OykPDnhYmTXWCVK421gMWnkg==', undefined, '1 5 2 10 4 20 8 17 16 11 6 0', true ]
+aes-128-gcm 0 [ '', 'a7220b7d6e7eb8393b38c8bb250775f1', '0', true ]
+aes-128-gcm 1 [ '0w==', '98c9538e00841a892f456244efca5419', '1 0', true ]
+aes-128-gcm 15 [ '01oTnTDHdEgwTlExsW/z', 'a8126189bdb7d431824c72b357ce3a5a', '1 5 2 7 0', true ]
+aes-128-gcm 16 [ '01oTnTDHdEgwTlExsW/zzg==', 'b4c6c4ae054cce8c1fe8353792d66c65', '1 5 2 8 0', true ]
+aes-128-gcm 17 [ '01oTnTDHdEgwTlExsW/zzjk=', 'c49f60478dd21cb4dd33c84c419bd7f8', '1 5 2 9 0', true ]
+aes-128-gcm 32 [ '01oTnTDHdEgwTlExsW/zzjmZvwDFnIWNIgTu4cRicrQ=', '45c307cf825e4d71c60a636a4d0272af', '1 5 2 10 4 10 0', true ]
+aes-128-gcm 33 [ '01oTnTDHdEgwTlExsW/zzjmZvwDFnIWNIgTu4cRicrRi', '3e00df37798322eab32824cfc4f9ff0d', '1 5 2 10 4 11 0', true ]
+aes-128-gcm 100 [ '01oTnTDHdEgwTlExsW/zzjmZvwDFnIWNIgTu4cRicrRiuI8qrfrxOhiqBZypJmmOqKTL3etD4ftTdpzsskQqL0/HuyGpsC7DJGpzmxzi79xedyUPsVGrgbnj5sCgpQ/sKIdHsQ==', 'a33e9e086c0cd1fbb18f06319edd934a', '1 5 2 10 4 20 8 17 16 11 6 0', true ]
+aes-192-gcm 0 [ '', 'a1c7ec2085ed183e4c4a2309aad8af2e', '0', true ]
+aes-192-gcm 1 [ 'UA==', '2470a9037a8a386b19c74f33b1d59cf9', '1 0', true ]
+aes-192-gcm 15 [ 'UBgwPa39HEmIeEiUGsA0', 'c44e0f255097e59585d5f3785fe3240f', '1 5 2 7 0', true ]
+aes-192-gcm 16 [ 'UBgwPa39HEmIeEiUGsA0YA==', '646bdf3572334577fdd401958291251a', '1 5 2 8 0', true ]
+aes-192-gcm 17 [ 'UBgwPa39HEmIeEiUGsA0YLc=', '07ce9e3fe848d8053550480de8751c9b', '1 5 2 9 0', true ]
+aes-192-gcm 32 [ 'UBgwPa39HEmIeEiUGsA0YLcULE6pUKHLWrGLg4fJgwo=', 'f52dbc09e050be41d2f74c32c05ec9b1', '1 5 2 10 4 10 0', true ]
+aes-192-gcm 33 [ 'UBgwPa39HEmIeEiUGsA0YLcULE6pUKHLWrGLg4fJgwoj', '4320f5ba6844e5618497c0488cd21862', '1 5 2 10 4 11 0', true ]
+aes-192-gcm 100 [ 'UBgwPa39HEmIeEiUGsA0YLcULE6pUKHLWrGLg4fJgwojHB/iQh7qniYKAVnKT1Oi5+vSrtwdAf6UWMMtf3oo+YX//0G2j+AJWZlbaTQ4RU1XMsv8jY00Y49HLiGoz/zP4JZpsQ==', '05dcc3f365c2e002c3c695e9df49af84', '1 5 2 10 4 20 8 17 16 11 6 0', true ]
+aes-256-gcm 0 [ '', '4441294abc740f0e56219a47874e1c05', '0', true ]
+aes-256-gcm 1 [ 'Vw==', '975f259084eb5b5bf48b482763f6e84c', '1 0', true ]
+aes-256-gcm 15 [ 'V5uvi77hYyB26XU7+gn0', 'af352db8cecd329d91395950d87e2556', '1 5 2 7 0', true ]
+aes-256-gcm 16 [ 'V5uvi77hYyB26XU7+gn0hw==', 'be39059af4103d3f42f01d563bedd45f', '1 5 2 8 0', true ]
+aes-256-gcm 17 [ 'V5uvi77hYyB26XU7+gn0h5k=', '90a72aee1793a9563fb5015d3fc130a7', '1 5 2 9 0', true ]
+aes-256-gcm 32 [ 'V5uvi77hYyB26XU7+gn0h5lTYSnywpn4AQwpNJ1RlYc=', '8432c2bf7b8af92eb2515669740cfc98', '1 5 2 10 4 10 0', true ]
+aes-256-gcm 33 [ 'V5uvi77hYyB26XU7+gn0h5lTYSnywpn4AQwpNJ1RlYdF', 'b889a584f37ff515028e4ab81414ea7e', '1 5 2 10 4 11 0', true ]
+aes-256-gcm 100 [ 'V5uvi77hYyB26XU7+gn0h5lTYSnywpn4AQwpNJ1RlYdFYCqTkmOmwKbIv/Vo+NBnBnzSlXSLIfkxWUU4noyaUBs/Xk+XHL4jTSr+MK5x7kBBqUdbyjcTtfGYODqD45ooSN07pg==', 'd8700406e6dfec5c769a355dda76c66b', '1 5 2 10 4 20 8 17 16 11 6 0', true ]
+the counter goes on over its end '0c5483701576adf671e92dff4415588a02efb420e990840c6e61956ffa6db1a14e4f407cb8b533dc1035f8e9cae8604eef62c6b91948793e1bf604d8d58f73f875015165597cde0b34db08d81acd4c326e8f93be1fbde5094ff9a107643d31770e010329'
+the sizes of parts [ 0, 16, 16, 0, 32, 16 ]
+the sizes of parts [ 16, 16, 0, 16, 0 ]
+aes-256-gcm short key ! RangeError ERR_CRYPTO_INVALID_KEYLEN Invalid key length  
+aes-256-gcm short iv [ 'b3a3be8144', <Buffer 10 dc 28 94 bb 3c 76 f4 54 04 55 f3 c5 08 b4 72> ]
+aes-256-gcm empty iv ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-gcm iv null ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-gcm no iv ! TypeError ERR_INVALID_ARG_TYPE The "iv" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined  
+aes-256-gcm nothing ! TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received undefined  
+aes-256-gcm text [ 'a1b6df85cb', <Buffer 86 ab 23 14 d8 c4 8f 02 6d 3c ed c4 84 03 57 67> ]
+aes-256-gcm long iv ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-gcm both wrong ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-gcm key [ '6fb3a52525', <Buffer 02 63 0b 59 ed f0 3e 77 0c 9c 03 86 8b f7 3a ed> ]
+aes-256-gcm number ! TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received type number (1)  
+aes-256-gcm number ! TypeError ERR_INVALID_ARG_TYPE The "iv" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (1)  
+aes-256-gcm view [ '6fb3a52525', <Buffer 02 63 0b 59 ed f0 3e 77 0c 9c 03 86 8b f7 3a ed> ]
+aes-256-gcm encoding [ '71d52fffd2', <Buffer 56 d9 86 65 3c 70 50 90 c8 32 fa ec ac dc 31 f6> ]
+aes-256-gcm tag 3 ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 3  
+aes-256-gcm tag 12 [ '6fb3a52525', <Buffer 02 63 0b 59 ed f0 3e 77 0c 9c 03 86> ]
+aes-256-gcm tag -1 ! TypeError ERR_INVALID_ARG_VALUE The property 'options.authTagLength' is invalid. Received -1  
+aes-256-gcm tag 1.5 ! TypeError ERR_INVALID_ARG_VALUE The property 'options.authTagLength' is invalid. Received 1.5  
+aes-256-gcm tag a ! TypeError ERR_INVALID_ARG_VALUE The property 'options.authTagLength' is invalid. Received 'a'  
+aes-256-gcm tag null [ '6fb3a52525', <Buffer 02 63 0b 59 ed f0 3e 77 0c 9c 03 86 8b f7 3a ed> ]
+aes-256-gcm tag NaN ! TypeError ERR_INVALID_ARG_VALUE The property 'options.authTagLength' is invalid. Received NaN  
+aes-256-gcm tag 2147483648 ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 2147483648  
+aes-256-gcm tag 4294967296 ! TypeError ERR_INVALID_ARG_VALUE The property 'options.authTagLength' is invalid. Received 4294967296  
+aes-256-gcm options null [ '6fb3a52525', <Buffer 02 63 0b 59 ed f0 3e 77 0c 9c 03 86 8b f7 3a ed> ]
+aes-256-gcm options 1 [ '6fb3a52525', <Buffer 02 63 0b 59 ed f0 3e 77 0c 9c 03 86 8b f7 3a ed> ]
+aes-256-cbc short key ! RangeError ERR_CRYPTO_INVALID_KEYLEN Invalid key length  
+aes-256-cbc short iv ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-cbc empty iv ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-cbc iv null ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-cbc no iv ! TypeError ERR_INVALID_ARG_TYPE The "iv" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined  
+aes-256-cbc nothing ! TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received undefined  
+aes-256-cbc text [ 'e8fefaf6e15cf4f4cc13736dc1bb53e3', '' ]
+aes-256-cbc long iv ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-cbc both wrong ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-cbc key [ 'aaf7a0b1c5d4d4b8c8abeaa891ec2755', '' ]
+aes-256-cbc number ! TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received type number (1)  
+aes-256-cbc number ! TypeError ERR_INVALID_ARG_TYPE The "iv" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (1)  
+aes-256-cbc view [ 'aaf7a0b1c5d4d4b8c8abeaa891ec2755', '' ]
+aes-256-cbc encoding ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-cbc tag 3 [ 'aaf7a0b1c5d4d4b8c8abeaa891ec2755', '' ]
+aes-256-cbc tag 12 [ 'aaf7a0b1c5d4d4b8c8abeaa891ec2755', '' ]
+aes-256-cbc tag -1 ! TypeError ERR_INVALID_ARG_VALUE The property 'options.authTagLength' is invalid. Received -1  
+aes-256-cbc tag 1.5 ! TypeError ERR_INVALID_ARG_VALUE The property 'options.authTagLength' is invalid. Received 1.5  
+aes-256-cbc tag a ! TypeError ERR_INVALID_ARG_VALUE The property 'options.authTagLength' is invalid. Received 'a'  
+aes-256-cbc tag null [ 'aaf7a0b1c5d4d4b8c8abeaa891ec2755', '' ]
+aes-256-cbc tag NaN ! TypeError ERR_INVALID_ARG_VALUE The property 'options.authTagLength' is invalid. Received NaN  
+aes-256-cbc tag 2147483648 [ 'aaf7a0b1c5d4d4b8c8abeaa891ec2755', '' ]
+aes-256-cbc tag 4294967296 ! TypeError ERR_INVALID_ARG_VALUE The property 'options.authTagLength' is invalid. Received 4294967296  
+aes-256-cbc options null [ 'aaf7a0b1c5d4d4b8c8abeaa891ec2755', '' ]
+aes-256-cbc options 1 [ 'aaf7a0b1c5d4d4b8c8abeaa891ec2755', '' ]
+aes-256-ctr short key ! RangeError ERR_CRYPTO_INVALID_KEYLEN Invalid key length  
+aes-256-ctr short iv ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-ctr empty iv ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-ctr iv null ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-ctr no iv ! TypeError ERR_INVALID_ARG_TYPE The "iv" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined  
+aes-256-ctr nothing ! TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received undefined  
+aes-256-ctr text [ 'cbd816ab48', '' ]
+aes-256-ctr long iv ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-ctr both wrong ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-ctr key [ '0acb7e9f4b', '' ]
+aes-256-ctr number ! TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received type number (1)  
+aes-256-ctr number ! TypeError ERR_INVALID_ARG_TYPE The "iv" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (1)  
+aes-256-ctr view [ '0acb7e9f4b', '' ]
+aes-256-ctr encoding ! TypeError ERR_CRYPTO_INVALID_IV Invalid initialization vector  
+aes-256-ctr tag 3 [ '0acb7e9f4b', '' ]
+aes-256-ctr tag 12 [ '0acb7e9f4b', '' ]
+aes-256-ctr tag -1 ! TypeError ERR_INVALID_ARG_VALUE The property 'options.authTagLength' is invalid. Received -1  
+aes-256-ctr tag 1.5 ! TypeError ERR_INVALID_ARG_VALUE The property 'options.authTagLength' is invalid. Received 1.5  
+aes-256-ctr tag a ! TypeError ERR_INVALID_ARG_VALUE The property 'options.authTagLength' is invalid. Received 'a'  
+aes-256-ctr tag null [ '0acb7e9f4b', '' ]
+aes-256-ctr tag NaN ! TypeError ERR_INVALID_ARG_VALUE The property 'options.authTagLength' is invalid. Received NaN  
+aes-256-ctr tag 2147483648 [ '0acb7e9f4b', '' ]
+aes-256-ctr tag 4294967296 ! TypeError ERR_INVALID_ARG_VALUE The property 'options.authTagLength' is invalid. Received 4294967296  
+aes-256-ctr options null [ '0acb7e9f4b', '' ]
+aes-256-ctr options 1 [ '0acb7e9f4b', '' ]
+named nope ! Error ERR_CRYPTO_UNKNOWN_CIPHER Unknown cipher  
+named  ! Error ERR_CRYPTO_UNKNOWN_CIPHER Unknown cipher  
+named 1 ! TypeError ERR_INVALID_ARG_TYPE The "cipher" argument must be of type string. Received type number (1)  
+named undefined ! TypeError ERR_INVALID_ARG_TYPE The "cipher" argument must be of type string. Received undefined  
+named nope ! Error ERR_CRYPTO_UNKNOWN_CIPHER Unknown cipher  
+a public key ! TypeError ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE Invalid key object type public, expected secret.  
+without new [ true, true, true, [ '_decoder', '_options' ], 'undefined', 'undefined' ]
+iv 1 'c4e423eb34b9250fe8f5efdce1c1916cffb2ea8f74'
+iv 8 'a33e30fd6f2be89d24399937fb74ccbaddc0552b83'
+iv 11 '96e9fdc583be9571b296088356db1044cb4710f126'
+iv 12 '900478f6905903a5aae15db74b3a6faca48e57864c'
+iv 13 '5dbc44c7dd18e9727f4d087c426c249d9b8d14a416'
+iv 16 '7c6904bd1b3388b3d1ef5ef9c0bcb79758fc05cf34'
+iv 17 '9c5d3d00cd59850805559227db9d19fa10c00807fd'
+iv 60 '8d0ac01c615aec7e12bb10e206e300196267c80d6d'
+iv 127 '9b4b4b004b5f6d0e3d4e3c15890d3e2283f6ddda9b'
+iv 128 '239abd8bfd0249d7527e01f1a22cfe1954bac584e5'
+tag 0 undefined ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 0  
+tag 0 { authTagLength: 0 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 0  
+tag 0 { authTagLength: 16 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 0  
+tag 0 { authTagLength: 12 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 0  
+tag 1 undefined ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 1  
+tag 1 { authTagLength: 1 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 1  
+tag 1 { authTagLength: 16 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 1  
+tag 1 { authTagLength: 12 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 1  
+tag 3 undefined ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 3  
+tag 3 { authTagLength: 3 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 3  
+tag 3 { authTagLength: 16 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 3  
+tag 3 { authTagLength: 12 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 3  
+tag 4 undefined [ 4, 'hello' ]
+tag 4 { authTagLength: 4 } [ 4, 'hello' ]
+tag 4 { authTagLength: 16 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 4  
+tag 4 { authTagLength: 12 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 4  
+tag 5 undefined ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 5  
+tag 5 { authTagLength: 5 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 5  
+tag 5 { authTagLength: 16 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 5  
+tag 5 { authTagLength: 12 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 5  
+tag 8 undefined [ 8, 'hello' ]
+tag 8 { authTagLength: 8 } [ 8, 'hello' ]
+tag 8 { authTagLength: 16 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 8  
+tag 8 { authTagLength: 12 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 8  
+tag 11 undefined ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 11  
+tag 11 { authTagLength: 11 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 11  
+tag 11 { authTagLength: 16 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 11  
+tag 11 { authTagLength: 12 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 11  
+tag 12 undefined [ 12, 'hello' ]
+tag 12 { authTagLength: 12 } [ 12, 'hello' ]
+tag 12 { authTagLength: 16 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 12  
+tag 12 { authTagLength: 12 } [ 12, 'hello' ]
+tag 13 undefined [ 13, 'hello' ]
+tag 13 { authTagLength: 13 } [ 13, 'hello' ]
+tag 13 { authTagLength: 16 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 13  
+tag 13 { authTagLength: 12 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 13  
+tag 15 undefined [ 15, 'hello' ]
+tag 15 { authTagLength: 15 } [ 15, 'hello' ]
+tag 15 { authTagLength: 16 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 15  
+tag 15 { authTagLength: 12 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 15  
+tag 16 undefined [ 16, 'hello' ]
+tag 16 { authTagLength: 16 } [ 16, 'hello' ]
+tag 16 { authTagLength: 16 } [ 16, 'hello' ]
+tag 16 { authTagLength: 12 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 16  
+tag 17 undefined ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 17  
+tag 17 { authTagLength: 17 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 17  
+tag 17 { authTagLength: 16 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 17  
+tag 17 { authTagLength: 12 } ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 17  
+right [ 100, 0 ]
+other bytes ! Error undefined Unsupported state or unable to authenticate data  
+other bytes ! Error undefined Unsupported state or unable to authenticate data  
+other bytes ! Error undefined Unsupported state or unable to authenticate data  
+other tag ! Error undefined Unsupported state or unable to authenticate data  
+other tag ! Error undefined Unsupported state or unable to authenticate data  
+no tag ! Error undefined Unsupported state or unable to authenticate data  
+other extra ! Error undefined Unsupported state or unable to authenticate data  
+fewer ! Error undefined Unsupported state or unable to authenticate data  
+tag 1 ! TypeError ERR_INVALID_ARG_TYPE The "buffer" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (1)  
+tag undefined ! TypeError ERR_INVALID_ARG_TYPE The "buffer" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined  
+tag null ! TypeError ERR_INVALID_ARG_TYPE The "buffer" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received null  
+tag {} ! TypeError ERR_INVALID_ARG_TYPE The "buffer" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received an instance of Object  
+tag <Buffer > ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 0  
+tag 'abc' ! TypeError ERR_CRYPTO_INVALID_AUTH_TAG Invalid authentication tag length: 3  
+tag 'Decipheriv'
+tag after data [ true, 0 ]
+tag twice ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAuthTag  
+tag after a wrong one 'Decipheriv'
+the tag is a copy 0
+before the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation getAuthTag  
+twice <Buffer b1 34 7e 98 b8 86 4e 4b 5d 73 5d 16 5d bb 5c 3b>
+extra in parts <Buffer 38 5a ff 24 30 38 70 8a fc f7 78 e9 b0 eb 3e a3>
+extra after nothing 'Cipheriv'
+extra after data ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAAD  
+extra 1 ! TypeError ERR_INVALID_ARG_TYPE The "aadbuf" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (1)  
+extra undefined ! TypeError ERR_INVALID_ARG_TYPE The "aadbuf" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined  
+extra null ! TypeError ERR_INVALID_ARG_TYPE The "aadbuf" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received null  
+extra [object Object] ! TypeError ERR_INVALID_ARG_TYPE The "aadbuf" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received an instance of Object  
+extra { encoding: 'hex' } <Buffer 3b 49 41 be b1 fb 39 5d 1c 5f 47 af 2f cc 69 74>
+extra { plaintextLength: -1 } ! TypeError ERR_INVALID_ARG_VALUE The property 'options.plaintextLength' is invalid. Received -1  
+extra { plaintextLength: 3 } <Buffer 1b 93 d5 c6 af d9 28 e4 46 c5 2f de f8 53 9a c1>
+extra { plaintextLength: 'a' } ! TypeError ERR_INVALID_ARG_VALUE The property 'options.plaintextLength' is invalid. Received 'a'  
+encrypt aes-256-gcm update after the end ! Error undefined Trying to add data in unsupported state  
+encrypt aes-256-gcm final after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state  
+encrypt aes-256-gcm padding after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAutoPadding  
+encrypt aes-256-gcm extra after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAAD  
+encrypt aes-256-gcm tag after the end 16
+encrypt aes-256-gcm extra 'Cipheriv'
+encrypt aes-256-gcm nothing [ <Buffer >, 'Cipheriv' ]
+encrypt aes-256-gcm number ! TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)  
+encrypt aes-256-gcm ArrayBuffer ! TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of ArrayBuffer  
+decrypt aes-256-gcm update after the end ! Error undefined Trying to add data in unsupported state  
+decrypt aes-256-gcm final after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state  
+decrypt aes-256-gcm padding after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAutoPadding  
+decrypt aes-256-gcm extra after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAAD  
+decrypt aes-256-gcm tag after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAuthTag  
+decrypt aes-256-gcm extra 'Decipheriv'
+decrypt aes-256-gcm nothing [ <Buffer >, 'Decipheriv' ]
+decrypt aes-256-gcm number ! TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)  
+decrypt aes-256-gcm ArrayBuffer ! TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of ArrayBuffer  
+encrypt aes-256-cbc update after the end ! Error undefined Trying to add data in unsupported state  
+encrypt aes-256-cbc final after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state  
+encrypt aes-256-cbc padding after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAutoPadding  
+encrypt aes-256-cbc extra after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAAD  
+encrypt aes-256-cbc tag after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation getAuthTag  
+encrypt aes-256-cbc extra ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAAD  
+encrypt aes-256-cbc nothing [ <Buffer >, 'Cipheriv' ]
+encrypt aes-256-cbc number ! TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)  
+encrypt aes-256-cbc ArrayBuffer ! TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of ArrayBuffer  
+decrypt aes-256-cbc update after the end ! Error undefined Trying to add data in unsupported state  
+decrypt aes-256-cbc final after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state  
+decrypt aes-256-cbc padding after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAutoPadding  
+decrypt aes-256-cbc extra after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAAD  
+decrypt aes-256-cbc tag after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAuthTag  
+decrypt aes-256-cbc extra ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAAD  
+decrypt aes-256-cbc nothing [ <Buffer >, 'Decipheriv' ]
+decrypt aes-256-cbc number ! TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)  
+decrypt aes-256-cbc ArrayBuffer ! TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of ArrayBuffer  
+encrypt aes-256-ctr update after the end ! Error undefined Trying to add data in unsupported state  
+encrypt aes-256-ctr final after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state  
+encrypt aes-256-ctr padding after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAutoPadding  
+encrypt aes-256-ctr extra after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAAD  
+encrypt aes-256-ctr tag after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation getAuthTag  
+encrypt aes-256-ctr extra ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAAD  
+encrypt aes-256-ctr nothing [ <Buffer >, 'Cipheriv' ]
+encrypt aes-256-ctr number ! TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)  
+encrypt aes-256-ctr ArrayBuffer ! TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of ArrayBuffer  
+decrypt aes-256-ctr update after the end ! Error undefined Trying to add data in unsupported state  
+decrypt aes-256-ctr final after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state  
+decrypt aes-256-ctr padding after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAutoPadding  
+decrypt aes-256-ctr extra after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAAD  
+decrypt aes-256-ctr tag after the end ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAuthTag  
+decrypt aes-256-ctr extra ! Error ERR_CRYPTO_INVALID_STATE Invalid state for operation setAAD  
+decrypt aes-256-ctr nothing [ <Buffer >, 'Decipheriv' ]
+decrypt aes-256-ctr number ! TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)  
+decrypt aes-256-ctr ArrayBuffer ! TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of ArrayBuffer  
+half a block ! Error ERR_OSSL_WRONG_FINAL_BLOCK_LENGTH error:1C80006B:Provider routines::wrong final block length Provider routines wrong final block length
+no block ! Error ERR_OSSL_WRONG_FINAL_BLOCK_LENGTH error:1C80006B:Provider routines::wrong final block length Provider routines wrong final block length
+no padding ! Error ERR_OSSL_BAD_DECRYPT error:1C800064:Provider routines::bad decrypt Provider routines bad decrypt
+not wanted [ <Buffer 79 d1 f9 92 67 54 9d 3b 89 0b c9 91 49 1c 03 21>, <Buffer > ]
+not wanted <Buffer >
+not wanted ! Error ERR_OSSL_WRONG_FINAL_BLOCK_LENGTH error:1C80006B:Provider routines::wrong final block length Provider routines wrong final block length
+wanted [ 0, 16, 0, 0, 0 ]
+encodings [ '03', 'cc', '7391', '' ]
+encodings [ '', 'A8xx', '', 'l0E=' ]
+encodings [ 'h', '', 'é', '', 'é', '' ]
+no such encoding ! TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope  
+no such encoding ! TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope  
+no such encoding 1
+no digits ! TypeError ERR_INVALID_ARG_VALUE The argument 'encoding' is invalid for data of length 3. Received 'hex'  
+another encoding ! Error ERR_INTERNAL_ASSERTION Cannot change encoding  
+another encoding ! Error ERR_INTERNAL_ASSERTION Cannot change encoding  
+the same encoding [ '66', 'b7', <Buffer a8>, <Buffer 28>, <Buffer > ]
+warning DeprecationWarning DEP0182 Using AES-GCM authentication tags of less than 128 bits without specifying the authTagLength option when initializing decryption is deprecated.
+stream 6fb3a5252557c6f3c6d09fe26d9ffdf4efe18a8d82c1fa0f580b7361d953dbc9cabbd5e5b48f4401b2d251e38e3f435d8741e595ee0a8a78ae2fc0c8e2bcc21ce9403a501f0adaa6a48bac5211e4972706634003629803bbc33147913d28be6221c1c7d6a1f6d03655 <Buffer 80 11 d6 5c 3b 7f ab 67 9b 7f 98 bd 73 e7 79 d9>
+stream true
+stream ! Error undefined Unsupported state or unable to authenticate data
+stream ! ERR_OSSL_WRONG_FINAL_BLOCK_LENGTH error:1C80006B:Provider routines::wrong final block length
+data aaf7a0b1c5d4d4b8c8abeaa891ec2755
+end

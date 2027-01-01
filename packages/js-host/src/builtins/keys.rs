@@ -30,7 +30,7 @@ fn given(rt: &mut Runtime, made: Result<impl AsRef<[u8]>, Fault>) -> JsResult<Va
     }
 }
 
-fn text(rt: &Runtime, args: &[Value], at: usize) -> String {
+pub fn text(rt: &Runtime, args: &[Value], at: usize) -> String {
     match args.get(at) {
         Some(Value::String(text)) => rt.string_text(*text),
         _ => String::new(),

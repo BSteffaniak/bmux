@@ -21,10 +21,12 @@ bmux_web_scripts = { workspace = true }
 bmux_wipe = { workspace = true }
 brotli = { workspace = true }
 cbc = { workspace = true }
+ctr = { workspace = true }
 des = { workspace = true }
 digest = { workspace = true }
 ed25519-dalek = { workspace = true }
 getrandom = { workspace = true }
+ghash = { workspace = true }
 hkdf = { workspace = true }
 hmac = { workspace = true }
 md-5 = { workspace = true }
@@ -95,6 +97,7 @@ windows-sys = { workspace = true, features = [
 notify = { workspace = true }
 
 [dev-dependencies]
+aes-gcm = { workspace = true }
 bmux_test_tmp = { workspace = true }
 rcgen         = { workspace = true }
 

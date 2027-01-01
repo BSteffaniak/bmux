@@ -85,6 +85,7 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
         define_hashes(define);
         define_keys(define);
         define_random(define);
+        super::ciphers::define(define);
         super::keys::define(define);
     })
 }

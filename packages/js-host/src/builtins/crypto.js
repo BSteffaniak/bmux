@@ -227,6 +227,12 @@
   function createSign(algorithm, options) { return new (withPairs().Sign)(algorithm, options); }
   function createVerify(algorithm, options) { return new (withPairs().Verify)(algorithm, options); }
 
+  let ciphers;
+  const withCiphers = () => ciphers ??= require("internal/ciphers")({ KeyObject, secretIn, bytesOf, own, lazyTransform, BYTES, DATA, KEY });
+  function createCipheriv(cipher, key, iv, options) { return new (withCiphers().Cipheriv)(cipher, key, iv, options); }
+  function createDecipheriv(cipher, key, iv, options) { return new (withCiphers().Decipheriv)(cipher, key, iv, options); }
+  function getCipherInfo(nameOrNid, options) { return withCiphers().getCipherInfo(nameOrNid, options); }
+
   function timingSafeEqual() {
     const [a, b] = [0, 1].map((i) => {
       const value = arguments[i];
@@ -464,12 +470,13 @@
     createSecretKey, getHashes: () => host.names(), hkdf, hkdfSync, pbkdf2, pbkdf2Sync, randomBytes, randomFill, randomFillSync,
     randomInt, randomUUID, randomUUIDv7, scrypt, scryptSync, timingSafeEqual, getFips: () => 0, hash, Hash, Hmac, KeyObject,
     createPrivateKey, createPublicKey, createSign, createVerify, sign: signOneShot, verify: verifyOneShot,
+    createCipheriv, createDecipheriv, getCipherInfo, getCiphers: (0, () => withCiphers().getCiphers()),
     constants: Object.freeze(constants),
   };
   for (const name of ["prng", "pseudoRandomBytes", "rng"]) defineProperty(exports, name, { value: randomBytes, writable: true, configurable: true });
-  for (const name of ["Sign", "Verify"]) {
+  for (const [name, all] of [["Sign", withPairs], ["Verify", withPairs], ["Cipheriv", withCiphers], ["Decipheriv", withCiphers]]) {
     defineProperty(exports, name, {
-      get: () => withPairs()[name],
+      get: () => all()[name],
       set(value) { defineProperty(exports, name, { value, writable: true }); },
       enumerable: true, configurable: true,
     });

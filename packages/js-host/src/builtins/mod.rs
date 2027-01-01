@@ -7,6 +7,7 @@
 
 pub mod buffer;
 mod children;
+mod ciphers;
 pub mod contexts;
 mod crypto;
 mod datagrams;
@@ -123,6 +124,7 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("internal/performance.js"),
     ),
     ("internal/wire", include_str!("internal/wire.js")),
+    ("internal/ciphers", include_str!("internal/ciphers.js")),
     ("internal/key-pairs", include_str!("internal/key-pairs.js")),
     ("internal/keys", include_str!("internal/keys.js")),
     ("internal/lines", include_str!("internal/lines.js")),
@@ -387,7 +389,14 @@ pub fn costly(name: &str) -> &'static [&'static str] {
             "WriteStream",
             "promises",
         ],
-        "crypto" => &["Sign", "Verify", "subtle", "webcrypto"],
+        "crypto" => &[
+            "Cipheriv",
+            "Decipheriv",
+            "Sign",
+            "Verify",
+            "subtle",
+            "webcrypto",
+        ],
         "_http_agent" => &["Agent", "globalAgent"],
         "_http_client" => &["ClientRequest"],
         "_http_incoming" => &["IncomingMessage"],
