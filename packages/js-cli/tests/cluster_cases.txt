@@ -338,3 +338,55 @@ if (isPrimary) {
 2: 5 /?id=1 1 2: 6 /again 100000
 null 0
 closed
+### workers take turns
+if (isPrimary) {
+  cluster.schedulingPolicy = cluster.SCHED_RR;
+  log(cluster.schedulingPolicy);
+  (async () => {
+    const workers = [], ports = new Set();
+    for (let i = 0; i < 3; i++) {
+      const one = cluster.fork();
+      for (let j = 0; j < 2; j++) ports.add((await told(one, "listening"))[0].port);
+      workers.push(one);
+    }
+    const [plain, web] = ports;
+    log(ports.size);
+    const ask = () => new Promise((done, fail) => {
+      http.get({ port: web, host: "127.0.0.1", agent: false }, (response) => response.setEncoding("utf8").once("data", done)).on("error", fail);
+    });
+    let all = "";
+    for (let i = 0; i < 7; i++) all += await get(plain);
+    for (let i = 0; i < 7; i++) all += await ask();
+    log(all);
+    // One closes its servers, and another ends.
+    workers[0].send("close");
+    await told(workers[0], "message");
+    all = "";
+    for (let i = 0; i < 4; i++) all += await get(plain) + await ask();
+    log(all.includes("1"), all.length);
+    workers[1].kill();
+    await told(workers[1], "exit");
+    log(await get(plain), await ask());
+    workers[2].disconnect();
+    log(await told(workers[2], "exit"));
+    workers[0].disconnect();
+    log(await told(workers[0], "exit"));
+    net.connect(plain, "127.0.0.1").on("error", (error) => log(error.code));
+  })();
+} else (async () => {
+  const servers = [net.createServer((client) => client.end(String(worker.id))), http.createServer((request, response) => response.end(String(worker.id)))];
+  for (const server of servers) await listen(server, 0, "127.0.0.1");
+  process.on("message", () => {
+    let left = 2;
+    for (const server of servers) server.close(() => { if (--left === 0) process.send("closed"); });
+  });
+})();
+---
+2
+2
+12312311231231
+false 8
+3 3
+[ 0, null ]
+[ 0, null ]
+ECONNREFUSED

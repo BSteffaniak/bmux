@@ -130,10 +130,12 @@ What else differs from Node:
 **`cluster`**
 
 - The primary program opens a port and hands the socket to each worker that asks for it. The
-  workers then take connections by themselves, whoever is free first, as with `SCHED_NONE` of
-  Node. Taking turns (`SCHED_RR`, the usual of Node) is not available: who asks for it, by
-  `schedulingPolicy` or `NODE_CLUSTER_SCHED_POLICY=rr`, is warned once and goes on without, and
-  `schedulingPolicy` is always `SCHED_NONE`.
+  workers then take connections by themselves, whoever is free first. This is `SCHED_NONE` of
+  Node, which has `SCHED_RR` unless it is told otherwise, but for Windows. Who asks for that, by
+  `schedulingPolicy` or `NODE_CLUSTER_SCHED_POLICY=rr`, gets it: the primary program takes all
+  connections and hands them out in turn, which costs more for each. A worker that is killed
+  before it took one does not lose it. One that has `maxConnections` already closes what it gets;
+  Node asks the next.
 - Servers of `net`, `tls`, `http` and `https` are shared, on Unix also those at a path. On
   Windows, a worker listens at a path by itself, so that only one can.
 - A server with `exclusive: true` and sockets of `dgram` are the worker's own: a second worker

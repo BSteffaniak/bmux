@@ -573,12 +573,13 @@
     const isPath = Boolean(how & AT_PATH);
     // (There, nobody can hand on what listens at a path.)
     if (!share || exclusive || (isPath && process.platform === "win32")) return openAt(server, address, port, backlog, how);
-    share.ask(address, port, backlog, how, (error, native, key) => {
+    share.ask(address, port, backlog, how, (error, native, key, turns) => {
       if (error) {
         server.emit("error", typeof error === "number" ? errorAt(error, "bind", address ?? null, isPath ? undefined : port || undefined) : error);
         return;
       }
       if (server._handle) return share.refused(key, native);
+      if (turns) return openTurns(server, address, port, how, key, turns);
       openAt(server, address, port, backlog, how, native, key);
     });
   }
@@ -611,6 +612,27 @@
     nextTick(() => {
       if (server._handle) server.emit("listening");
     });
+  }
+
+  // The program that started this one takes the connections, and gives some to this one.
+  function openTurns(server, address, port, how, key, [own, ownPort]) {
+    const isPath = Boolean(how & AT_PATH);
+    server._handle = {
+      address: own, port: ownPort, path: isPath ? address : undefined, key, isHeld: false,
+      take(native) { accept(server, [native, ...(host.addresses(native) ?? [])]); },
+    };
+    holdTurns(server);
+    share.opened(server, key, isPath, address, port);
+    nextTick(() => {
+      if (server._handle) server.emit("listening");
+    });
+  }
+  // The program goes on for such a server.
+  function holdTurns(server, handle = server._handle) {
+    const holds = handle === server._handle && !server._unref;
+    if (!handle?.take || handle.isHeld === holds) return;
+    handle.isHeld = holds;
+    share.hold(holds);
   }
 
   function accept(server, [native, localAddress, localPort, remoteAddress, remotePort], { path } = server._handle) {
@@ -696,7 +718,8 @@
         const handle = this._handle;
         this._handle = null;
         if (handle.key !== undefined) share.closed(handle.key);
-        if (this[kServe]) {
+        if (handle.take) holdTurns(this, handle);
+        else if (this[kServe]) {
           this._unlisten(handle.isShared);
           // (Then connections may still come that this program took and the others cannot.)
           if (handle.isShared) return this;
@@ -727,12 +750,14 @@
     },
     ref() {
       this._unref = false;
-      if (this._handle) host.keepListening(this._handle.id, true);
+      if (this._handle?.take) holdTurns(this);
+      else if (this._handle) host.keepListening(this._handle.id, true);
       return this;
     },
     unref() {
       this._unref = true;
-      if (this._handle) host.keepListening(this._handle.id, false);
+      if (this._handle?.take) holdTurns(this);
+      else if (this._handle) host.keepListening(this._handle.id, false);
       return this;
     },
   }));
@@ -870,5 +895,5 @@
   }
 
   const shareBy = (one) => { share = one; };
-  return { kindOf, move, takeIn, TCP, Pipe, Socket, Server, createConnection, normalize, kServe, kShutting, kLeave, attach, calm, shareBy };
+  return { kindOf, move, takeIn, TCP, Pipe, Socket, Server, createConnection, normalize, kServe, kShutting, kLeave, attach, calm, shareBy, holdTurns };
 })

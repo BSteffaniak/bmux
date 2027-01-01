@@ -6,7 +6,7 @@
   const { inherit } = require("internal/stand-ins");
   const { Readable, Stream } = require("internal/streams");
   const net = require("net");
-  const { TCP, Pipe, Socket, kServe, kShutting, kLeave, attach, calm } = require("internal/sockets");
+  const { TCP, Pipe, Socket, kServe, kShutting, kLeave, attach, calm, holdTurns } = require("internal/sockets");
   const { STATUS_CODES, validateHeaderName, validateHeaderValue } = require("http");
   const { nextTick } = process;
   const host = natives.sockets();
@@ -899,12 +899,12 @@
       const [id, handle, own, ownPort] = found;
       this[kHandle] = handle;
       this[kLines].clear();
-      this[kListened] = true;
       this[kWork] = id;
       return [id, handle, own, ownPort];
     },
     close(callback) {
       const isOpen = Boolean(this._handle);
+      this[kListened] ||= isOpen;
       net.Server.prototype.close.call(this, callback);
       if (isOpen) this.closeIdleConnections();
       return this;
@@ -957,6 +957,7 @@
 
   // The program goes on for a server that listens, and for connections.
   function settle(server) {
+    if (server._handle?.take) return holdTurns(server);
     if (server[kWork] === undefined) return;
     const { size } = server[kLines];
     if (server[kShutting]) host.keepListening(server[kWork], true);

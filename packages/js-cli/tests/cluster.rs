@@ -39,13 +39,18 @@ impl Drop for Directory {
 
 /// What `code` prints, errors last.
 fn run(directory: &Directory, args: &[&str], code: &str) -> String {
+    run_by("", directory, args, code)
+}
+
+/// The same with this policy.
+fn run_by(policy: &str, directory: &Directory, args: &[&str], code: &str) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_bmux-js"));
     command.args(args).arg(directory.file(code));
     command
         .stdin(Stdio::null())
         .env("NO_COLOR", "1")
         .env("NODE_NO_WARNINGS", "1")
-        .env_remove("NODE_CLUSTER_SCHED_POLICY")
+        .env("NODE_CLUSTER_SCHED_POLICY", policy)
         .env("TMPDIR", bmux_test_tmp::root());
     let output = command.output().unwrap();
     let texts = [&output.stdout, &output.stderr].map(|text| String::from_utf8_lossy(text));
@@ -143,20 +148,55 @@ fn no_connection_is_lost_while_workers_change() {
     }
 }
 
+/// Unlike in Node, workers take connections by themselves unless somebody asks for turns.
 #[test]
-fn who_asks_for_turns_is_told_once() {
+fn who_asks_for_turns_gets_them() {
     let directory = Directory::new("policy");
-    let code = "
-        cluster.schedulingPolicy = cluster.SCHED_NONE;
-        process.on('warning', ({ message }) => log(message));
-        cluster.schedulingPolicy = cluster.SCHED_RR;
-        cluster.schedulingPolicy = cluster.SCHED_RR;
-        log(cluster.schedulingPolicy === cluster.SCHED_NONE);
-    ";
-    let found = run(&directory, &[], code);
-    let expected = "true\ncluster.SCHED_RR is not available in bmux js: the workers take \
-                    connections by themselves, as with cluster.SCHED_NONE.\n";
-    assert_eq!(found, expected);
+    let code = "log(cluster.schedulingPolicy);";
+    for (policy, number) in [("", "1\n"), ("none", "1\n"), ("rr", "2\n")] {
+        assert_eq!(run_by(policy, &directory, &[], code), number, "{policy}");
+    }
+}
+
+/// A worker that has no time gets no more connections, and what it did not take is not lost with
+/// it.
+#[test]
+fn a_connection_goes_to_who_has_time() {
+    let directory = Directory::new("turns");
+    let code = r#"
+if (isPrimary) (async () => {
+  const [first, second] = [cluster.fork(), cluster.fork()];
+  const [[{ port }]] = await Promise.all([told(first, "listening"), told(second, "listening")]);
+  first.send("work");
+  await told(first, "message");
+  let done = 0;
+  const all = Array.from({ length: 6 }, () => get(port).then((text) => {
+    if (++done === 5) first.process.kill("SIGKILL");
+    return text;
+  }));
+  log(await Promise.all(all));
+  second.disconnect();
+})();
+else {
+  net.createServer((client) => client.end(String(worker.id))).listen(0, "127.0.0.1");
+  process.on("message", () => { process.send("works", () => { for (;;); }); });
+}
+"#;
+    let found = run_by("rr", &directory, &[], code);
+    assert_eq!(found, "[ '2', '2', '2', '2', '2', '2' ]\n");
+}
+
+#[test]
+fn no_connection_is_lost_while_workers_take_turns() {
+    for how in ["net", "http"] {
+        let directory = Directory::new(&format!("turns-{how}"));
+        let code = LOAD.replace("process.argv[2]", &format!("'{how}'"));
+        assert_eq!(
+            run_by("rr", &directory, &[], &code),
+            "10 true []\n",
+            "{how}"
+        );
+    }
 }
 
 /// The worker is restricted as the primary program is, and neither listens where it may not.
