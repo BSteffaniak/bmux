@@ -80,6 +80,7 @@ fail-on-warnings = [
 # Endpoints, tasks, threads, time, files and randomness a deterministic simulation controls
 # (never enabled in the main workspace; see simulation/).
 simulator = [
+    "bmux_cli_args/simulator",
     "bmux_client/simulator",
     "bmux_config/simulator",
     "bmux_ipc/simulator",

@@ -94,12 +94,14 @@ fail-on-warnings = [
 
 # Deterministic simulation (see simulation/): files, threads and clocks are the run's.
 simulator = [
+    "bmux_attach_pipeline/simulator",
     "bmux_client/simulator",
     "bmux_config/simulator",
     "bmux_ipc/simulator",
     "bmux_plugin/simulator",
     "bmux_plugin_runtime/simulator",
     "bmux_plugin_sdk/simulator",
+    "bmux_terminal/simulator",
     "switchy_fs/simulator",
     "switchy_thread/simulator",
     "switchy_time/simulator",

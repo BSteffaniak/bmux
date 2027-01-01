@@ -128,6 +128,7 @@ image-compression = [
 ]
 simulator = [
     "bmux_client/simulator",
+    "bmux_image?/simulator",
     "bmux_ipc/simulator",
     "bmux_plugin/simulator",
     "bmux_plugin_sdk/simulator",

@@ -55,7 +55,11 @@ fail-on-warnings = [
     "bmux_tabs_plugin_api/fail-on-warnings",
     "bmux_workspaces_plugin_api/fail-on-warnings",
 ]
-simulator = ["switchy_process/simulator"]
+simulator = [
+    "bmux_plugin/simulator",
+    "bmux_plugin_sdk/simulator",
+    "switchy_process/simulator",
+]
 
 [dev-dependencies]
 bmux_clients_plugin      = { workspace = true }

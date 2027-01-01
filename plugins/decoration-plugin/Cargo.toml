@@ -98,6 +98,7 @@ scripting-luajit = ["dep:mlua", "mlua/luajit", "mlua/vendored", "mlua/send"]
 scripting-luau = ["dep:mlua", "mlua/luau", "mlua/vendored", "mlua/send"]
 # Deterministic simulation (see simulation/).
 simulator = [
+    "bmux_config_composition/simulator",
     "bmux_plugin/simulator",
     "bmux_plugin_sdk/simulator",
     "switchy_fs/simulator",

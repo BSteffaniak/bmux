@@ -67,7 +67,13 @@ fail-on-warnings = [
     "bmux_snapshot_runtime/fail-on-warnings",
 ]
 
-simulator = ["switchy_process/simulator", "switchy_time/simulator"]
+simulator = [
+    "bmux_ipc/simulator",
+    "bmux_plugin/simulator",
+    "bmux_plugin_sdk/simulator",
+    "switchy_process/simulator",
+    "switchy_time/simulator",
+]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.

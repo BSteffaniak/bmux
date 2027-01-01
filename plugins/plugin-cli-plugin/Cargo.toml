@@ -47,6 +47,11 @@ fail-on-warnings = [
     "bmux_error/fail-on-warnings",
 ]
 simulator = [
+    "bmux_cli_args/simulator",
+    "bmux_config/simulator",
+    "bmux_diagnostic_log/simulator",
+    "bmux_plugin/simulator",
+    "bmux_plugin_sdk/simulator",
     "switchy_env/simulator",
     "switchy_fs/simulator",
     "switchy_process/simulator",

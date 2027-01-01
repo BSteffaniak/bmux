@@ -151,6 +151,8 @@ runtime = [
     "dep:bmux_tabs_plugin_api",
 ]
 simulator = [
+    "bmux_attach_pipeline?/simulator",
+    "bmux_cli_args?/simulator",
     "bmux_client?/simulator",
     "bmux_config?/simulator",
     "bmux_ipc?/simulator",
@@ -158,6 +160,7 @@ simulator = [
     "bmux_plugin?/simulator",
     "bmux_plugin_runtime?/simulator",
     "bmux_plugin_sdk?/simulator",
+    "bmux_terminal?/simulator",
     "switchy_env/simulator",
     "switchy_fs/simulator",
     "switchy_thread/simulator",

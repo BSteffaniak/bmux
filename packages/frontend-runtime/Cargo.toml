@@ -33,4 +33,9 @@ fail-on-warnings = [
 ]
 
 # The clock of a simulation run, in place of the system's.
-simulator = ["switchy_time/simulator"]
+simulator = [
+    "bmux_attach_pipeline/simulator",
+    "bmux_client/simulator",
+    "bmux_tui/simulator",
+    "switchy_time/simulator",
+]

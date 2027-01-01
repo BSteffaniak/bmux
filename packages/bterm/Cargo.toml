@@ -105,6 +105,7 @@ fail-on-warnings = [
     "bmux_sessions_plugin_api/fail-on-warnings",
     "bmux_snapshot_plugin_api/fail-on-warnings",
     "bmux_start_screen/fail-on-warnings",
+    "bmux_start_sessions/fail-on-warnings",
     "bterm_start_scenes/fail-on-warnings",
     "bmux_render_shaders/fail-on-warnings",
     "bmux_shader_control/fail-on-warnings",

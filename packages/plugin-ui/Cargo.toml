@@ -32,4 +32,9 @@ fail-on-warnings = [
 ]
 
 # The locks of a simulation run, in place of the system's.
-simulator = ["switchy_thread/simulator"]
+simulator = [
+    "bmux_plugin/simulator",
+    "bmux_plugin_sdk/simulator",
+    "bmux_tui/simulator",
+    "switchy_thread/simulator",
+]

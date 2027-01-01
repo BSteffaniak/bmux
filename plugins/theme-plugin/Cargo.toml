@@ -103,6 +103,8 @@ fail-on-warnings = [
 # Deterministic simulation (see simulation/).
 simulator = [
     "bmux_config/simulator",
+    "bmux_config_composition/simulator",
+    "bmux_ipc/simulator",
     "bmux_plugin/simulator",
     "bmux_plugin_sdk/simulator",
     "bmux_plugin_ui/simulator",

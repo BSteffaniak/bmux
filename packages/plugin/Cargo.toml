@@ -87,6 +87,7 @@ simulator = [
     "bmux_perf_telemetry/simulator",
     "bmux_plugin_runtime/simulator",
     "bmux_plugin_sdk/simulator",
+    "bmux_tui?/simulator",
     "switchy_async/thread-simulator",
     "switchy_env/simulator",
     "switchy_fs/simulator",
