@@ -722,6 +722,14 @@ plugin that subscribes to them. Each plugin instance has its own queue: it
 gets its events in order, one at a time, whatever the other plugins do. A
 plugin that is more than 256 events behind misses the oldest ones.
 
+A plugin that missed events is told so by the event `bmux.core/events_missed`,
+whose payload has `count`: how many, at most, that concern it. It comes where
+the events are missing, whatever kinds the plugin subscribes to, and several
+gaps in a row are one event. It means: read again whatever you keep, such as a
+list built from earlier events. The changes that were lost are then in what is
+read, and later ones follow as events, of which some may repeat what was read.
+In Rust, `on_events_missed` handles it (its documentation has an example).
+
 A starting host, and a stopping one, waits up to 5 seconds for the plugins to
 handle its event. A plugin that fails or takes longer is named in
 the log, and the host goes on.

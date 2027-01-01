@@ -1883,6 +1883,7 @@ impl super::event_queue::EventTarget for ProductionPlugin {
         }
         let subscriptions = &self.declaration.event_subscriptions;
         subscriptions.is_empty()
+            || event.missed_events().is_some()
             || subscriptions
                 .iter()
                 .any(|subscription| subscription.matches(event))

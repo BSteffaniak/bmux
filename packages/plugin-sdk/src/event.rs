@@ -7,6 +7,8 @@ use crate::{PluginError, PluginEventKind, Result};
 /// Kind of [`PluginEvent::settings_changed`].
 const SETTINGS_CHANGED: PluginEventKind =
     PluginEventKind::from_static("bmux.core/settings_changed");
+/// Kind of [`PluginEvent::events_missed`].
+const EVENTS_MISSED: PluginEventKind = PluginEventKind::from_static("bmux.core/events_missed");
 
 /// A published plugin event.
 ///
@@ -80,6 +82,28 @@ impl PluginEvent {
                     details: "the changed settings do not decode".to_owned(),
                 }),
         )
+    }
+
+    /// The host event that tells a plugin it missed host events, at most `count` that concern it.
+    #[must_use]
+    pub fn events_missed(count: u64) -> Self {
+        Self {
+            kind: EVENTS_MISSED,
+            payload: serde_json::json!({ "count": count }),
+        }
+    }
+
+    /// How many host events the plugin missed at most, when this is [`Self::events_missed`].
+    ///
+    /// The host sends it, in place of the events that are lost, to every plugin that handles host
+    /// events, whatever that plugin subscribes to. It means: read again whatever you keep. What
+    /// is read then has the lost changes in it, and later changes follow as events.
+    #[must_use]
+    pub fn missed_events(&self) -> Option<u64> {
+        (self.kind == EVENTS_MISSED).then(|| {
+            let count = self.payload.get("count").and_then(Value::as_u64);
+            count.unwrap_or(1)
+        })
     }
 
     /// Decode a typed event's payload into a concrete type.

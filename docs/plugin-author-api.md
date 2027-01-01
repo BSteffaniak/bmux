@@ -208,6 +208,7 @@ markers; nothing in it is product specific:
 | `emits::<E>()`                            | A contract event `P` publishes: its channel is registered for the activation before `activate` runs.                                                           |
 | `subscribe::<C>()`                        | An events interface `P` follows; `Activation::events::<C>()` refuses undeclared subscriptions.                                                                 |
 | `on_event(handler)`                       | Host events delivered to the plugin.                                                                                                                           |
+| `on_events_missed(handler)`               | How many host events were lost at most: read again whatever the plugin keeps. Without it `on_event` gets the event.                                             |
 | `typed_services(register)`                | Context-aware registration of typed handles that are not generated providers; may refuse.                                                                      |
 | `registrations(register)`                 | Activation-time contributions (state, readiness, frontend extensions).                                                                                         |
 

@@ -32,8 +32,8 @@ mod contributions_tests;
 mod plugin;
 pub use plugin::{
     Activation, CommandHandler, Deactivation, Declarations, DeclaredInstance, EventHandler,
-    NativeCommandHandler, Plugin, PluginCrate, RegistrationsFn, ServiceClient, TypedServicesFn,
-    definition, manifest_contribution, packaged,
+    MissedEventsHandler, NativeCommandHandler, Plugin, PluginCrate, RegistrationsFn, ServiceClient,
+    TypedServicesFn, definition, manifest_contribution, packaged,
 };
 
 use crate::definition::{PluginCallContext, PluginHostServices};
