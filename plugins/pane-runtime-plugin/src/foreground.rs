@@ -13,6 +13,9 @@
 //! through the platform's per-group listing. Readers take the retained state, so a listing never
 //! waits on the operating system and never mistakes a read that failed for a
 //! job that ended: that pane's foreground is [`Foreground::Unknown`].
+//!
+//! Where terminals have no foreground group (Windows), a pane runs what its
+//! shell reports with its command and prompt marks, or what it was launched with.
 
 use std::time::Duration;
 

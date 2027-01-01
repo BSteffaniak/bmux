@@ -127,6 +127,18 @@ program, then `pwsh.exe`, then `powershell.exe` (each only from an absolute
 `PATH` entry), then `COMSPEC`, then `cmd.exe`. A POSIX `SHELL` exported by Git
 Bash or MSYS (`/usr/bin/bash`) is ignored.
 
+## What a pane runs, and where
+
+A Windows console has no foreground process group, so what a pane runs is what
+its shell reports through bmux's shell integration (Bash, Zsh, Fish, Nushell):
+the command line of each command, from its start to the next prompt. A program a
+pane was launched with is known without a shell. With that, agents are found in
+such panes as they are on Unix, by the first word of the command line.
+
+The shells of MSYS2, Git for Windows and Cygwin have paths of their own (`/tmp`,
+`/c/Users`). Their integration reports each directory as `cygpath -ml` gives it
+(`C:/Users`), so that bmux can run git there and start other panes there.
+
 ## Known gaps
 
 - Cluster snapshot staging verifies ownership with Unix uids and modes; on
@@ -135,9 +147,16 @@ Bash or MSYS (`/usr/bin/bash`) is ignored.
 - `bmux drive` does not detect a dead session process on Windows
   (`process_alive` is always false), so a session whose server died must be
   removed by hand from the drive home.
-- Pane working-directory and foreground-process tracking, cooperative stop and
-  signals, application resurrection and the bare terminal mode are not
-  implemented on Windows.
+- Shells without bmux's integration (PowerShell, `cmd`, a Bash started as `sh`)
+  do not report their commands and directories, and the processes of a pane are
+  not inspected instead: what such a pane runs is unknown.
+- The shells of Git for Windows lose about one in five of the first keys typed after
+  their console's size changed, also two seconds after it and without bmux between
+  (tried with Bash 5.3 on Windows Server 2025; `cmd` loses none).
+- Windows' own console drops the images a program prints (sixel was tried on
+  Windows Server 2025, build 26100), so panes show none.
+- Cooperative stop and signals, application resurrection and the bare terminal
+  mode are not implemented on Windows.
 
 ## Mechanical guard and review scope
 

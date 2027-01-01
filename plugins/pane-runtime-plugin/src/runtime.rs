@@ -2660,6 +2660,8 @@ struct PaneResurrectionRuntime {
     execution_token: Option<String>,
     active_command: Option<String>,
     active_command_source: Option<PaneCommandSource>,
+    /// How many commands this incarnation's shell reported.
+    commands_started: i32,
     ended: Option<EndedCommand>,
     last_known_cwd: Option<String>,
 }
@@ -2681,6 +2683,7 @@ impl PaneResurrectionRuntime {
             execution_token: snapshot.execution_token.clone(),
             active_command: snapshot.active_command.clone(),
             active_command_source: snapshot.active_command_source,
+            commands_started: 0,
             ended: None,
             last_known_cwd: snapshot.last_known_cwd.clone(),
         }
@@ -2778,6 +2781,23 @@ impl PaneResurrectionRuntime {
                 .is_some_and(|cwd| self.last_known_cwd.as_ref() != Some(cwd)))
     }
 
+    /// What the pane's shell says it runs: unknown until it reported anything.
+    /// A job has the number of its command for its group, so that the same
+    /// command run again is another job.
+    fn reported_foreground(&self) -> crate::foreground::Foreground {
+        use crate::foreground::Foreground;
+        if self.observed_cwd.is_none() {
+            return Foreground::Unknown;
+        }
+        match (&self.active_command, self.active_command_source) {
+            (Some(command), Some(PaneCommandSource::Verbatim)) => Foreground::Job {
+                group: self.commands_started,
+                commands: vec![command.clone()],
+            },
+            _ => Foreground::Shell,
+        }
+    }
+
     fn to_snapshot(&self) -> PaneResurrectionSnapshot {
         PaneResurrectionSnapshot {
             execution_token: self.execution_token.clone(),
@@ -2841,6 +2861,7 @@ impl PaneResurrectionRuntime {
             PaneShellMetadataEvent::CommandStart { command, cwd } => {
                 self.active_command = Some(command);
                 self.active_command_source = Some(PaneCommandSource::Verbatim);
+                self.commands_started = self.commands_started.wrapping_add(1);
                 self.last_known_cwd = Some(cwd);
             }
             PaneShellMetadataEvent::Prompt { cwd } => {
@@ -16012,6 +16033,8 @@ struct ForegroundTarget {
     execution: Arc<execution::ExecutionCapture>,
     own_group: Arc<switchy_thread::sync::Mutex<Option<i32>>>,
     launched: bool,
+    /// The command line of a launched program, where its terminal tells no foreground group.
+    launch_command: Option<String>,
     process_id: Arc<switchy_thread::sync::Mutex<Option<u32>>>,
     shell: String,
     resurrection_state: Arc<switchy_thread::sync::Mutex<PaneResurrectionRuntime>>,
@@ -16097,6 +16120,15 @@ fn foreground_targets(manager: &SessionRuntimeManager) -> Vec<ForegroundTarget> 
             execution: Arc::clone(&pane.execution),
             own_group: Arc::clone(&pane.process_group_id),
             launched: pane.meta.launch.is_some(),
+            launch_command: pane
+                .meta
+                .launch
+                .as_ref()
+                .filter(|_| !bmux_pty::behavior().terminal_device)
+                .map(|launch| {
+                    let words = std::iter::once(&launch.program).chain(&launch.args);
+                    words.map(String::as_str).collect::<Vec<_>>().join(" ")
+                }),
             process_id: Arc::clone(&pane.process_id),
             shell: pane.meta.shell.clone(),
             resurrection_state: Arc::clone(&pane.resurrection_state),
@@ -16294,13 +16326,43 @@ fn observe_due_foregrounds(
         })
         .collect::<Vec<_>>();
     let groups = std::cell::LazyCell::new(read_groups);
+    let terminals_tell = bmux_pty::behavior().terminal_device;
     for (target, terminal, refresh) in due {
-        if let Some(revision) =
+        let revision = if terminals_tell {
             observe_foreground(target, terminal, refresh, |group| groups.members(group))
-        {
+        } else {
+            take_reported_foreground(target)
+        };
+        if let Some(revision) = revision {
             changed(target, revision);
         }
     }
+}
+
+/// Retain what one pane runs where its terminal has no foreground group to ask
+/// for (a Windows console): what its shell reports, or the program it was
+/// launched with, which runs as long as the pane does. Returns the new
+/// foreground revision when it changed.
+fn take_reported_foreground(target: &ForegroundTarget) -> Option<u64> {
+    use crate::foreground::Foreground;
+    let next = target.launch_command.as_ref().map_or_else(
+        || {
+            target
+                .resurrection_state
+                .lock()
+                .map_or(Foreground::Unknown, |state| state.reported_foreground())
+        },
+        |command| Foreground::Job {
+            group: 1,
+            commands: vec![command.clone()],
+        },
+    );
+    // Both tell their end: the shell with its next prompt, the program with the pane's.
+    target.foreground.set_watched(true);
+    target
+        .foreground
+        .set(next)
+        .then(|| target.foreground.current().0)
 }
 
 /// What one pane's terminal shows now.
@@ -29520,6 +29582,37 @@ exit 7"#
         assert_eq!(reported("cygwin", cygpath), "C:/Temp/work");
         assert_eq!(reported("linux-gnu", cygpath), "/tmp/work");
         assert_eq!(reported("msys", "cygpath() { return 1; }"), "/tmp/work");
+    }
+
+    /// Where no terminal tells its foreground, the shell does: nothing until it reported
+    /// anything, then each command it starts, a job of its own, until the next prompt.
+    #[test]
+    fn a_shells_reports_say_what_the_pane_runs() {
+        use crate::foreground::Foreground;
+        let prompt = || PaneShellMetadataEvent::Prompt { cwd: "/work".into() };
+        let start = || PaneShellMetadataEvent::CommandStart {
+            command: "claude --resume".into(),
+            cwd: "/work".into(),
+        };
+        // What the pane ran before its server restarted is not what it runs now.
+        let mut state = PaneResurrectionRuntime::from_snapshot(&PaneResurrectionSnapshot {
+            active_command: Some("vim".into()),
+            active_command_source: Some(PaneCommandSource::Verbatim),
+            ..PaneResurrectionSnapshot::default()
+        });
+        assert_eq!(state.reported_foreground(), Foreground::Unknown);
+        state.apply_event(prompt());
+        assert_eq!(state.reported_foreground(), Foreground::Shell);
+        let job = |group| Foreground::Job {
+            group,
+            commands: vec!["claude --resume".into()],
+        };
+        state.apply_event(start());
+        assert_eq!(state.reported_foreground(), job(1));
+        state.apply_event(prompt());
+        assert_eq!(state.reported_foreground(), Foreground::Shell);
+        state.apply_event(start());
+        assert_eq!(state.reported_foreground(), job(2));
     }
 
     /// Startup files that replace `XDG_DATA_DIRS` do not cost nested shells their hooks.
