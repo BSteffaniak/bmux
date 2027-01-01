@@ -192,8 +192,8 @@ fn a_script_of_a_package_ends_before_it_runs_again() {
     let up = |name: &str| {
         format!(
             "require('./dep.js'); setInterval(() => {{}}, 1000);
-             require('fs').writeFileSync('{name}.up', '');
-             console.log('{name}', process.pid, 'up');"
+             console.log('{name}', process.pid, 'up');
+             require('fs').writeFileSync('{name}.up', '');"
         )
     };
     place.write("dep.js", "");
@@ -220,13 +220,18 @@ fn a_script_of_a_package_ends_before_it_runs_again() {
         ends(&id);
     }
 
-    std::fs::remove_file(place.0.path().join("back.up")).unwrap();
+    // (The script ends once it is there, so that it may not be there from before.)
+    let back = place.0.path().join("back.up");
+    std::fs::remove_file(&back).unwrap();
     let mut run = place.start(&["run", "--watch", "leave"]);
-    let running = ids(&run.until(DONE));
-    assert!(running.len() == 1 && is_running(&running[0]));
+    let said = run.until(DONE);
+    let running = ids(&said);
+    assert!(running.len() == 1 && is_running(&running[0]), "{said}");
+    std::fs::remove_file(&back).unwrap();
     place.write("dep.js", "// more");
-    let running_now = ids(&run.until(DONE));
-    assert!(running_now.len() == 1 && !is_running(&running[0]));
+    let said = run.until(DONE);
+    let running_now = ids(&said);
+    assert!(running_now.len() == 1 && !is_running(&running[0]), "{said}");
     run.end();
     ends(&running_now[0]);
 }
