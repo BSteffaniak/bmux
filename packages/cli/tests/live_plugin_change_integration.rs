@@ -571,6 +571,52 @@ async fn an_installed_plugin_cannot_change_which_plugins_run() {
     fixture.server.finish();
 }
 
+/// The kinds of the host events that a `listening` plugin named, in order.
+fn heard(server: &support::ServerEnv) -> Vec<String> {
+    let output = server.server_output();
+    output
+        .lines()
+        .filter_map(|line| line.strip_prefix("live: listening heard bmux.core/"))
+        .map(str::to_owned)
+        .collect()
+}
+
+async fn until_heard(server: &support::ServerEnv, kind: &str) {
+    switchy_async::time::timeout(support::HANG_GUARD, async {
+        while !heard(server).iter().any(|heard| heard == kind) {
+            switchy_async::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{kind} is not among {:?}", heard(server)));
+}
+
+/// A server that starts tells its plugins so before anything else, also when it
+/// restores sessions and a client is waiting at the door.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plugin_hears_that_the_server_started_before_anything_else() {
+    let mut fixture = Fixture::new("live-plugin-order");
+    fixture.server.isolate_shell_config();
+    let listening = package("listening", &fixture.editions);
+    fixture.install(&listening);
+    for name in ["first", "restored"] {
+        fixture.server.start();
+        support::assert_success(
+            &fixture.server.run(&["session", "new", name]),
+            "create session",
+        );
+        until_heard(&fixture.server, "session_created").await;
+        let heard = heard(&fixture.server);
+        assert_eq!(heard[..2], ["server_starting", "server_started"]);
+        let starts = heard.iter().filter(|kind| kind.starts_with("server_start"));
+        assert_eq!(starts.count(), 2, "each once: {heard:?}");
+        if name == "first" {
+            fixture.server.stop();
+        }
+    }
+    fixture.server.finish();
+}
+
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plugin_that_does_not_stop_is_not_replaced() {
     let mut fixture = Fixture::new("live-plugin-stuck");

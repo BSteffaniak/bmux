@@ -166,10 +166,6 @@ pub async fn connect_if_running_with_context(
     }
 }
 
-pub async fn connect_raw(client_name: &'static str) -> Result<BmuxClient> {
-    connect_raw_with_context(client_name, ConnectionContext::default()).await
-}
-
 pub async fn connect_raw_with_context(
     client_name: &'static str,
     context: ConnectionContext<'_>,
