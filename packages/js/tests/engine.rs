@@ -1659,6 +1659,26 @@ fn match_without_g_stays_observable() {
     );
 }
 
+/// A text without `$` in place of matches is put there as the general way would.
+#[test]
+fn plain_replacements_are_those_of_a_function() {
+    check(
+        r"const texts = ['', 'a', 'aXbXc', 'XX', '/a//b///c', 'caf\u00e9 \u00ff-\u00ff', 'a\u{1F600}b\u4e2d', 'no'.repeat(300)];
+          const patterns = ['X', 'X*', '^', '$', '', '\\/+', '[^a]', '\\b', '(a)|(b)', '(?<=a)', '\u00ff', 'z', '(?:)'];
+          const bad = []; let count = 0;
+          for (const pattern of patterns) for (const flags of ['', 'g', 'y', 'gy', 'gu', 'gi', 'gm'])
+            for (const text of texts) for (const by of ['', '-', 'XY', '\u00e9', '\u4e2d']) for (const at of [0, 2]) {
+              const [one, other] = [new RegExp(pattern, flags), new RegExp(pattern, flags)];
+              one.lastIndex = other.lastIndex = at;
+              const [is, was] = [text.replace(one, by), text.replace(other, () => by)];
+              count++;
+              if (is !== was || one.lastIndex !== other.lastIndex) bad.push([pattern, flags, text, by, at]);
+            }
+          count + ' ' + JSON.stringify(bad.slice(0, 5))",
+        "7280 []",
+    );
+}
+
 #[test]
 fn replace_without_a_match_gives_the_string_back() {
     check("'abc'.replace(/z/, 'y') === 'abc'", "true");

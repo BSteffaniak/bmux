@@ -1291,6 +1291,59 @@ fn symbol_replace(
     Ok(Value::String(JsStr::from_units(acc, &mut rt.heap)))
 }
 
+/// Whether what is put in place of matches in `s` is `text` as it is, and both are strings of
+/// one-byte code units.
+fn is_plain(rt: &Runtime, s: JsStr, text: JsStr) -> bool {
+    use crate::heap::StrUnits::Latin1;
+    matches!(rt.heap.str_units(s), Latin1(_))
+        && matches!(rt.heap.str_units(text), Latin1(text) if !text.contains(&b'$'))
+}
+
+/// [`replace_fast`] for such strings: nothing is made of the matches.
+fn replace_plain(
+    rt: &mut Runtime,
+    r: Gc,
+    re: &Regex,
+    fs: FlagSet,
+    s: JsStr,
+    text: JsStr,
+) -> JsResult<Value> {
+    use crate::heap::StrUnits::Latin1;
+    if fs.global {
+        set_last_index(rt, r, 0)?;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let (mut checked, mut copied) = (0, 0);
+    let mut is_same = true;
+    while let Some(caps) = exec_raw(rt, r, re, fs, s)? {
+        let (from, to) = caps[0].unwrap_or((0, 0));
+        if let (Latin1(s), Latin1(text)) = (rt.heap.str_units(s), rt.heap.str_units(text)) {
+            if is_same {
+                out.reserve_exact(s.len() + text.len());
+            }
+            // (Matches come in order, and do not overlap.)
+            out.extend_from_slice(&s[copied..from]);
+            out.extend_from_slice(text);
+        }
+        (is_same, copied) = (false, to);
+        rt.building(out.len(), &mut checked)?;
+        if !fs.global {
+            break;
+        }
+        if from == to {
+            let next = advance(s, last_index(rt, r)?, fs.unicode_mode(), &rt.heap);
+            set_last_index(rt, r, usize::try_from(next).unwrap_or(usize::MAX))?;
+        }
+    }
+    if is_same {
+        return Ok(Value::String(s));
+    }
+    if let Latin1(s) = rt.heap.str_units(s) {
+        out.extend_from_slice(&s[copied..]);
+    }
+    Ok(Value::String(rt.heap.alloc_latin1(&out)))
+}
+
 /// `RegExp.prototype[@@replace]` on a pristine `RegExp`: the same matches, replacements and
 /// `lastIndex` updates, without the result objects.
 #[allow(clippy::too_many_arguments)] // The method's state, passed on.
@@ -1303,6 +1356,12 @@ fn replace_fast(
     replace_value: &Value,
     functional: bool,
 ) -> JsResult<Value> {
+    if !functional
+        && let Value::String(text) = replace_value
+        && is_plain(rt, s, *text)
+    {
+        return replace_plain(rt, r, re, fs, s, *text);
+    }
     if fs.global {
         set_last_index(rt, r, 0)?;
     }

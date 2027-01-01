@@ -47,6 +47,16 @@ impl Heap {
         g
     }
 
+    /// Allocates a string of these one-byte code units.
+    pub fn alloc_latin1(&mut self, bytes: &[u8]) -> JsStr {
+        if bytes.is_empty() {
+            return self.empty;
+        }
+        let g = self.space.alloc_str8(bytes);
+        self.pin(g);
+        JsStr(g)
+    }
+
     /// Allocates a string holding Rust text.
     pub fn alloc_str_text(&mut self, text: &str) -> JsStr {
         if text.is_empty() {

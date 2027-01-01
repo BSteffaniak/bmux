@@ -76,7 +76,11 @@ enum ChildChange {
     /// A child was inserted.
     Inserted(NodeId),
     /// A child was removed from between these siblings.
-    Removed(Option<NodeId>, Option<NodeId>),
+    Removed {
+        node: NodeId,
+        prev: Option<NodeId>,
+        next: Option<NodeId>,
+    },
 }
 
 /// The restyle hints a style engine derives from its selectors. `bmux_css::Stylist`
@@ -1235,7 +1239,7 @@ impl Dom {
                     changes
                         .entry(parent)
                         .or_default()
-                        .push(ChildChange::Removed(prev, next));
+                        .push(ChildChange::Removed { node, prev, next });
                 }
                 _ => {}
             }
@@ -1284,7 +1288,8 @@ impl Dom {
             }
             None
         };
-        for change in changed {
+        let went = went(changed);
+        for (at, change) in changed.iter().enumerate() {
             let (before, after) = match *change {
                 ChildChange::Inserted(node) => {
                     if !self.is_alive(node) || self.node(node).parent != Some(parent) {
@@ -1295,7 +1300,15 @@ impl Dom {
                         ahead(self.node(node).next_sibling),
                     )
                 }
-                ChildChange::Removed(prev, next) => {
+                ChildChange::Removed { prev, next, .. } => {
+                    // (What is around the later one is what is around both, as far as it stayed.)
+                    let goes_later = |node: Option<NodeId>| {
+                        node.and_then(|node| went.get(&node))
+                            .is_some_and(|&last| last > at)
+                    };
+                    if goes_later(prev) || goes_later(next) {
+                        continue;
+                    }
                     let inside = |node: Option<NodeId>| {
                         node.is_none_or(|n| self.is_alive(n) && self.node(n).parent == Some(parent))
                     };
@@ -1468,7 +1481,17 @@ fn came(changed: &[ChildChange]) -> BTreeSet<NodeId> {
     (changed.iter())
         .filter_map(|change| match *change {
             ChildChange::Inserted(node) => Some(node),
-            ChildChange::Removed(..) => None,
+            ChildChange::Removed { .. } => None,
+        })
+        .collect()
+}
+
+/// The last of `changed` in which each node was removed.
+fn went(changed: &[ChildChange]) -> BTreeMap<NodeId, usize> {
+    (changed.iter().enumerate())
+        .filter_map(|(at, change)| match *change {
+            ChildChange::Removed { node, .. } => Some((node, at)),
+            ChildChange::Inserted(_) => None,
         })
         .collect()
 }
@@ -1830,6 +1853,35 @@ mod tests {
     }
 
     #[test]
+    fn removed_neighbours_restyle_only_what_was_around_all_of_them() {
+        for order in [[4, 5, 6], [6, 5, 4], [5, 4, 6], [4, 6, 5]] {
+            let (mut dom, _, div) = styled();
+            let doc = dom.document();
+            for _ in 0..10 {
+                let p = dom.create_element(doc, "p").unwrap();
+                dom.append_child(div, p).unwrap();
+            }
+            let sheet = Stylesheet::parse(
+                "p + p { color: red } div :first-child p { color: blue }",
+                Origin::Author,
+                &mut ParseOptions::default(),
+            );
+            let mut stylist = Stylist::without_user_agent_sheet(Device::default());
+            stylist.add_stylesheet(Arc::new(sheet));
+            let _ = dom.flush_invalidations(&stylist);
+            dom.clear_style_dirty(doc);
+            let children: Vec<NodeId> = dom.children(div).collect();
+            for at in order {
+                dom.remove(children[at]);
+            }
+            let hints = dom.flush_invalidations(&stylist);
+            let after = children[7].to_bits();
+            assert!(hints.iter().all(|&(id, _)| id == after), "{hints:?}");
+            assert!(!hints.is_empty(), "{order:?}");
+        }
+    }
+
+    #[test]
     fn layout_dirt_tells_text_attributes_and_structure_apart() {
         let (mut dom, html, div) = styled();
         let doc = dom.document();
@@ -1945,7 +1997,7 @@ mod tests {
 
     fn random_change(rng: &mut Rng, dom: &mut Dom, html: NodeId, nodes: &mut Vec<NodeId>) {
         let node = nodes[rng.below(nodes.len())];
-        match rng.below(8) {
+        match rng.below(9) {
             0..=2 => {
                 let classes = rng.one_of(&["", "a", "b", "c", "a b", "b a", " a  c", "a b c"]);
                 dom.set_attribute(node, "class", classes).unwrap();
@@ -1967,6 +2019,16 @@ mod tests {
                 let before = dom.first_child(node).filter(|_| rng.below(2) == 0);
                 dom.insert_before(node, new, before).unwrap();
                 nodes.push(new);
+            }
+            7 => {
+                // Some that are next to each other, in any order.
+                let mut all: Vec<NodeId> = dom.children(node).collect();
+                let from = rng.below(all.len() + 1);
+                all.drain(..from);
+                all.truncate(rng.below(4) + 1);
+                while !all.is_empty() {
+                    dom.remove(all.swap_remove(rng.below(all.len())));
+                }
             }
             _ => {
                 // (Somewhere else, or nowhere.)
