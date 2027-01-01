@@ -578,8 +578,9 @@ collection, replacement and finalization.
   changes the part it saves without saying so at each one. A plug-rt task saves
   once a change has settled for `debounce-ms` (1000 by default), or after ten
   windows if changes never pause. A removal (`snapshot-removals-v1`
-  `mark-removed`, for a closed tab, session or pane) is saved in a moment: it
-  would come back, its command running again, if the server were killed before.
+  `mark-removed`, for a closed tab, session or pane, and for the end of a command
+  that is saved as running) is saved in a moment: it would come back, its command
+  running again, if the server were killed before.
   A save takes the mark before it collects the
   sections, so a change meanwhile leads to another save, and sets it again if it
   fails.

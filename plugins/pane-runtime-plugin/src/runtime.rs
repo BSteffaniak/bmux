@@ -288,7 +288,7 @@ pub(crate) struct PaneRuntimeHost {
     keep_commands: Arc<std::sync::OnceLock<KeepCommands>>,
     /// This activation's report of saved-state changes to the snapshot plugin.
     snapshot_changes: Arc<std::sync::OnceLock<bmux_plugin::coalesced_report::CoalescedReport>>,
-    /// As `snapshot_changes`, for closed panes.
+    /// As `snapshot_changes`, for closed panes and ended commands.
     snapshot_removals: Arc<std::sync::OnceLock<bmux_plugin::coalesced_report::CoalescedReport>>,
     /// How many panes have moved between sessions, counted under the manager's lock.
     panes_moved: Arc<AtomicU64>,
@@ -512,7 +512,7 @@ impl PaneRuntimeHost {
     }
 
     /// Report changes of saved pane state to the snapshot plugin through
-    /// `changes`, and closed panes through `removals` (set once, at activation).
+    /// `changes`, closed panes and ended commands through `removals` (set once, at activation).
     pub(crate) fn report_snapshot_changes(
         &self,
         changes: bmux_plugin::coalesced_report::CoalescedReport,
@@ -527,6 +527,22 @@ impl PaneRuntimeHost {
     pub(crate) fn mark_snapshot_removed(&self) {
         if let Some(removals) = self.snapshot_removals.get() {
             removals.signal();
+        }
+    }
+
+    /// What a pane runs changed. The end of a command that is saved as running is saved
+    /// without delay, or the command would run once more if the server were killed meanwhile.
+    fn mark_command_changed(
+        &self,
+        resurrection: &switchy_thread::sync::Mutex<PaneResurrectionRuntime>,
+    ) {
+        if resurrection
+            .lock()
+            .is_ok_and(|state| state.saved_command_ended())
+        {
+            self.mark_snapshot_removed();
+        } else {
+            self.mark_snapshot_dirty();
         }
     }
 
@@ -2676,6 +2692,8 @@ struct PaneResurrectionRuntime {
     /// How many commands this incarnation's shell reported.
     commands_started: i32,
     ended: Option<EndedCommand>,
+    /// The command the last snapshot has, and its invocation: a restore runs it again.
+    saved_command: Option<(String, Option<String>)>,
     last_known_cwd: Option<String>,
 }
 
@@ -2698,6 +2716,10 @@ impl PaneResurrectionRuntime {
             active_command_source: snapshot.active_command_source,
             commands_started: 0,
             ended: None,
+            saved_command: snapshot
+                .active_command
+                .clone()
+                .map(|command| (command, snapshot.execution_token.clone())),
             last_known_cwd: snapshot.last_known_cwd.clone(),
         }
     }
@@ -2809,6 +2831,23 @@ impl PaneResurrectionRuntime {
             },
             _ => Foreground::Shell,
         }
+    }
+
+    fn running_command(&self) -> Option<(String, Option<String>)> {
+        self.active_command
+            .clone()
+            .map(|command| (command, self.execution_token.clone()))
+    }
+
+    /// Whether a restore would run a command again that has ended.
+    fn saved_command_ended(&self) -> bool {
+        self.saved_command.is_some() && self.saved_command != self.running_command()
+    }
+
+    /// What a snapshot taken now saves.
+    fn save(&mut self) -> PaneResurrectionSnapshot {
+        self.saved_command = self.running_command();
+        self.to_snapshot()
     }
 
     fn to_snapshot(&self) -> PaneResurrectionSnapshot {
@@ -10515,7 +10554,7 @@ impl SessionRuntimeManager {
                                             let _ = writer.flush();
                                         }
                                     }
-                                    host.mark_snapshot_dirty();
+                                    host.mark_command_changed(&resurrection_state_for_reader);
                                     if let Some(before) = padding_before {
                                         notify_pane_metadata_changed(&host, home_for_reader.session(), pane_id, before);
                                     }
@@ -15257,7 +15296,7 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                     .resurrection_state
                     .lock()
                     .map_err(|_| bmux_error::err!("resurrection state lock poisoned"))?
-                    .to_snapshot();
+                    .save();
                 panes.push(meta);
             }
             snapshots.push(bmux_pane_runtime_state::SessionRuntimeSnapshot {
@@ -21854,6 +21893,45 @@ exit 7"#
             end(&mut state);
             assert_eq!(state.active_command.as_deref(), Some("editor"));
         }
+    }
+
+    /// Many short commands in a row end unsaved: only the end of one that a restore would
+    /// run again is saved without delay.
+    #[test]
+    fn only_the_end_of_a_saved_command_is_urgent() {
+        let start = |state: &mut PaneResurrectionRuntime, command: &str, invocation: &str| {
+            state.execution_token = Some(invocation.into());
+            state.apply_event(PaneShellMetadataEvent::CommandStart {
+                command: command.into(),
+                cwd: "/".into(),
+            });
+        };
+        let end = |state: &mut PaneResurrectionRuntime| {
+            state.apply_event(PaneShellMetadataEvent::Prompt { cwd: "/".into() });
+        };
+        let mut state = PaneResurrectionRuntime::default();
+        for command in ["a", "b", "c"] {
+            start(&mut state, command, command);
+            assert!(!state.saved_command_ended());
+            end(&mut state);
+            assert!(!state.saved_command_ended(), "{command} was not saved");
+        }
+        start(&mut state, "deploy", "1");
+        let saved = state.save();
+        assert!(!state.saved_command_ended());
+        end(&mut state);
+        assert!(state.saved_command_ended());
+        // The same once more is another invocation; the saved one has ended.
+        start(&mut state, "deploy", "2");
+        assert!(state.saved_command_ended());
+        end(&mut state);
+        assert_eq!(state.save().active_command, None);
+        assert!(!state.saved_command_ended());
+        // A restored command that ended is not to run a third time.
+        let mut restored = PaneResurrectionRuntime::from_snapshot(&saved);
+        assert!(!restored.saved_command_ended());
+        end(&mut restored);
+        assert!(restored.saved_command_ended());
     }
 
     /// Only what a snapshot would save counts as a change of it.

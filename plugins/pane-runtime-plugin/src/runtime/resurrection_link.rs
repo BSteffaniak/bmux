@@ -135,7 +135,7 @@ async fn serve<E: Endpoint>(
                     launch.close().await;
                 }
                 pane.with_state(PaneResurrectionRuntime::forget_exited_command);
-                pane.host.mark_snapshot_dirty();
+                pane.mark_command_changed();
             }
             Request::Freeze(reply) => {
                 let result = if let Some(result) = &frozen {
@@ -157,6 +157,12 @@ impl LinkedPane {
         let state = self.state.upgrade()?;
         let mut state = state.lock().ok()?;
         Some(apply(&mut state))
+    }
+
+    fn mark_command_changed(&self) {
+        if let Some(state) = self.state.upgrade() {
+            self.host.mark_command_changed(&state);
+        }
     }
 
     /// In-memory fencing is unconditional: a failed durable close must not
@@ -252,7 +258,7 @@ impl LinkedPane {
                 warn!(%error, "resurrection replay write failed");
             }
         }
-        self.host.mark_snapshot_dirty();
+        self.mark_command_changed();
         if let Some(before) = padding_before {
             super::notify_pane_metadata_changed(&self.host, self.home.session(), self.pane_id, before);
         }

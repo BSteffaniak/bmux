@@ -213,7 +213,8 @@ pub(crate) fn changes_report(
     bmux_snapshot_runtime::changes_report!("pane-runtime-snapshot-changes", services)
 }
 
-/// As [`changes_report`], of panes that were closed: saved without delay.
+/// As [`changes_report`], of panes that were closed and commands that ended: saved
+/// without delay.
 pub(crate) fn removals_report(
     services: bmux_plugin_sdk::PluginHostServices,
 ) -> bmux_plugin::coalesced_report::CoalescedReport {
