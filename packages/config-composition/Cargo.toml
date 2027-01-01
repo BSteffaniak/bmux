@@ -23,7 +23,7 @@ libc = { workspace = true }
 [dev-dependencies]
 bmux_path_watch = { workspace = true }
 serde      = { workspace = true, features = ["derive"] }
-switchy_fs = { workspace = true, features = ["std"] }
+switchy_fs = { workspace = true, features = ["std", "sync"] }
 
 [features]
 default          = []

@@ -5,11 +5,12 @@ use bmux_config_composition::{
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+use switchy_fs::sync as fs;
+use switchy_thread::sync::{Condvar, Mutex};
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +26,9 @@ struct Settings {
 struct Dir(PathBuf);
 impl Dir {
     fn new() -> Self {
+        // Steps of a simulated clock are of a length of their own in each run, up to days.
+        #[cfg(feature = "simulator")]
+        switchy_time::simulator::set_step_multiplier(1);
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
             "bmux-live-{}-{}",
@@ -32,7 +36,7 @@ impl Dir {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&path).unwrap();
-        Self(path.canonicalize().unwrap())
+        Self(fs::canonicalize(path).unwrap())
     }
     fn file(&self, name: &str) -> PathBuf {
         self.0.join(name)
@@ -40,7 +44,7 @@ impl Dir {
     /// Write a file at a time of its own: filesystems count time in steps, of up to 16 ms, and
     /// a write in the step of the last look goes unseen until the confirming reading.
     fn write(&self, name: &str, text: &str) {
-        std::thread::sleep(Duration::from_millis(20));
+        switchy_thread::thread::sleep(Duration::from_millis(20));
         fs::write(self.file(name), text).unwrap();
     }
 }
@@ -265,7 +269,7 @@ impl LiveSource for MidWrite {
         let text = fs::read(&self.1).unwrap();
         fs::write(&self.1, "").unwrap();
         let reading = self.0.read();
-        std::thread::sleep(Duration::from_millis(20));
+        switchy_thread::thread::sleep(Duration::from_millis(20));
         fs::write(&self.1, text).unwrap();
         reading
     }
@@ -498,10 +502,10 @@ fn a_symbolic_link_that_leads_elsewhere_is_a_change() {
     let dir = Dir::new();
     dir.write("one", "size = 1\n");
     dir.write("two", "size = 2\n");
-    std::os::unix::fs::symlink("one", dir.file("global.toml")).unwrap();
+    fs::symlink("one", dir.file("global.toml")).unwrap();
     let mut bench = Bench::new(source(&dir));
     fs::remove_file(dir.file("global.toml")).unwrap();
-    std::os::unix::fs::symlink("two", dir.file("global.toml")).unwrap();
+    fs::symlink("two", dir.file("global.toml")).unwrap();
     bench.settle();
     assert_eq!(bench.reloader.live().current().size, 2);
 }
@@ -509,7 +513,7 @@ fn a_symbolic_link_that_leads_elsewhere_is_a_change() {
 #[cfg(unix)]
 #[test]
 fn a_link_that_leads_nowhere_is_a_problem_and_a_removed_one_is_not() {
-    use std::os::unix::fs::symlink;
+    use switchy_fs::sync::symlink;
     // The file itself, and a directory on the way to it.
     for (link, target, file) in [
         ("local.toml", "store/a.toml", "store/a.toml"),
@@ -563,7 +567,7 @@ fn consumers_wait_for_a_new_number_in_threads_and_futures() {
     let threads: Vec<_> = (0..2)
         .map(|_| {
             let mut subscription = live.subscribe();
-            std::thread::spawn(move || {
+            switchy_thread::thread::spawn(move || {
                 subscription
                     .changed_within(Duration::from_secs(20))
                     .map(|update| update.snapshot.size)
@@ -571,7 +575,7 @@ fn consumers_wait_for_a_new_number_in_threads_and_futures() {
         })
         .collect();
     let waiting = live.clone();
-    let future = std::thread::spawn(move || block_on(waiting.newer_than(1)).size);
+    let future = switchy_thread::thread::spawn(move || block_on(waiting.newer_than(1)).size);
     dir.write("global.toml", "size = 22\n");
     for thread in threads {
         assert_eq!(thread.join().unwrap(), Some(22));
@@ -613,15 +617,16 @@ fn whoever_changed_a_file_need_not_wait_for_the_next_look() {
     assert_eq!(next("size = 3\n"), (3, false));
 }
 
+// Not in simulator builds: these watch real files, which the kernel tells of.
 /// Rarely looks by the clock, so that what is seen soon was told.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 fn rests() -> Timing {
     Timing {
         untold: Duration::from_secs(3600),
         ..Timing::default()
     }
 }
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 fn told<S: LiveSource + Send + 'static>(reloader: Reloader<S>) -> bmux_config_composition::Watcher
 where
     S::Value: Send + Sync + 'static,
@@ -634,7 +639,7 @@ where
         .unwrap()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 #[test]
 fn a_change_the_system_tells_of_is_taken_without_a_look_by_the_clock() {
     let dir = Dir::new();
@@ -644,7 +649,7 @@ fn a_change_the_system_tells_of_is_taken_without_a_look_by_the_clock() {
     let mut subscription = live.subscribe();
     let watcher = told(reloader);
     // Past the confirming reading there is no look but for what is told.
-    std::thread::sleep(Duration::from_millis(2300));
+    switchy_thread::thread::sleep(Duration::from_millis(2300));
     let mut next = |change: &dyn Fn()| {
         change();
         let update = subscription
@@ -666,7 +671,7 @@ fn a_change_the_system_tells_of_is_taken_without_a_look_by_the_clock() {
 }
 
 /// As a version control system does it that goes to another state.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 #[test]
 fn files_that_change_together_are_told_once() {
     let dir = Dir::new();
@@ -676,7 +681,7 @@ fn files_that_change_together_are_told_once() {
     let live = reloader.live();
     let mut subscription = live.subscribe();
     let watcher = told(reloader);
-    std::thread::sleep(Duration::from_millis(2300));
+    switchy_thread::thread::sleep(Duration::from_millis(2300));
     for (name, text) in [
         ("global.toml", "size = 2\n"),
         ("local.toml", "name = 'two'\n"),
@@ -695,7 +700,7 @@ fn files_that_change_together_are_told_once() {
     drop(watcher);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 #[test]
 fn a_file_is_told_to_be_empty_only_once_it_stays_so() {
     let dir = Dir::new();
@@ -706,7 +711,7 @@ fn a_file_is_told_to_be_empty_only_once_it_stays_so() {
     let watcher = told(reloader);
     // Whoever writes it takes a while between emptying and filling it.
     dir.write("global.toml", "");
-    std::thread::sleep(Duration::from_millis(200));
+    switchy_thread::thread::sleep(Duration::from_millis(200));
     dir.write("global.toml", "size = 2\n");
     let update = subscription
         .changed_within(Duration::from_secs(20))
@@ -760,7 +765,7 @@ fn without_word_of_every_change_the_clock_goes_on() {
 
 /// What the kernel lets one person watch, which editors use up, too. A user namespace has limits
 /// of its own, so nobody else runs into these.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 #[test]
 fn a_change_is_taken_where_no_more_can_be_watched() {
     for (limit, most) in [("max_inotify_instances", 0), ("max_inotify_watches", 2)] {
@@ -790,7 +795,7 @@ fn a_change_is_taken_where_no_more_can_be_watched() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "simulator")))]
 #[test]
 #[ignore = "run by a_change_is_taken_where_no_more_can_be_watched, where few can be watched"]
 fn limited_to_few_watches() {
@@ -865,7 +870,7 @@ fn other_rules_are_taken_when_the_source_tells_of_them() {
     assert_eq!(update.snapshot.port, 1);
     assert_eq!(update.snapshot.awaiting_restart().len(), 1);
     // Past the confirming reading.
-    std::thread::sleep(Duration::from_millis(300));
+    switchy_thread::thread::sleep(Duration::from_millis(300));
     let wake = {
         let mut shared = rules.lock().unwrap();
         shared.0 = Arc::new(ReloadRules::new().with(&[], Reload::Live));
@@ -883,13 +888,16 @@ fn other_rules_are_taken_when_the_source_tells_of_them() {
 
 /// The smallest executor: no async runtime is needed to wait.
 fn block_on<F: Future>(future: F) -> F::Output {
-    struct Unpark(std::thread::Thread);
-    impl std::task::Wake for Unpark {
+    #[derive(Default)]
+    struct Woken(Mutex<bool>, Condvar);
+    impl std::task::Wake for Woken {
         fn wake(self: Arc<Self>) {
-            self.0.unpark();
+            *self.0.lock().unwrap() = true;
+            self.1.notify_one();
         }
     }
-    let waker = Arc::new(Unpark(std::thread::current())).into();
+    let woken = Arc::new(Woken::default());
+    let waker = Arc::clone(&woken).into();
     let mut future = std::pin::pin!(future);
     loop {
         if let std::task::Poll::Ready(value) = future
@@ -898,6 +906,7 @@ fn block_on<F: Future>(future: F) -> F::Output {
         {
             return value;
         }
-        std::thread::park();
+        let again = woken.0.lock().unwrap();
+        *woken.1.wait_while(again, |woken| !*woken).unwrap() = false;
     }
 }

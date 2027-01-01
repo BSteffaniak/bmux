@@ -25,7 +25,7 @@ fn infallible_legacy_merge_matches_document_default_including_empty_tables() {
 }
 #[test]
 fn single_file_capture_is_bounded_explicit_and_owned() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     let path = root.path().join("file");
     assert_eq!(
         capture_file(&path, 1024).unwrap_err().kind,
@@ -37,10 +37,10 @@ fn single_file_capture_is_bounded_explicit_and_owned() {
             .kind,
         ErrorKind::InvalidContext
     );
-    std::fs::write(&path, "secret=1").unwrap();
+    switchy_fs::sync::write(&path, "secret=1").unwrap();
     assert_eq!(capture_file(&path, 7).unwrap_err().kind, ErrorKind::Limit);
     let captured = capture_file(&path, 8).unwrap();
-    std::fs::remove_file(path).unwrap();
+    switchy_fs::sync::remove_file(path).unwrap();
     assert_eq!(captured, b"secret=1");
     assert_eq!(
         capture_file(root.path(), usize::MAX).unwrap_err().kind,
@@ -112,24 +112,26 @@ fn profile_depth_is_only_caller_limited_not_rust_stack_limited() {
 #[cfg(unix)]
 #[test]
 fn standalone_capture_preserves_symlink_parent_semantics_and_rejects_fifo() {
-    use std::{
-        ffi::CString,
-        os::unix::{ffi::OsStrExt, fs::symlink},
-    };
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-    std::fs::create_dir_all(root.path().join("real/child")).unwrap();
+    use switchy_fs::sync::symlink;
+    let root = switchy_fs::tempdir().unwrap();
+    switchy_fs::sync::create_dir_all(root.path().join("real/child")).unwrap();
     symlink("real/child", root.path().join("link")).unwrap();
-    std::fs::write(root.path().join("real/config"), "selected=1").unwrap();
+    switchy_fs::sync::write(root.path().join("real/config"), "selected=1").unwrap();
     assert_eq!(
         capture_file(&root.path().join("link/../config"), usize::MAX).unwrap(),
         b"selected=1"
     );
-    let fifo = root.path().join("fifo");
-    let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
-    // SAFETY: name is a NUL-terminated path and mkfifo retains no pointers.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    assert_eq!(
-        capture_file(&fifo, 1024).unwrap_err().kind,
-        ErrorKind::NotRegular
-    );
+    // Simulated files are never pipes.
+    #[cfg(not(feature = "simulator"))]
+    {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let fifo = root.path().join("fifo");
+        let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: name is a NUL-terminated path and mkfifo retains no pointers.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            capture_file(&fifo, 1024).unwrap_err().kind,
+            ErrorKind::NotRegular
+        );
+    }
 }

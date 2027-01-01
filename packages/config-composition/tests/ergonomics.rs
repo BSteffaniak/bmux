@@ -33,15 +33,15 @@ fn direct_serde_adapters_and_overlay_do_not_need_text() {
 }
 #[test]
 fn standard_preset_reads_user_only_and_ordered_inline_overrides_have_origins() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-    std::fs::create_dir_all(root.path().join(".config/app")).unwrap();
-    std::fs::write(
+    let root = switchy_fs::tempdir().unwrap();
+    switchy_fs::sync::create_dir_all(root.path().join(".config/app")).unwrap();
+    switchy_fs::sync::write(
         root.path().join(".config/app/config.toml"),
         "answer=2\nitems=['user']",
     )
     .unwrap();
     // A tempting project configuration must not be discovered by the preset.
-    std::fs::write(root.path().join("config.toml"), "answer=999").unwrap();
+    switchy_fs::sync::write(root.path().join("config.toml"), "answer=999").unwrap();
     let context = LoadContext::new(
         root.path().to_owned(),
         BTreeMap::from([("HOME".into(), root.path().to_str().unwrap().into())]),
@@ -53,7 +53,7 @@ fn standard_preset_reads_user_only_and_ordered_inline_overrides_have_origins() {
         .build()
         .unwrap();
     let captured = loader.capture(&context).unwrap();
-    std::fs::remove_file(root.path().join(".config/app/config.toml")).unwrap();
+    switchy_fs::sync::remove_file(root.path().join(".config/app/config.toml")).unwrap();
     let resolved = captured.resolve(&TomlCodec).unwrap();
     assert_eq!(
         resolved.decode::<Settings>().unwrap(),
@@ -76,8 +76,8 @@ fn standard_preset_reads_user_only_and_ordered_inline_overrides_have_origins() {
 }
 #[test]
 fn inline_layers_preserve_exact_order_and_exclusive_file_authority() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-    std::fs::write(root.path().join("file"), "answer=2").unwrap();
+    let root = switchy_fs::tempdir().unwrap();
+    switchy_fs::sync::write(root.path().join("file"), "answer=2").unwrap();
     let context = LoadContext::new(root.path().to_owned(), BTreeMap::new()).unwrap();
     let loader = Loader::builder()
         .layer("before", Layer::Inline(value("answer=1\nkeep=true")))
@@ -123,7 +123,7 @@ fn inline_layers_preserve_exact_order_and_exclusive_file_authority() {
 }
 #[test]
 fn inline_limits_apply_before_capture_and_after_composition() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     let context = LoadContext::new(root.path().to_owned(), BTreeMap::new()).unwrap();
     let loader = Loader::builder()
         .limits(Limits {

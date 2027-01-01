@@ -43,24 +43,26 @@ pub fn identity(path: &Path) -> io::Result<Identity> {
         directory: metadata(path)?.is_dir(),
     })
 }
-/// What tells that a file or a directory's list of entries changed. A run's files have no
-/// modification time, so this is the contents themselves.
+/// What tells that a file or a directory's list of entries changed. A run's clock may stand
+/// still between two writes, so this is the contents themselves as well as the time.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Stamp {
-    /// A file's bytes.
-    File(Vec<u8>),
+    /// A file's bytes, and when they were last written.
+    // simulation-safe: the time of a run's file
+    File(Vec<u8>, Option<std::time::SystemTime>),
     /// A directory's entry names.
     Directory(Vec<std::ffi::OsString>),
 }
 impl Stamp {
     /// Whether it is of a file that holds nothing.
     pub fn is_empty_file(&self) -> bool {
-        matches!(self, Self::File(bytes) if bytes.is_empty())
+        matches!(self, Self::File(bytes, _) if bytes.is_empty())
     }
 }
 /// The stamp of what is at `path` now; canonical paths only.
 pub fn stamp(path: &Path) -> io::Result<Stamp> {
-    if metadata(path)?.is_dir() {
+    let metadata = metadata(path)?;
+    if metadata.is_dir() {
         let entries = read_dir(path)?;
         return entries
             .map(|entry| Ok(entry?.file_name()))
@@ -69,5 +71,5 @@ pub fn stamp(path: &Path) -> io::Result<Stamp> {
     }
     let mut bytes = Vec::new();
     io::Read::read_to_end(&mut File::open(path)?, &mut bytes)?;
-    Ok(Stamp::File(bytes))
+    Ok(Stamp::File(bytes, metadata.modified().ok()))
 }

@@ -1,8 +1,8 @@
 use bmux_config_composition::*;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
+use switchy_fs::sync as fs;
 
 fn value(text: &str) -> ConfigValue {
     TomlCodec::parse(text).unwrap()
@@ -113,7 +113,7 @@ struct Settings {
 }
 #[test]
 fn ordered_layers_defaults_and_explicit_authority() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     fs::write(root.path().join("one"), "answer=1").unwrap();
     fs::write(root.path().join("two"), "answer=2").unwrap();
     let make = || {
@@ -154,7 +154,7 @@ fn ordered_layers_defaults_and_explicit_authority() {
 }
 #[test]
 fn capture_is_owned_and_resolve_does_not_reread_or_reparse_during_capture() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     let path = root.path().join("config");
     fs::write(&path, "answer=1").unwrap();
     let loader = Loader::builder()
@@ -181,7 +181,7 @@ fn capture_is_owned_and_resolve_does_not_reread_or_reparse_during_capture() {
 }
 #[test]
 fn optional_missing_does_not_mask_corruption_or_missing_required() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     let ctx = context(root.path());
     let loader = |requirement| {
         Loader::builder()
@@ -210,7 +210,7 @@ fn optional_missing_does_not_mask_corruption_or_missing_required() {
 }
 #[test]
 fn xdg_convention_and_home_fallback_use_only_supplied_context() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     let xdg = root.path().join("xdg/app");
     let home = root.path().join(".config/app");
     fs::create_dir_all(&xdg).unwrap();
@@ -254,7 +254,7 @@ fn xdg_convention_and_home_fallback_use_only_supplied_context() {
 }
 #[test]
 fn ancestors_apply_farthest_first_with_inclusive_boundary_and_depth() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     let child = root.path().join("a/b");
     fs::create_dir_all(&child).unwrap();
     fs::write(root.path().join("cfg"), "root=true\nanswer=0").unwrap();
@@ -288,7 +288,7 @@ fn ancestors_apply_farthest_first_with_inclusive_boundary_and_depth() {
 }
 #[test]
 fn descendants_and_fragments_have_deterministic_bounded_order() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     for directory in ["b", "a/deep", "fragments"] {
         fs::create_dir_all(root.path().join(directory)).unwrap();
     }
@@ -338,7 +338,7 @@ fn descendants_and_fragments_have_deterministic_bounded_order() {
 }
 #[test]
 fn bounds_apply_to_file_count_individual_and_total_bytes_and_entries() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     fs::write(root.path().join("a.toml"), "v=1").unwrap();
     fs::write(root.path().join("b.toml"), "v=2").unwrap();
     let base = Limits::default();
@@ -380,7 +380,7 @@ fn bounds_apply_to_file_count_individual_and_total_bytes_and_entries() {
 }
 #[test]
 fn resolved_value_limits_apply_to_defaults_inputs_and_composed_arrays() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     fs::write(root.path().join("a"), "v=[1,2]").unwrap();
     fs::write(root.path().join("b"), "v=[3,4]").unwrap();
     let loader = Loader::builder()
@@ -435,7 +435,7 @@ fn resolved_value_limits_apply_to_defaults_inputs_and_composed_arrays() {
 }
 #[test]
 fn duplicate_path_policy_is_explicit() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     fs::write(root.path().join("a"), "items=[1]").unwrap();
     let run = |policy| {
         Loader::builder()
@@ -513,9 +513,9 @@ fn invalid_policy_cannot_escape_convention_directories() {
 #[cfg(unix)]
 #[test]
 fn nix_style_symlinks_follow_by_default_reject_when_requested_and_obey_boundary() {
-    use std::os::unix::fs::symlink;
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-    let store = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    use switchy_fs::sync::symlink;
+    let root = switchy_fs::tempdir().unwrap();
+    let store = switchy_fs::tempdir().unwrap();
     fs::write(store.path().join("immutable"), "answer=42").unwrap();
     symlink(store.path().join("immutable"), root.path().join("cfg")).unwrap();
     let make = || Loader::builder().layer("user", exact("cfg", Requirement::Required));
@@ -567,8 +567,8 @@ fn nix_style_symlinks_follow_by_default_reject_when_requested_and_obey_boundary(
 #[cfg(unix)]
 #[test]
 fn directory_symlink_cycles_are_not_traversed() {
-    use std::os::unix::fs::symlink;
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    use switchy_fs::sync::symlink;
+    let root = switchy_fs::tempdir().unwrap();
     fs::write(root.path().join("cfg"), "x=1").unwrap();
     symlink(root.path(), root.path().join("cycle")).unwrap();
     let loader = Loader::builder()
@@ -594,21 +594,25 @@ fn directory_symlink_cycles_are_not_traversed() {
 #[cfg(unix)]
 #[test]
 fn fifo_read_is_nonblocking_and_rejected_as_nonregular() {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-    let fifo = root.path().join("fifo");
-    let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
-    // SAFETY: name is NUL terminated and mkfifo retains no pointers.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    let loader = Loader::builder()
-        .layer("fifo", exact("fifo", Requirement::Required))
-        .build()
-        .unwrap();
-    assert_eq!(
-        loader.capture(&context(root.path())).unwrap_err().kind,
-        ErrorKind::NotRegular
-    );
+    let root = switchy_fs::tempdir().unwrap();
+    // Simulated files are never pipes.
+    #[cfg(not(feature = "simulator"))]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let fifo = root.path().join("fifo");
+        let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: name is NUL terminated and mkfifo retains no pointers.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let loader = Loader::builder()
+            .layer("fifo", exact("fifo", Requirement::Required))
+            .build()
+            .unwrap();
+        assert_eq!(
+            loader.capture(&context(root.path())).unwrap_err().kind,
+            ErrorKind::NotRegular
+        );
+    }
     let directory = Loader::builder()
         .layer("dir", exact(".", Requirement::Required))
         .build()
@@ -621,17 +625,21 @@ fn fifo_read_is_nonblocking_and_rejected_as_nonregular() {
 #[cfg(unix)]
 #[test]
 fn standalone_bounded_read_refuses_fifos_and_oversized_files() {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-    let fifo = root.path().join("fifo");
-    let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
-    // SAFETY: name is NUL terminated and mkfifo retains no pointers.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    assert_eq!(
-        read_regular_file(&fifo, 16).unwrap_err().kind,
-        ErrorKind::NotRegular
-    );
+    let root = switchy_fs::tempdir().unwrap();
+    // Simulated files are never pipes.
+    #[cfg(not(feature = "simulator"))]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let fifo = root.path().join("fifo");
+        let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: name is NUL terminated and mkfifo retains no pointers.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            read_regular_file(&fifo, 16).unwrap_err().kind,
+            ErrorKind::NotRegular
+        );
+    }
     assert_eq!(
         read_regular_file(root.path(), 16).unwrap_err().kind,
         ErrorKind::NotRegular
@@ -652,7 +660,7 @@ fn standalone_bounded_read_refuses_fifos_and_oversized_files() {
 }
 #[test]
 fn diagnostics_and_debug_never_include_values_paths_environment_or_keys() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     let secret = "password-SENSITIVE";
     let path = root.path().join(secret);
     fs::write(&path, format!("{secret} = [\"{secret}\", broken")).unwrap();

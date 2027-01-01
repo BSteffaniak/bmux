@@ -2,16 +2,21 @@
 use bmux_config_composition::{
     ConfigValue, ErrorKind, Layer, LoadContext, Loader, Requirement, SymlinkPolicy, TomlCodec,
 };
-use std::{collections::BTreeMap, fs, os::unix::fs::symlink};
+use std::collections::BTreeMap;
+use switchy_fs::sync::{self as fs, symlink};
 
 #[test]
 fn parent_components_are_resolved_after_symlinks_not_lexically_folded() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     fs::create_dir_all(root.path().join("target/child")).unwrap();
     fs::write(root.path().join("config"), "answer=1").unwrap();
     fs::write(root.path().join("target/config"), "answer=2").unwrap();
     symlink("target/child", root.path().join("link")).unwrap();
-    let context = LoadContext::new(root.path().canonicalize().unwrap(), BTreeMap::new()).unwrap();
+    let context = LoadContext::new(
+        switchy_fs::sync::canonicalize(root.path()).unwrap(),
+        BTreeMap::new(),
+    )
+    .unwrap();
     let make = || {
         Loader::builder().layer(
             "exact",

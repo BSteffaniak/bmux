@@ -13,7 +13,7 @@ fn context(root: &Path) -> LoadContext {
     LoadContext::new(root.to_owned(), BTreeMap::new()).unwrap()
 }
 fn capture_texts(layers: &[(&str, &str)]) -> Captured {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     layers
         .iter()
         .fold(Loader::builder(), |builder, (name, text)| {
@@ -108,8 +108,8 @@ fn parse_errors_report_line_column_and_capturing_source() {
 }
 #[test]
 fn invalid_utf8_reports_first_invalid_byte() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
-    std::fs::write(root.path().join("a.toml"), b"a = 1\nb = \"\xc3\xa9\xff\"\n").unwrap();
+    let root = switchy_fs::tempdir().unwrap();
+    switchy_fs::sync::write(root.path().join("a.toml"), b"a = 1\nb = \"\xc3\xa9\xff\"\n").unwrap();
     let captured = Loader::builder()
         .text("inline", Some("ok = 1"))
         .file("file", Some(Path::new("a.toml")), Requirement::Required)

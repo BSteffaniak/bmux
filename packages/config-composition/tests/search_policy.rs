@@ -1,5 +1,6 @@
 use bmux_config_composition::*;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, path::Path};
+use switchy_fs::sync as fs;
 fn value(text: &str) -> ConfigValue {
     TomlCodec::parse(text).unwrap()
 }
@@ -20,7 +21,7 @@ fn search(root: &Path, matches: SearchMatches, order: SearchOrder) -> Layer {
 }
 #[test]
 fn all_ancestor_orders_and_nearest_select_different_precedence() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     let child = root.path().join("a/b");
     fs::create_dir_all(&child).unwrap();
     fs::write(
@@ -70,7 +71,7 @@ fn all_ancestor_orders_and_nearest_select_different_precedence() {
 }
 #[test]
 fn nearest_corrupt_match_does_not_fall_back_and_capture_is_immutable() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     let child = root.path().join("child");
     fs::create_dir(&child).unwrap();
     fs::write(root.path().join("config.toml"), "good=true").unwrap();
@@ -92,7 +93,7 @@ fn nearest_corrupt_match_does_not_fall_back_and_capture_is_immutable() {
 #[test]
 fn repository_marker_is_explicit_inclusive_and_accepts_worktree_files() {
     for marker_directory in [true, false] {
-        let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let root = switchy_fs::tempdir().unwrap();
         let repo = root.path().join("repo");
         let child = repo.join("child");
         fs::create_dir_all(&child).unwrap();
@@ -132,7 +133,7 @@ fn repository_marker_is_explicit_inclusive_and_accepts_worktree_files() {
 }
 #[test]
 fn named_defaults_can_be_reordered_relative_to_files_and_sorted_fragments() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     fs::create_dir(root.path().join("fragments")).unwrap();
     fs::write(root.path().join("file"), "winner='file'").unwrap();
     fs::write(root.path().join("fragments/z.toml"), "winner='z'\nz=true").unwrap();
@@ -194,7 +195,7 @@ fn named_defaults_can_be_reordered_relative_to_files_and_sorted_fragments() {
 }
 #[test]
 fn policy_depth_marker_and_entry_limits_are_enforced() {
-    let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
+    let root = switchy_fs::tempdir().unwrap();
     let child = root.path().join("child");
     fs::create_dir(&child).unwrap();
     fs::write(root.path().join("config.toml"), "outer=true").unwrap();
