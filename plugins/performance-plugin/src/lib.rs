@@ -14,7 +14,7 @@
 #![allow(clippy::module_name_repetitions)]
 
 mod cli;
-mod process_scope;
+mod machine;
 
 /// Plugin declaration generated from the BPDL package.
 pub mod declaration {
@@ -50,10 +50,12 @@ use declaration::provides::performance_state::v1::PerformanceState;
 use declaration::provides::theme_settings_commands::v1::ThemeSettingsCommands;
 use declaration::provides::theme_settings_form::v1::ThemeSettingsForm;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+use std::time::Instant; // simulation-safe: `switchy_time` says what time it is
+use std::time::{Duration, UNIX_EPOCH};
+use switchy_thread::sync::{
+    Arc, Mutex, RwLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 const DEFAULT_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 /// Upper bound on the sampling period, matching the settings form's maximum.
@@ -99,10 +101,9 @@ fn adaptive_sample_interval(base: Duration, global_cpu_usage: f32) -> Duration {
     base.saturating_mul(multiplier).min(max_interval)
 }
 
-/// What one sample reads with: the system handle and which processes it reads.
+/// What one sample reads with: the machine, and when it was last read.
 struct Sampler {
-    system: System,
-    processes: process_scope::ProcessScope,
+    machine: machine::Machine,
     refreshed_at: Instant,
 }
 
@@ -110,30 +111,20 @@ impl Sampler {
     /// A sampler with one refresh: the CPU use of its next one is what was
     /// used since.
     fn primed(roots: Option<&BTreeSet<u32>>) -> Result<Self, String> {
-        let system = System::new_with_specifics(RefreshKind::nothing())
-            .map_err(|error| format!("failed initializing system metrics: {error}"))?;
         let mut sampler = Self {
-            system,
-            processes: process_scope::ProcessScope::default(),
-            refreshed_at: Instant::now(),
+            machine: machine::Machine::new()?,
+            refreshed_at: switchy_time::instant_now(),
         };
         let _ = sampler.refresh(roots);
         Ok(sampler)
     }
 
-    /// Refresh exactly what a snapshot reads: global CPU usage, RAM, and—only
-    /// when there are `roots`—the CPU and memory of the processes in their
-    /// trees (parent links come with every process refresh; see
-    /// [`process_scope`]). Command lines, environments, executables, disk and
-    /// GPU usage are never read. Returns the processes whose figures are
-    /// current, or `None` when every process's are.
+    /// Read exactly what a snapshot needs (see [`machine::Machine::refresh`]).
+    /// Returns the processes whose figures are current, or `None` when every
+    /// process's are.
     fn refresh(&mut self, roots: Option<&BTreeSet<u32>>) -> Option<BTreeSet<u32>> {
-        self.refreshed_at = Instant::now();
-        self.system
-            .refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
-        self.system
-            .refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
-        roots.and_then(|roots| self.processes.refresh(&mut self.system, roots))
+        self.refreshed_at = switchy_time::instant_now();
+        self.machine.refresh(roots)
     }
 }
 
@@ -202,7 +193,7 @@ struct SampleDemand {
     /// Who subscribes to the figures; empty while that is not known.
     observers: Mutex<Vec<bmux_plugin::Observers>>,
     /// No client is attached. Unset while nobody tells.
-    unattended: std::sync::atomic::AtomicBool,
+    unattended: AtomicBool,
     /// Samples taken; a reader waits on it for a figure newer than a pause.
     samples: switchy_async::sync::watch::Sender<u64>,
 }
@@ -211,7 +202,7 @@ impl Default for SampleDemand {
     fn default() -> Self {
         Self {
             observers: Mutex::default(),
-            unattended: std::sync::atomic::AtomicBool::new(false),
+            unattended: AtomicBool::new(false),
             samples: switchy_async::sync::watch::Sender::new(0),
         }
     }
@@ -221,7 +212,7 @@ impl SampleDemand {
     /// Whether sampling goes on by itself. The watches that are always there
     /// (the default, and the theme header's in its place) ask for nothing.
     fn periodic(&self, metrics: &Mutex<MetricsState>) -> bool {
-        (!self.unattended.load(std::sync::atomic::Ordering::Acquire) && self.observed())
+        (!self.unattended.load(Ordering::Acquire) && self.observed())
             || metrics.lock().is_ok_and(|state| {
                 state.watches.keys().any(|id| {
                     id != bmux_performance_plugin_api::DEFAULT_METRICS_WATCH_ID
@@ -265,11 +256,7 @@ impl SampleDemand {
     async fn follow_clients(&self, events: Arc<EventBus>, wake: &switchy_async::sync::Notify) {
         use bmux_clients_plugin_api::clients_watching_v1::{STATE_KIND, Watching};
         let record = |unattended| {
-            if self
-                .unattended
-                .swap(unattended, std::sync::atomic::Ordering::AcqRel)
-                && !unattended
-            {
+            if self.unattended.swap(unattended, Ordering::AcqRel) && !unattended {
                 wake.notify_one();
             }
         };
@@ -307,7 +294,7 @@ pub struct PerformancePlugin {
     worker_error: Arc<Mutex<Option<String>>>,
     worker: Arc<Mutex<Option<MetricsWorker>>>,
     demand: Arc<SampleDemand>,
-    cleanup_pending: Arc<std::sync::atomic::AtomicBool>,
+    cleanup_pending: Arc<AtomicBool>,
     /// Set for the default composition: it receives the activation's bus.
     activation_host: Option<Arc<ActivationPerformanceHost>>,
     /// Client-side maintenance a standalone CLI host runs before `perf` talks
@@ -315,7 +302,7 @@ pub struct PerformancePlugin {
     client_preflight: Option<fn() -> Result<(), PluginCommandError>>,
 }
 struct MetricsWorker {
-    stop: Arc<std::sync::atomic::AtomicBool>,
+    stop: Arc<AtomicBool>,
     wake: Arc<switchy_async::sync::Notify>,
     task: bmux_plugin_sdk::rt::JoinHandle<()>,
 }
@@ -335,7 +322,7 @@ impl PerformancePlugin {
             worker_error: Arc::new(Mutex::new(None)),
             worker: Arc::new(Mutex::new(None)),
             demand: Arc::default(),
-            cleanup_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            cleanup_pending: Arc::new(AtomicBool::new(false)),
             activation_host: None,
             client_preflight: None,
         }
@@ -369,10 +356,7 @@ impl PerformancePlugin {
         }
     }
     fn activate_owner(&self) -> Result<(), PluginCommandError> {
-        if self
-            .cleanup_pending
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if self.cleanup_pending.load(Ordering::Acquire) {
             return Err(PluginCommandError::unavailable(
                 "metrics cleanup pending or failed; recovery required",
             ));
@@ -392,10 +376,7 @@ impl PerformancePlugin {
     /// Mark sampler cleanup as begun; a second cleanup while one is pending
     /// (or after one failed) is refused.
     fn begin_cleanup(&self) -> Result<(), PluginCommandError> {
-        if self
-            .cleanup_pending
-            .swap(true, std::sync::atomic::Ordering::AcqRel)
-        {
+        if self.cleanup_pending.swap(true, Ordering::AcqRel) {
             return Err(PluginCommandError::unavailable(
                 "metrics cleanup pending or failed; recovery required",
             ));
@@ -404,8 +385,7 @@ impl PerformancePlugin {
     }
 
     fn end_cleanup(&self) {
-        self.cleanup_pending
-            .store(false, std::sync::atomic::Ordering::Release);
+        self.cleanup_pending.store(false, Ordering::Release);
     }
 
     /// Stop the sampler without waiting for it (it ends at its next
@@ -429,9 +409,7 @@ fn take_metrics_worker(
         .map_err(|_| PluginCommandError::failed("metrics worker lock poisoned"))?
         .take();
     if let Some(worker) = &worker {
-        worker
-            .stop
-            .store(true, std::sync::atomic::Ordering::Release);
+        worker.stop.store(true, Ordering::Release);
         worker.wake.notify_one();
     }
     Ok(worker)
@@ -1114,10 +1092,7 @@ impl PerformancePlugin {
             .map_err(PluginCommandError::failed)
     }
     fn ensure_metrics_worker(&self) -> Result<(), PluginCommandError> {
-        if self
-            .cleanup_pending
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if self.cleanup_pending.load(Ordering::Acquire) {
             return Err(PluginCommandError::unavailable(
                 "metrics cleanup pending or failed; recovery required",
             ));
@@ -1129,7 +1104,7 @@ impl PerformancePlugin {
         if worker.is_some() {
             return Err(PluginCommandError::failed("metrics sampler already active"));
         }
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let wake = Arc::new(switchy_async::sync::Notify::new());
         let woken = Arc::clone(&wake);
@@ -1162,7 +1137,7 @@ impl PerformancePlugin {
                 }
             };
             let sampling = async {
-                while !stopped.load(std::sync::atomic::Ordering::Acquire) {
+                while !stopped.load(Ordering::Acquire) {
                     let base_interval = metrics.lock().map_or(DEFAULT_SAMPLE_INTERVAL, |state| {
                         sample_interval(state.watches.values())
                     });
@@ -1172,7 +1147,7 @@ impl PerformancePlugin {
                         () = bmux_plugin_sdk::rt::time::sleep(interval), if periodic => {}
                         () = woken.notified() => {}
                     }
-                    if stopped.load(std::sync::atomic::Ordering::Acquire) {
+                    if stopped.load(Ordering::Acquire) {
                         break;
                     }
                     // A panic while sampling must not end sampling for the rest
@@ -1183,7 +1158,7 @@ impl PerformancePlugin {
                         sample_and_publish(host.as_ref(), &metrics, sampler.take()).await;
                     last_global_cpu_usage = next
                         .as_ref()
-                        .map_or(0.0, |next: &Sampler| next.system.global_cpu_usage());
+                        .map_or(0.0, |next: &Sampler| next.machine.cpu_usage());
                     sampler = next;
                     report(outcome);
                     demand.samples.send_modify(|taken| *taken += 1);
@@ -1226,7 +1201,11 @@ async fn sample_and_publish(
     let pause = sample_interval(&watches) * PAUSE_INTERVALS;
     let roots = include_processes.then(|| process_roots(&watches, &panes));
     let sampler = match sampler {
-        Some(sampler) if sampler.refreshed_at.elapsed() <= pause => sampler,
+        Some(sampler)
+            if switchy_time::instant_now().duration_since(sampler.refreshed_at) <= pause =>
+        {
+            sampler
+        }
         old => {
             let primed = bmux_plugin_sdk::rt::spawn_blocking(move || match old {
                 Some(mut sampler) => {
@@ -1300,13 +1279,13 @@ fn sample_metrics(
     let include_processes = !watches.is_empty() || !pane_identities.is_empty();
     let process_roots = process_roots(&watches, &pane_identities);
     let current = sampler.refresh(include_processes.then_some(&process_roots));
-    let system = &sampler.system;
+    let machine = &sampler.machine;
 
     let (processes, panes) = if include_processes {
-        let cpu_count = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let cpu_count = machine::processors();
         let cpu_percent_mode = effective_cpu_percent_mode(&watches);
         let process_tree =
-            ProcessTree::from_system(system, current.as_ref(), cpu_count, cpu_percent_mode);
+            ProcessTree::from_machine(machine, current.as_ref(), cpu_count, cpu_percent_mode);
         let processes = process_roots
             .into_iter()
             .map(|pid| (pid, process_tree.snapshot_for_root(pid)))
@@ -1354,11 +1333,11 @@ fn sample_metrics(
         sampled_at_epoch_ms: epoch_millis_now(),
         watches,
         system: SystemMetricsSnapshot {
-            cpu_percent: system.global_cpu_usage(),
-            cpu_raw_percent: system.global_cpu_usage(),
-            cpu_normalized_percent: system.global_cpu_usage().clamp(0.0, 100.0),
-            memory_used_bytes: system.used_memory(),
-            memory_total_bytes: system.total_memory(),
+            cpu_percent: machine.cpu_usage(),
+            cpu_raw_percent: machine.cpu_usage(),
+            cpu_normalized_percent: machine.cpu_usage().clamp(0.0, 100.0),
+            memory_used_bytes: machine.used_memory(),
+            memory_total_bytes: machine.total_memory(),
         },
         processes,
         panes,
@@ -1390,7 +1369,7 @@ fn display_cpu_percent(raw_percent: f32, normalized_percent: f32, mode: CpuPerce
 
 #[allow(clippy::cast_possible_truncation)]
 fn epoch_millis_now() -> u64 {
-    SystemTime::now()
+    switchy_time::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
@@ -1404,22 +1383,22 @@ struct ProcessTree {
 }
 
 impl ProcessTree {
-    /// The tree of the processes in `system`, or of only `current` when
+    /// The tree of the processes of `machine`, or of only `current` when
     /// only those were read this sample (the rest's figures are stale).
-    fn from_system(
-        system: &System,
+    fn from_machine(
+        machine: &machine::Machine,
         current: Option<&BTreeSet<u32>>,
         cpu_count: usize,
         cpu_percent_mode: CpuPercentMode,
     ) -> Self {
         let mut processes = BTreeMap::new();
         let mut children_by_parent: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-        for (pid, process) in system.processes() {
-            let pid = pid.as_u32();
+        for process in machine.processes() {
+            let pid = process.pid;
             if current.is_some_and(|current| !current.contains(&pid)) {
                 continue;
             }
-            let raw_cpu_percent = process.cpu_usage();
+            let raw_cpu_percent = process.cpu_usage;
             let normalized_cpu_percent = normalize_cpu_percent(raw_cpu_percent, cpu_count);
             processes.insert(
                 pid,
@@ -1432,15 +1411,12 @@ impl ProcessTree {
                     ),
                     cpu_raw_percent: raw_cpu_percent,
                     cpu_normalized_percent: normalized_cpu_percent,
-                    memory_bytes: process.memory(),
+                    memory_bytes: process.memory,
                     process_count: 1,
                 },
             );
-            if let Some(parent) = process.parent() {
-                children_by_parent
-                    .entry(parent.as_u32())
-                    .or_default()
-                    .push(pid);
+            if let Some(parent) = process.parent {
+                children_by_parent.entry(parent).or_default().push(pid);
             }
         }
         Self {
@@ -1490,9 +1466,9 @@ impl ProcessTree {
 /// process-wide bus.
 #[derive(Default)]
 struct ActivationPerformanceHost {
-    events: std::sync::RwLock<Option<Arc<EventBus>>>,
-    host: std::sync::RwLock<Option<bmux_plugin_sdk::PluginHostServices>>,
-    settings: std::sync::RwLock<Option<bmux_plugin::host_ports::Route<PerformanceSettingsHandle>>>,
+    events: RwLock<Option<Arc<EventBus>>>,
+    host: RwLock<Option<bmux_plugin_sdk::PluginHostServices>>,
+    settings: RwLock<Option<bmux_plugin::host_ports::Route<PerformanceSettingsHandle>>>,
 }
 impl ActivationPerformanceHost {
     fn events(&self) -> Option<Arc<EventBus>> {
@@ -1886,7 +1862,7 @@ mod tests {
         });
         let (sampled, outcome) = sample_and_publish(&host, &metrics, None).await;
         outcome.unwrap();
-        let system = sampled.expect("system returned").system;
+        let machine = sampled.expect("sampler returned").machine;
         assert_eq!(
             host.pane_process_calls
                 .load(std::sync::atomic::Ordering::SeqCst),
@@ -1894,7 +1870,7 @@ mod tests {
             "pane_processes should not be queried with no active watches"
         );
         assert!(
-            system.processes().is_empty(),
+            machine.processes().next().is_none(),
             "process table should not be scanned when no watches are active"
         );
     }

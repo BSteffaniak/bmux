@@ -25,6 +25,7 @@ bmux_cli = { workspace = true, features = [
     "bundled-plugin-control-catalog",
     "bundled-plugin-finder",
     "bundled-plugin-pane-runtime",
+    "bundled-plugin-performance",
     "bundled-plugin-permissions",
     "bundled-plugin-playbook",
     "bundled-plugin-prompted-actions",

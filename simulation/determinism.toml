@@ -33,6 +33,7 @@ forbid = [
     "log_enabled",
     "log::max_level",
     "tracing::enabled",
+    "sysinfo",
     "switchy_log::enabled",
     "switchy_log::max_level",
     "level_enabled",
@@ -42,6 +43,9 @@ forbid = [
     "system_configuration_sys",
     "wayland_sys",
     "objc2_core_foundation",
+    "objc2_foundation",
+    "objc2_io_kit",
+    "objc2_open_directory",
     "objc2_security",
     "objc2_system_configuration",
     "wayland_sys",
@@ -1387,6 +1391,24 @@ verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
 
 [[audit]]
+name = "objc2-foundation"
+version = "=0.3.2"
+verdict = "restricted"
+reason = "Bindings to a macOS system library (coverage cannot see calls into them), reached only through sysinfo, which never runs. Forbidden in scanned crates (`objc2_foundation`)."
+
+[[audit]]
+name = "objc2-io-kit"
+version = "=0.3.2"
+verdict = "restricted"
+reason = "Bindings to a macOS system library (coverage cannot see calls into them), reached only through sysinfo, which never runs. Forbidden in scanned crates (`objc2_io_kit`)."
+
+[[audit]]
+name = "objc2-open-directory"
+version = "=0.3.2"
+verdict = "restricted"
+reason = "Bindings to a macOS system library (coverage cannot see calls into them), reached only through sysinfo, which never runs. Forbidden in scanned crates (`objc2_open_directory`)."
+
+[[audit]]
 name = "objc2-security"
 version = "=0.3.2"
 verdict = "restricted"
@@ -2297,6 +2319,12 @@ name = "sync_wrapper"
 version = "=1.0.2"
 verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+
+[[audit]]
+name = "sysinfo"
+version = "^0.40"
+verdict = "restricted"
+reason = "What the real machine says of its processes, processors and memory. Used only by the native half of the performance plugin (`src/machine/native.rs`), which a simulator build leaves out. Forbidden in scanned crates (`sysinfo`)."
 
 [[audit]]
 name = "system-configuration"

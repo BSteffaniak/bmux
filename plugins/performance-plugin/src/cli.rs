@@ -67,13 +67,13 @@ const fn profile_to_level(profile: PerfProfileArg) -> PerformanceRecordingLevel 
 }
 
 fn print_performance_settings(settings: &PerformanceRuntimeSettings) {
-    println!(
+    switchy_process::println!(
         "runtime performance recording level: {}",
         performance_level_name(settings.recording_level)
     );
-    println!("window ms: {}", settings.window_ms);
-    println!("max events/sec: {}", settings.max_events_per_sec);
-    println!(
+    switchy_process::println!("window ms: {}", settings.window_ms);
+    switchy_process::println!("max events/sec: {}", settings.max_events_per_sec);
+    switchy_process::println!(
         "max payload bytes/sec: {}",
         settings.max_payload_bytes_per_sec
     );
@@ -111,13 +111,13 @@ pub async fn run(cx: &Call, context: &NativeCommandContext) -> Result<i32, Plugi
             .into();
     }
     if json {
-        println!("{}", serde_json::to_string_pretty(&settings)?);
+        switchy_process::println!("{}", serde_json::to_string_pretty(&settings)?);
     } else {
         match level {
             Some(PerformanceRecordingLevel::Off) => {
-                println!("runtime performance telemetry disabled");
+                switchy_process::println!("runtime performance telemetry disabled");
             }
-            Some(_) => println!(
+            Some(_) => switchy_process::println!(
                 "runtime performance telemetry enabled ({})",
                 performance_level_name(settings.recording_level)
             ),

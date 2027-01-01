@@ -7100,6 +7100,10 @@ dependencies = [
  "serde_json",
  "switchy_async",
  "switchy_log",
+ "switchy_process",
+ "switchy_pty",
+ "switchy_thread",
+ "switchy_time",
  "switchy_uuid",
  "sysinfo 0.40.4",
 ]

@@ -297,6 +297,7 @@ everyday-plugins = [
 # terminals of the simulation run (simulation/).
 simulator = [
     "bmux_control_catalog_plugin?/simulator",
+    "bmux_performance_plugin?/simulator",
     "bmux_decoration_plugin?/simulator",
     "bmux_decoration_plugin_renderer?/simulator",
     "bmux_attach_pipeline/simulator",

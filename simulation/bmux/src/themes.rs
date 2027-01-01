@@ -31,44 +31,38 @@ pub struct Theme {
     title: &'static str,
     /// The background of the tab bar, which no other of [`THEMES`] has.
     bar: (u8, u8, u8),
+    /// What it asks once it is kept, by the title of the form.
+    asks: Option<&'static str>,
+    /// Whether it writes on a pane's border how busy the pane is.
+    figures: bool,
 }
 
-const THEMES: [Theme; 7] = [
+impl Theme {
+    const fn new(name: &'static str, title: &'static str, bar: (u8, u8, u8)) -> Self {
+        Self {
+            name,
+            title,
+            bar,
+            asks: None,
+            figures: false,
+        }
+    }
+}
+
+const THEMES: [Theme; 8] = [
     // Lua draws the borders of these two, again and again.
+    Theme::new("pulse", "Pulse Border", (0x00, 0x00, 0x00)),
+    Theme::new("rainbow", "Rainbow Snake", (0x09, 0x0a, 0x14)),
+    Theme::new("harbor", "Harbor", (0x0a, 0x10, 0x1a)),
+    Theme::new("dune", "Dune", (0xec, 0xdf, 0xc6)),
+    Theme::new("meadow", "Meadow", (0xe3, 0xee, 0xdd)),
+    Theme::new("rosewater", "Rosewater", (0xf6, 0xe5, 0xe8)),
+    Theme::new("retro", "Retro", (0x1d, 0x10, 0x00)),
+    // And of this one, with what the performance plugin measures.
     Theme {
-        name: "pulse",
-        title: "Pulse Border",
-        bar: (0x00, 0x00, 0x00),
-    },
-    Theme {
-        name: "rainbow",
-        title: "Rainbow Snake",
-        bar: (0x09, 0x0a, 0x14),
-    },
-    Theme {
-        name: "harbor",
-        title: "Harbor",
-        bar: (0x0a, 0x10, 0x1a),
-    },
-    Theme {
-        name: "dune",
-        title: "Dune",
-        bar: (0xec, 0xdf, 0xc6),
-    },
-    Theme {
-        name: "meadow",
-        title: "Meadow",
-        bar: (0xe3, 0xee, 0xdd),
-    },
-    Theme {
-        name: "rosewater",
-        title: "Rosewater",
-        bar: (0xf6, 0xe5, 0xe8),
-    },
-    Theme {
-        name: "retro",
-        title: "Retro",
-        bar: (0x1d, 0x10, 0x00),
+        asks: Some("Performance Header Settings"),
+        figures: true,
+        ..Theme::new("performance", "Performance", (0x11, 0x11, 0x11))
     },
 ];
 
@@ -99,7 +93,7 @@ pub fn wanted(window: &Window) -> bool {
 pub async fn look(person: &Person<'_>, window: &Window, kept: Kept) -> Option<()> {
     checked(Invariant::Looks);
     if wait(|| shown(window) == kept).await {
-        return Some(());
+        return figures(person, window, kept).await;
     }
     person.wrong(
         Invariant::Looks,
@@ -112,6 +106,39 @@ pub async fn look(person: &Person<'_>, window: &Window, kept: Kept) -> Option<()
         ),
     );
     None
+}
+
+/// `window` tells how busy its panes are, if the look `kept` does.
+async fn figures(person: &Person<'_>, window: &Window, kept: Kept) -> Option<()> {
+    let room = window.width() >= ROOM.0 && window.height() >= ROOM.1;
+    if !room || !kept.is_some_and(|theme| theme.figures) {
+        return Some(());
+    }
+    if wait(|| window.lines().iter().any(|line| measured(line))).await {
+        sim_support::event("themes", "reads how busy a pane is", Tone::Good);
+        return Some(());
+    }
+    person.wrong(
+        Invariant::Looks,
+        format!("no border tells how busy a pane is: {:#?}", window.lines()),
+    );
+    None
+}
+
+/// Whether `line` tells the use of the processors and the memory by a pane's processes, and
+/// that there are any: `CPU 3% MEM 12M P 2`.
+fn measured(line: &str) -> bool {
+    let words: Vec<_> = line.split_whitespace().collect();
+    words.windows(6).any(|words| {
+        let number = |word: &str, unit| {
+            word.strip_suffix(unit)
+                .is_some_and(|number| number.parse::<f32>().is_ok())
+        };
+        matches!(words, ["CPU", cpu, "MEM", memory, "P", processes]
+            if number(cpu, '%')
+                && (number(memory, 'M') || number(memory, 'G'))
+                && processes.parse::<u32>().is_ok_and(|count| count > 0))
+    })
 }
 
 /// Try a few themes in `window`, which has the look `kept`.
@@ -142,6 +169,21 @@ pub async fn tries(person: &Person<'_>, window: &mut Window, kept: Kept) -> Opti
         1 => {
             sim_support::event("themes", "keeps it", Tone::Good);
             person.does(Invariant::Looks, window.press("\r"))?;
+            // Keeping what is in use only closes the panel.
+            let another = tried.filter(|_| tried != kept);
+            if let Some(form) = another.and_then(|theme| theme.asks) {
+                person.shows(window, form, Invariant::Looks).await?;
+                // As it is, either way.
+                let answer = if below(2) == 0 { "\r" } else { "\x1b" };
+                person.does(Invariant::Looks, window.press(answer))?;
+                if !wait(|| !window.lines().iter().any(|line| line.contains(form))).await {
+                    person.wrong(
+                        Invariant::Looks,
+                        format!("{form} are still asked for: {:#?}", window.lines()),
+                    );
+                    return None;
+                }
+            }
             tried
         }
         _ => {

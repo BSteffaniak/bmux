@@ -76,7 +76,8 @@ Invariants checked:
     shows that one, as it was left.
 14. The theme someone keeps is that of the window, and of every one opened later, also after the
     server was started again. One they only tried is gone once they leave the panel, also if
-    their window closes meanwhile.
+    their window closes meanwhile. The one that
+    tells how busy a pane is does so, of the processes that run in it.
 15. Someone who searches for a tab in the finder, opened by its key or from the command
     palette, or names it in the form of an action configured for that, comes to the one they
     pick, as it was left. Leaving either changes nothing. Some type all of it, and their next

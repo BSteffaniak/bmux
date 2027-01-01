@@ -25,6 +25,10 @@ bmux_theme_plugin_api        = { workspace = true }
 serde_json                   = { workspace = true }
 switchy_async                = { workspace = true, features = ["macros", "sync"] }
 switchy_log                  = { workspace = true }
+switchy_process              = { workspace = true }
+switchy_pty                  = { workspace = true, optional = true }
+switchy_thread               = { workspace = true, features = ["std"] }
+switchy_time                 = { workspace = true, features = ["std"] }
 switchy_uuid                 = { workspace = true }
 sysinfo                      = { workspace = true }
 
@@ -62,6 +66,16 @@ fail-on-warnings = [
     "bmux_theme_plugin_api/fail-on-warnings",
     "bmux_cli_args/fail-on-warnings",
 ]
+# Deterministic simulation (see simulation/).
+simulator = [
+    "bmux_plugin/simulator",
+    "bmux_plugin_sdk/simulator",
+    "dep:switchy_pty",
+    "switchy_process/simulator",
+    "switchy_pty/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
+]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.
@@ -70,3 +84,7 @@ switchy_async = { workspace = true, features = ["native"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 switchy_async = { workspace = true, features = ["test-util", "tokio"] }
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+native = ["machine/native.rs", "machine/process_scope.rs"]
