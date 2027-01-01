@@ -298,13 +298,29 @@ fn window_handler<'js, R: JsRuntime<'js>>(rt: &R, s: &State, name: &str) -> JsRe
 
 /// The body, if it has attribute `name`.
 pub fn body_with(s: &State, name: &str) -> Option<NodeId> {
-    let child = |parent: NodeId, tag: &str| {
-        let mut children = s.host.children(parent).into_iter();
-        children.find(|&n| s.host.tag_name(n).as_deref() == Some(tag))
-    };
-    child(s.host.document(), "html")
-        .and_then(|html| child(html, "body"))
+    top_element(s, s.host.document(), "body frameset")
         .filter(|&body| s.host.attribute(body, name).is_some())
+}
+
+/// The first element in `document` or, when that is an `html`, the first of its children that is
+/// one of the HTML elements in `names` (separated by spaces; none: the first element itself).
+pub fn top_element(s: &State, document: NodeId, names: &str) -> Option<NodeId> {
+    let is_html = |n: NodeId| {
+        let namespace = s.host.namespace(n);
+        namespace.as_deref() == Some("http://www.w3.org/1999/xhtml")
+    };
+    let mut elements = s.host.children(document).into_iter();
+    let root = elements.find(|&n| s.host.node_type(n) == Some(1))?;
+    if names.is_empty() {
+        return Some(root);
+    }
+    if s.host.tag_name(root).as_deref() != Some("html") || !is_html(root) {
+        return None;
+    }
+    s.host.children(root).into_iter().find(|&n| {
+        let tag = s.host.tag_name(n);
+        tag.is_some_and(|tag| names.split(' ').any(|name| name == tag)) && is_html(n)
+    })
 }
 
 /// Whether attribute `name` gives an event handler.

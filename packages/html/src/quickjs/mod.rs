@@ -859,6 +859,13 @@ impl WebHost for PageHost {
             .map_err(|error| error.message)
     }
 
+    fn query_selector(&self, root: NodeId, selector: &str) -> Result<Option<NodeId>, String> {
+        self.page
+            .borrow()
+            .query_selector_in(root, selector)
+            .map_err(|error| error.message)
+    }
+
     fn matches(&self, node: NodeId, selector: &str) -> Result<bool, String> {
         self.page
             .borrow()

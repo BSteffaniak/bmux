@@ -339,6 +339,15 @@ impl Dom for NativeDom {
         Ok(found.into_iter().map(ext).collect())
     }
 
+    fn query_selector_in(&self, root: NodeId, selector: &str) -> Result<Option<NodeId>, HtmlError> {
+        let root = self.require(root)?;
+        let found = self
+            .dom
+            .query_selector(root, selector)
+            .map_err(|_| HtmlError::new(ErrorKind::NotFound, format!("bad selector {selector}")))?;
+        Ok(found.map(ext))
+    }
+
     fn matches(&self, node: NodeId, selector: &str) -> Result<bool, HtmlError> {
         let id = self.require(node)?;
         self.dom

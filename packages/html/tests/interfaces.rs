@@ -155,3 +155,40 @@ fn slots_tell_scripts_what_they_show() {
     page.evaluate("b.remove(); i.remove(); void 0").unwrap();
     assert_eq!(page.evaluate(heard).unwrap(), "on,x");
 }
+
+/// The first match is that of `querySelectorAll`, and the head and body are where the standard
+/// looks for them.
+#[test]
+fn the_first_match_and_the_parts_of_a_document() {
+    for engine in engines() {
+        let page = load(
+            &engine,
+            "<head><title>t</title></head><body id=b><p class=a>1</p><div><p class='a b'>2</p>\
+             <svg><title>in svg</title></svg></div></body>",
+        );
+        let script = "(() => {
+            const wrong = [], is = (name, holds) => { if (!holds) wrong.push(name); };
+            const throws = (run) => { try { run(); } catch (error) { return error.name; } };
+            for (const root of [document, document.body, document.querySelector('div')])
+                for (const selector of ['p', '.b', 'nav', 'p, title', '*'])
+                    is(selector, root.querySelector(selector) === (root.querySelectorAll(selector)[0] || null));
+            is('invalid', throws(() => document.querySelector('..')) === 'SyntaxError');
+            const html = document.documentElement, body = document.body;
+            is('html', html.localName === 'html' && html.parentNode === document);
+            is('head', document.head === html.firstElementChild && document.title === 't');
+            is('body', body.id === 'b');
+            html.insertBefore(document.createElement('div'), body).append(document.createElement('body'));
+            is('a body elsewhere', document.body === body);
+            const other = document.createElement('body');
+            document.body = other;
+            is('set', document.body === other && !body.isConnected);
+            is('not a body', throws(() => { document.body = document.createElement('p'); }) === 'HierarchyRequestError');
+            other.remove();
+            is('none', document.body === null);
+            document.body = body;
+            is('appended', document.body === body && html.lastElementChild === body);
+            return wrong.join();
+        })()";
+        assert_eq!(page.evaluate(script).unwrap(), "");
+    }
+}

@@ -1762,7 +1762,7 @@
     prepend(...nodes) { const first = this.firstChild; for (const n of nodes) this.insertBefore(toNode(n), first); }
     replaceChildren(...nodes) { for (const c of this.childNodes) removeNode(c); this.append(...nodes); }
     querySelectorAll(sel) { return nodeList(H.qsa(this[ID], String(sel))); }
-    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    querySelector(sel) { const id = H.qs(this[ID], String(sel)); return id < 0 ? null : wrap(id); }
     getElementsByTagName(t) { return elementsByTagName(this[ID], String(t)); }
     getElementsByTagNameNS(ns, t) { return elementsByTagNameNS(this[ID], ns, String(t)); }
     getElementsByClassName(c) { return collection(H.qsa(this[ID], String(c).trim().split(/\s+/).map((x) => "." + x).join(""))); }
@@ -3038,7 +3038,7 @@
     get firstElementChild() { return this.children[0] || null; }
     get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
     querySelectorAll(sel) { return nodeList(H.qsa(this[ID], String(sel))); }
-    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    querySelector(sel) { const id = H.qs(this[ID], String(sel)); return id < 0 ? null : wrap(id); }
     getElementById(id) { return this.querySelector("#" + CSS.escape(id)); }
     append(...nodes) { for (const n of nodes) this.appendChild(toNode(n)); }
     prepend(...nodes) { const first = this.firstChild; for (const n of nodes) this.insertBefore(toNode(n), first); }
@@ -3098,8 +3098,12 @@
   }
 
   function firstTag(document, tag) {
-    const hit = H.qsa(document[ID], tag);
-    return hit.length ? wrap(hit[0]) : null;
+    const id = H.qs(document[ID], tag);
+    return id < 0 ? null : wrap(id);
+  }
+  function topElement(document, names) {
+    const id = H.topElement(document[ID], names);
+    return id < 0 ? null : wrap(id);
   }
   // (A name with a prefix is no selector, and XML has names in other cases.)
   function elementsByTagName(root, name) {
@@ -3129,9 +3133,17 @@
     }
     get doctype() { const c = childIds(this).find((id) => H.kind(id) === 10); return c === undefined ? null : wrap(c); }
     get implementation() { return documents().implementationOf(this); }
-    get documentElement() { const c = childIds(this).find((id) => H.kind(id) === 1); return c === undefined ? null : wrap(c); }
-    get head() { return firstTag(this, "head"); }
-    get body() { return firstTag(this, "body"); }
+    get documentElement() { return topElement(this, ""); }
+    get head() { return topElement(this, "head"); }
+    get body() { return topElement(this, "body frameset"); }
+    set body(element) {
+      const isBody = element instanceof HTMLElement && /^(body|frameset)$/.test(element.localName);
+      if (!isBody) throw new DOMException("The body is a <body> or a <frameset>.", "HierarchyRequestError");
+      const body = this.body, root = this.documentElement;
+      if (body === element) return;
+      if (!root) throw new DOMException("The document has no element for a body.", "HierarchyRequestError");
+      if (body) body.parentNode.replaceChild(element, body); else root.appendChild(element);
+    }
     get title() { const t = firstTag(this, "title"); return t ? t.textContent.replace(/\s+/g, " ").trim() : ""; }
     set title(v) { let t = firstTag(this, "title"); if (!t) { const h = this.head; if (!h) return; t = this.createElement("title"); h.appendChild(t); } t.textContent = v; }
     get readyState() { return this === G.document ? readyState : "complete"; }
@@ -3220,7 +3232,7 @@
       return id === "" ? null : this.querySelector("#" + CSS.escape(String(id)));
     }
     querySelectorAll(sel) { return nodeList(H.qsa(this[ID], String(sel))); }
-    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    querySelector(sel) { const id = H.qs(this[ID], String(sel)); return id < 0 ? null : wrap(id); }
     getElementsByTagName(t) { return elementsByTagName(this[ID], String(t)); }
     getElementsByTagNameNS(ns, t) { return elementsByTagNameNS(this[ID], ns, String(t)); }
     getElementsByClassName(c) { return collection(H.qsa(this[ID], String(c).trim().split(/\s+/).map((x) => "." + x).join(""))); }

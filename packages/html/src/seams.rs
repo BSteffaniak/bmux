@@ -373,6 +373,16 @@ pub trait Dom {
             .collect())
     }
 
+    /// The first of [`Self::query_selector_all_in`].
+    ///
+    /// # Errors
+    ///
+    /// * The selector cannot be parsed.
+    fn query_selector_in(&self, root: NodeId, selector: &str) -> Result<Option<NodeId>, HtmlError> {
+        let all = self.query_selector_all_in(root, selector)?;
+        Ok(all.into_iter().next())
+    }
+
     /// Whether an element matches a CSS selector.
     ///
     /// # Errors

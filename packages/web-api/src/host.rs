@@ -334,6 +334,14 @@ pub trait WebHost {
     ///
     /// * The selector is invalid.
     fn query_selector_all(&self, root: NodeId, selector: &str) -> Result<Vec<NodeId>, String>;
+    /// The first of [`Self::query_selector_all`].
+    ///
+    /// # Errors
+    ///
+    /// * The selector is invalid.
+    fn query_selector(&self, root: NodeId, selector: &str) -> Result<Option<NodeId>, String> {
+        Ok(self.query_selector_all(root, selector)?.into_iter().next())
+    }
     /// Whether an element matches `selector`.
     ///
     /// # Errors

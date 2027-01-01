@@ -586,6 +586,14 @@ const fn offset(number: f64) -> usize {
     number as usize
 }
 
+/// The exception for a selector that does not parse.
+fn bad_selector<'js, R: JsRuntime<'js>>(rt: &R, selector: &str) -> crate::runtime::JsError {
+    rt.throw_dom_exception(
+        "SyntaxError",
+        &format!("'{selector}' is not a valid selector"),
+    )
+}
+
 /// Install the natives as the `__host` global, which the prelude removes
 /// after capturing it.
 ///
@@ -1177,12 +1185,27 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         s.host
             .query_selector_all(root, &selector)
             .map(ids)
-            .map_err(|_| {
-                rt.throw_dom_exception(
-                    "SyntaxError",
-                    &format!("'{selector}' is not a valid selector"),
-                )
-            })
+            .map_err(|_| bad_selector(rt, &selector))
+    });
+    // The first of `qsa`, or -1.
+    native!("qs", |s, rt, a| {
+        let selector = a.string(1)?;
+        let Some(root) = a.node(0)? else {
+            return Ok(-1.0);
+        };
+        s.host
+            .query_selector(root, &selector)
+            .map(|found| found.map_or(-1.0, number))
+            .map_err(|_| bad_selector(rt, &selector))
+    });
+    // The first element in a document or, when that is an `html`, the first of its children that
+    // is one of the HTML elements named in the list given; or -1.
+    native!("topElement", |s, rt, a| {
+        let names = a.string(1)?;
+        let Some(document) = a.node(0)? else {
+            return Ok(-1.0);
+        };
+        Ok(crate::bindings::top_element(s, document, &names).map_or(-1.0, number))
     });
     native!("assignedNodes", |s, rt, a| {
         let Some(slot) = a.node(0)? else {
