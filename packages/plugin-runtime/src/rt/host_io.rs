@@ -279,6 +279,11 @@ impl Stream {
             Self::Udp(_) | Self::UdpBound(_) => Poll::Ready(Ok(())),
             #[cfg(bmux_quic_local)]
             Self::QuicSend(half) => {
+                // A plugin finishes its stream with this, and finishing twice is an error. To
+                // shut a simulated stream down twice is none.
+                #[cfg(feature = "simulator")]
+                let polled = Poll::Ready(switchy_p2p::SendStream::finish(&mut half.stream));
+                #[cfg(not(feature = "simulator"))]
                 let polled = Pin::new(&mut half.stream).poll_shutdown(cx);
                 half.track(polled)
             }

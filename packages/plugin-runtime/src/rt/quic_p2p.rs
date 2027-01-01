@@ -567,6 +567,10 @@ impl switchy_p2p::Endpoint for P2pEndpoint {
 
     async fn close(&self) {
         self.endpoint.close().await;
+        // Its last events are in the history by now, however late the subscription is.
+        if let EndpointInner::Remote(remote, _) = &self.endpoint.inner {
+            self.mirror.absorb(observe_remote(remote).events, false);
+        }
         self.closed.store(true, Ordering::Release);
     }
 

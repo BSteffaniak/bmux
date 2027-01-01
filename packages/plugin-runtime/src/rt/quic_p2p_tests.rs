@@ -21,6 +21,8 @@ fn quic_only() -> HostIoSet {
 
 /// A loopback endpoint without relays, accepting nothing yet.
 fn config() -> EndpointConfig {
+    #[cfg(feature = "simulator")]
+    super::quic_tests::clock_in_milliseconds();
     EndpointConfig {
         relay: RelayMode::Disabled,
         bind_addr: Some("127.0.0.1:0".parse().unwrap()),

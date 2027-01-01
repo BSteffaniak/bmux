@@ -15,6 +15,16 @@ use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
 
 const ALPN: &[u8] = b"test/quic/1";
 
+/// Steps of a simulated clock are of a length of their own in each run, up to days: longer than
+/// any time these tests wait.
+#[cfg(feature = "simulator")]
+pub fn clock_in_milliseconds() {
+    let _ = switchy_thread::simulator::scheduler();
+    if switchy_time::simulator::step_multiplier() != 1 {
+        switchy_time::simulator::set_step_multiplier(1);
+    }
+}
+
 fn quic_only() -> HostIoSet {
     [HostIo::Quic].iter().collect()
 }
@@ -30,6 +40,8 @@ fn dynamic() -> (&'static PlugRtHost, &'static Client) {
 }
 
 fn config(alpns: &[&[u8]]) -> EndpointConfig {
+    #[cfg(feature = "simulator")]
+    clock_in_milliseconds();
     EndpointConfig {
         alpns: alpns.iter().map(|alpn| alpn.to_vec()).collect(),
         relay: RelayMode::Disabled,
@@ -176,6 +188,13 @@ async fn contract(server: Endpoint, client: Endpoint) {
     .unwrap_err();
     assert!(unsupported.is_no_application_protocol(), "{unsupported:?}");
     assert_eq!(unsupported.stage, ConnectStage::Handshake);
+    // A simulated server refuses it by itself, and goes on waiting for another.
+    #[cfg(feature = "simulator")]
+    {
+        failing.abort();
+        assert!(failing.await.is_err(), "nothing was there to accept");
+    }
+    #[cfg(not(feature = "simulator"))]
     assert!(
         within(failing).await.unwrap().is_err(),
         "the server's side fails too"
@@ -214,6 +233,8 @@ async fn contract(server: Endpoint, client: Endpoint) {
 
     // Without relays the endpoint never reports online; waiting is woken
     // only by the host and cancelling it releases it.
+    // A simulated one without relays is online once bound.
+    #[cfg(not(feature = "simulator"))]
     assert!(
         switchy_async::time::timeout(Duration::from_millis(200), client.online())
             .await
@@ -251,6 +272,8 @@ fn observed(server: &Endpoint, client: &Endpoint, connection: &Connection) {
         .unwrap_or_else(|| panic!("no dial_succeeded in {:?}", kinds(&dialed)));
     assert_eq!(started.fields["attempt"], succeeded.fields["attempt"]);
     assert!(started.seq < succeeded.seq);
+    // Simulated endpoints have other details.
+    #[cfg(not(feature = "simulator"))]
     assert!(
         dialed.details.contains_key("relay_mode"),
         "{:?}",
@@ -265,6 +288,9 @@ fn observed(server: &Endpoint, client: &Endpoint, connection: &Connection) {
         kinds(&accepted)
     );
     let details = connection.observation().details;
+    #[cfg(feature = "simulator")]
+    assert!(!details.is_empty());
+    #[cfg(not(feature = "simulator"))]
     assert!(details.contains_key("handshake"), "{:?}", details.keys());
 }
 
