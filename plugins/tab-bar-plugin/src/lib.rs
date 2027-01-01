@@ -2192,6 +2192,7 @@ mod tests {
     }
 
     fn scoped_resources() -> bmux_plugin::AttachPresentationResources {
+        bmux_plugin_test::clock_in_milliseconds();
         let events = std::sync::Arc::new(bmux_plugin::EventBus::new());
         events.register_state_channel(
             tabs_list::STATE_KIND,

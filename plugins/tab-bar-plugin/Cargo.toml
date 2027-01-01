@@ -86,6 +86,7 @@ fail-on-warnings = [
 simulator = [
     "bmux_plugin/simulator",
     "bmux_plugin_sdk/simulator",
+    "bmux_plugin_test/simulator",
     "bmux_plugin_ui/simulator",
     "bmux_tui/simulator",
     "switchy_thread/simulator",
