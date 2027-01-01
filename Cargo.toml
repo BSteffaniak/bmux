@@ -751,22 +751,22 @@ zbus = { version = "5.19.0", default-features = false, features = [
 zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 zstd = { version = "0.14", default-features = false }
 
-# What `crypto` of `bmux js` computes with, all of one generation (`digest` 0.10). `std` lets the
-# hashes use the CPU's instructions for them.
-blake2 = { version = "0.10.6", default-features = false, features = ["std"] }
-digest = { version = "0.10.7", default-features = false, features = [
+# What `crypto` of `bmux js` computes with, all of one generation (`digest` 0.11).
+blake2 = { version = "0.11.0", default-features = false }
+digest = { version = "0.11.3", default-features = false, features = [
     "alloc",
     "mac",
 ] }
 getrandom = { version = "0.3.4", default-features = false, features = ["std"] }
-hkdf = { version = "0.12.4", default-features = false }
-hmac = { version = "0.12.1", default-features = false }
-md-5 = { version = "0.10.6", default-features = false, features = ["std"] }
-pbkdf2 = { version = "0.12.2", default-features = false, features = ["hmac"] }
-scrypt = { version = "0.11.0", default-features = false }
-sha1 = { version = "0.10.7", default-features = false, features = ["std"] }
-sha2 = { version = "0.10.9", default-features = false, features = ["std"] }
-sha3 = { version = "0.10.9", default-features = false, features = ["std"] }
+hkdf = { version = "0.13.0", default-features = false }
+hmac = { version = "0.13.0", default-features = false }
+md-5 = { version = "0.11.0", default-features = false }
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+scrypt = { version = "0.12.0", default-features = false }
+sha1 = { version = "0.11.0", default-features = false }
+sha2 = { version = "0.11.3", default-features = false }
+sha3 = { version = "0.12.0", default-features = false }
+shake = { version = "0.1.0", default-features = false }
 subtle = { version = "2.6.1", default-features = false }
 
 # File-system watcher for config / theme / decoration-script hot-reload.

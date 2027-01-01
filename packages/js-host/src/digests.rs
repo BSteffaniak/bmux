@@ -6,11 +6,12 @@ use std::io;
 use blake2::{Blake2b512, Blake2s256};
 use digest::{Digest as _, DynDigest, ExtendableOutput, Update as _, XofReader};
 use hkdf::SimpleHkdf;
-use hmac::{Mac as _, SimpleHmac};
+use hmac::{Hmac, KeyInit as _, SimpleHmac};
 use md5::Md5;
 use sha1::Sha1;
 use sha2::{Sha224, Sha256, Sha384, Sha512, Sha512_224, Sha512_256};
-use sha3::{Sha3_224, Sha3_256, Sha3_384, Sha3_512, Shake128, Shake256};
+use sha3::{Sha3_224, Sha3_256, Sha3_384, Sha3_512};
+use shake::{Shake128, Shake256};
 
 /// The names in the order of `crypto.getHashes()`.
 pub const NAMES: &[&str] = &[
@@ -95,8 +96,18 @@ macro_rules! with_type {
                 type $D = $type;
                 $body
             })*
-            Self::Shake128 | Self::Shake256 => $other,
+            _ => $other,
         }
+    };
+}
+
+/// The same for those of which HMAC can keep what it has after the key, so that each round of
+/// PBKDF2 starts from there.
+macro_rules! with_quick_type {
+    ($hash:expr, $D:ident => $body:expr, $other:expr) => {
+        with_type!(@ $hash, $D, $body, $other;
+            Md5 = Md5, Sha1 = Sha1, Sha224 = Sha224, Sha256 = Sha256, Sha384 = Sha384,
+            Sha512 = Sha512, Sha512Of224 = Sha512_224, Sha512Of256 = Sha512_256)
     };
 }
 
@@ -177,10 +188,13 @@ impl Hash {
         size: usize,
     ) -> io::Result<Vec<u8>> {
         let mut key = room(size)?;
-        with_type!(self, D => {
-            pbkdf2::pbkdf2::<SimpleHmac<D>>(password, salt, rounds, &mut key).map_err(io::Error::other)?;
-            Ok(key)
-        }, Err(io::ErrorKind::Unsupported.into()))
+        let made = with_quick_type!(self, D => {
+            pbkdf2::pbkdf2::<Hmac<D>>(password, salt, rounds, &mut key)
+        }, with_type!(self, D => {
+            pbkdf2::pbkdf2::<SimpleHmac<D>>(password, salt, rounds, &mut key)
+        }, return Err(io::ErrorKind::Unsupported.into())));
+        made.map_err(io::Error::other)?;
+        Ok(key)
     }
 
     /// HKDF with HMAC, for at most 255 times its size.
@@ -220,9 +234,7 @@ impl ScryptCost {
             return None;
         }
         let log = u8::try_from(self.cost.trailing_zeros()).ok()?;
-        // The size is for the text form of passwords, which nobody uses here.
-        let size = scrypt::Params::RECOMMENDED_LEN;
-        scrypt::Params::new(log, self.block_size, self.parallel, size).ok()
+        scrypt::Params::new(log, self.block_size, self.parallel).ok()
     }
 
     pub fn is_valid(self) -> bool {
