@@ -52,8 +52,8 @@ use bmux_contexts_plugin_api::contexts_state::{
 use bmux_contexts_plugin_api::{
     contexts_activation_v1, contexts_adoption_v1, contexts_bindings_v1,
     contexts_client_selection_v1, contexts_client_view_v1, contexts_creation_order_v1,
-    contexts_selection_record_v1, contexts_selection_state_v1, contexts_session_removal_v1,
-    contexts_spawn_v1, contexts_visits_v1,
+    contexts_lost_selections_v1, contexts_selection_record_v1, contexts_selection_state_v1,
+    contexts_session_removal_v1, contexts_spawn_v1, contexts_visits_v1,
 };
 use bmux_plugin::EventBus;
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
@@ -582,6 +582,7 @@ impl Plugin for ContextsPlugin {
             .provide::<dyn contexts_bindings_v1::v1::ContextsBindingsV1>()
             .provide::<dyn contexts_session_removal_v1::v1::ContextsSessionRemovalV1>()
             .provide::<dyn contexts_selection_state_v1::v1::ContextsSelectionStateV1>()
+            .provide::<dyn contexts_lost_selections_v1::v1::ContextsLostSelectionsV1>()
             .provide::<dyn contexts_spawn_v1::v1::ContextsSpawnV1>()
             .provide::<dyn contexts_adoption_v1::v1::ContextsAdoptionV1>()
             // The snapshot plugin saves and restores this state through its
@@ -814,6 +815,23 @@ impl contexts_activation_v1::v1::ContextsActivationV1 for ContextsPlugin {
         context_id: Uuid,
     ) -> author::Result<Result<ContextAck, SelectContextError>> {
         Ok(activate_context_exact(&self.events(), cx, cx.caller_client_id(), context_id).await)
+    }
+}
+
+impl contexts_lost_selections_v1::v1::ContextsLostSelectionsV1 for ContextsPlugin {
+    fn lost(
+        &self,
+        _cx: &Call,
+        client_id: Uuid,
+        context_id: Uuid,
+    ) -> impl Future<Output = author::Result<bool>> + Send {
+        let lost = self.events().local_state().and_then(|state| {
+            Ok(state
+                .read()
+                .map_err(|_| "context state lock poisoned".to_string())?
+                .lost(ClientId(client_id), context_id))
+        });
+        std::future::ready(lost.map_err(author::Error::failed))
     }
 }
 

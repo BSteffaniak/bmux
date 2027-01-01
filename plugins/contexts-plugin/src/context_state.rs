@@ -20,6 +20,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use switchy_log::debug;
 use switchy_uuid::Uuid;
 
+/// How many of the contexts closed under a client are remembered: those whose
+/// closing may still be being worked through.
+const LOST_CONTEXTS: usize = 64;
+
 /// Authoritative tracking of runtime contexts, their session bindings,
 /// and per-client selections.
 #[derive(Debug, Default)]
@@ -33,6 +37,9 @@ pub struct ContextState {
     /// Clients whose selection was explicitly cleared (see
     /// [`ContextState::clear_selection`]). Transient: never persisted.
     pub cleared_clients: BTreeSet<ClientId>,
+    /// The contexts that were closed while a client had them selected, newest
+    /// first (see [`ContextState::lost`]). Transient: never persisted.
+    pub lost_by_client: BTreeMap<ClientId, VecDeque<Uuid>>,
     /// The next context's [`RuntimeContext::creation_order`]: above every
     /// one held, including restored ones.
     pub next_creation_order: u64,
@@ -382,6 +389,16 @@ impl ContextState {
         self.selected_by_client.remove(&client_id);
         self.visited_by_client.remove(&client_id);
         self.cleared_clients.remove(&client_id);
+        self.lost_by_client.remove(&client_id);
+    }
+
+    /// Whether `id` was closed while `client_id` had it selected, and not
+    /// after it selected another.
+    #[must_use]
+    pub fn lost(&self, client_id: ClientId, id: Uuid) -> bool {
+        self.lost_by_client
+            .get(&client_id)
+            .is_some_and(|lost| lost.contains(&id))
     }
 
     /// Record that `client_id` shows context `id`, which it already
@@ -501,6 +518,9 @@ impl ContextState {
         // A replacement is a tab the client now shows, so it is a visit like
         // any other selection.
         for impacted_client in impacted {
+            let lost = self.lost_by_client.entry(impacted_client).or_default();
+            lost.push_front(removed.id);
+            lost.truncate(LOST_CONTEXTS);
             if let Some(next_id) = replacement {
                 self.set_selection(impacted_client, next_id);
                 self.record_visit(impacted_client, next_id);
@@ -528,6 +548,37 @@ impl ContextState {
             name: context.name.clone(),
             attributes: context.attributes.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod lost_tests {
+    use super::*;
+
+    #[test]
+    fn a_context_is_lost_to_who_was_in_it_as_it_closed() {
+        let mut state = ContextState::default();
+        let [stays, leaves] = [1, 2].map(|n| ClientId(Uuid::from_u128(n)));
+        let create = |state: &mut ContextState| state.create(stays, None, BTreeMap::new()).id;
+        let (other, closed) = (create(&mut state), create(&mut state));
+        state
+            .select_for_client(leaves, &ContextSelector::ById(closed))
+            .unwrap();
+        // Recorded for a window that moved itself, which announces nothing.
+        assert!(state.record_selection(leaves, other));
+
+        state.remove_context_by_id(closed, None).unwrap();
+        // Both have the other context now; only one was given it.
+        assert_eq!(state.selected_by(stays), Some(other));
+        assert_eq!(state.selected_by(leaves), Some(other));
+        assert!(state.lost(stays, closed));
+        assert!(!state.lost(leaves, closed));
+        // Going on from there does not change how it was lost.
+        assert!(state.record_selection(stays, other));
+        assert!(state.lost(stays, closed));
+
+        state.disconnect_client(stays);
+        assert!(!state.lost(stays, closed));
     }
 }
 

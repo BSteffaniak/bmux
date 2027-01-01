@@ -75,6 +75,9 @@ pub trait AttachmentHost: Send + Sync {
     fn principal(&self, client: Uuid) -> Option<Uuid>;
     /// The client's selected tab (its contexts selection).
     fn selected_context(&self, client: Uuid) -> HostFuture<'_, Option<Uuid>>;
+    /// Whether `client` was still in `context` as that closed, or had gone to
+    /// another tab before. True when the host cannot tell.
+    fn lost(&self, client: Uuid, context: Uuid) -> HostFuture<'_, bool>;
     /// The client `client` follows, when it follows one.
     fn following(&self, client: Uuid) -> HostFuture<'_, Option<Uuid>>;
 }
@@ -1248,7 +1251,9 @@ impl Attachments {
     /// Before a deleted tab is pruned from the views: move every attachment
     /// that showed it to its neighbour in its own view, or leave it with no
     /// selection when that arrangement has no other live tab. An attachment
-    /// whose binding shows another tab stays there. Returns what failed.
+    /// whose binding shows another tab stays there, and so does one that had
+    /// gone to another before this was closed: should its view lack that tab,
+    /// it joins it. Returns what failed.
     pub async fn reconcile_deleted<C: Host>(&self, env: &Env<'_, C>, deleted: Uuid) -> Vec<String> {
         let bindings: Vec<(Uuid, Binding)> = match self.bindings.lock() {
             Ok(bindings) => bindings
@@ -1305,6 +1310,15 @@ impl Attachments {
             // replacement the contexts plugin chose when it removed the tab
             // knows nothing of this view, so the view's neighbour wins.
             if binding.selected_member != Some(member) {
+                continue;
+            }
+            // The binding is as of the last refresh, which a window that moves
+            // and then closes what it left does not wait for.
+            let selected = env.host.selected_context(client).await;
+            if selected.is_some_and(|tab| contexts.iter().any(|context| context.id == tab))
+                && !env.host.lost(client, deleted).await
+            {
+                self.with_binding(client, |current| current.arriving = true);
                 continue;
             }
             let order = arrangement_order(&view, workspace).unwrap_or_default();

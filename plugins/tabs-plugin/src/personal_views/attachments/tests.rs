@@ -30,6 +30,8 @@ struct FakeHost {
     moved: Mutex<Vec<(Uuid, Option<Uuid>)>>,
     /// Follower to leader.
     follows: Mutex<BTreeMap<Uuid, Uuid>>,
+    /// Clients that had gone to another tab before theirs was closed.
+    left: Mutex<BTreeSet<Uuid>>,
 }
 
 impl FakeHost {
@@ -92,6 +94,12 @@ impl AttachmentHost for FakeHost {
     fn selected_context(&self, client: Uuid) -> HostFuture<'_, Option<Uuid>> {
         Box::pin(std::future::ready(
             self.selected.lock().unwrap().get(&client).copied(),
+        ))
+    }
+
+    fn lost(&self, client: Uuid, _context: Uuid) -> HostFuture<'_, bool> {
+        Box::pin(std::future::ready(
+            !self.left.lock().unwrap().contains(&client),
         ))
     }
 
@@ -1463,6 +1471,32 @@ async fn a_refresh_before_the_deletion_is_reconciled_keeps_the_deleted_tab_shown
             .selected_member,
         Some(fixture.member(owner(1), view.view_id, tab(1)))
     );
+}
+
+#[switchy_async::test]
+async fn who_goes_to_another_tab_and_closes_the_one_they_left_stays_there() {
+    let fixture = Fixture::new(1);
+    fixture.host.attach(client(1), Some(principal(1)), tab(1));
+    fixture.refresh().await;
+    fixture.sink.take();
+    // Their view does not have this one.
+    fixture.add_tab(tab(2), Some("t2"), WS);
+
+    // No refresh runs between going to the other tab and closing this one.
+    fixture.host.select(client(1), tab(2));
+    fixture.host.left.lock().unwrap().insert(client(1));
+    fixture.remove_tab(tab(1));
+    let failures = fixture
+        .attachments
+        .reconcile_deleted(&fixture.env(&fixture.storage), tab(1))
+        .await;
+    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(fixture.host.take_moved(), []);
+
+    // The tab they are in joined their view.
+    fixture.refresh().await;
+    let shown = latest(&fixture.sink.take(), client(1));
+    assert_eq!(members(&shown, WS), [(tab(2), "t2".into(), true)]);
 }
 
 /// The latest projection published to `client` in `published`.

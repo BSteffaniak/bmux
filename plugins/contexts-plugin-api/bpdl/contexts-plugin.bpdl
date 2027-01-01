@@ -246,6 +246,16 @@ interface contexts-selection-state-v1 {
     query selection-cleared(client-id: uuid) -> bool;
 }
 
+// Whether a client was still in a context as that was closed, or had gone to
+// another before: what it has selected now does not tell, since a client left
+// without its context is given another.
+@capability(CONTEXTS_READ)
+@access(observe)
+interface contexts-lost-selections-v1 {
+    // False too for a context closed long ago, and for a client that is gone.
+    query lost(client-id: uuid, context-id: uuid) -> bool;
+}
+
 // Every client `contexts-selection-state-v1.selection-cleared` answers true
 // for, as retained state: a reader that checks on every keystroke keeps its
 // own copy instead of asking each time. Republished whenever the set
@@ -356,6 +366,7 @@ world contexts {
     provide contexts-client-view-v1;
     provide contexts-bindings-v1;
     provide contexts-selection-state-v1;
+    provide contexts-lost-selections-v1;
     provide contexts-events capability bmux.contexts.read;
     provide contexts-selection-events capability bmux.contexts.read;
     provide contexts-bindings-events-v1 capability bmux.contexts.read;

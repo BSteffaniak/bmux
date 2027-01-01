@@ -421,6 +421,23 @@ impl<C: Host> personal_views::attachments::AttachmentHost for ServiceAttachmentH
         })
     }
 
+    fn lost(
+        &self,
+        client: Uuid,
+        context: Uuid,
+    ) -> personal_views::attachments::HostFuture<'_, bool> {
+        Box::pin(async move {
+            let mut dispatch = dispatch_client(&self.caller);
+            bmux_contexts_plugin_api::contexts_lost_selections_v1::client::lost(
+                &mut dispatch,
+                client,
+                context,
+            )
+            .await
+            .unwrap_or(true)
+        })
+    }
+
     fn following(&self, client: Uuid) -> personal_views::attachments::HostFuture<'_, Option<Uuid>> {
         Box::pin(async move {
             self.attachments()
