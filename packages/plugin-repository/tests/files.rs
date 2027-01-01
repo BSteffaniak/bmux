@@ -1,4 +1,6 @@
 //! Installing plugins from plain files, which nobody published an index for.
+// Real files, libraries and servers: not of simulator builds.
+#![cfg(not(feature = "simulator"))]
 
 mod support;
 

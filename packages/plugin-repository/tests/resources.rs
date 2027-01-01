@@ -1,4 +1,6 @@
 //! Releases with resource files: packages of nothing else, and files beside libraries.
+// Real files, libraries and servers: not of simulator builds.
+#![cfg(not(feature = "simulator"))]
 
 mod before_resources;
 mod support;

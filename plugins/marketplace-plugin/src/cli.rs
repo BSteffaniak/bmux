@@ -1,13 +1,16 @@
 //! `bmux plugin search|install|update|...`, run by a person in their terminal.
 
-use std::io::{BufRead as _, IsTerminal as _, Write as _};
-use std::sync::Arc;
+use std::io::{BufRead as _, Write as _};
+use std::path::{Path, PathBuf};
 
 use bmux_marketplace_plugin_api::marketplace_types::{
     Machine, MarketplaceError, PlannedPlugin, PluginRequest, PluginResult,
 };
 use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::{NativeCommandContext, NativeCommandInvocationSource};
+use switchy_fs::sync as fs;
+use switchy_process::{IsTerminal as _, eprintln, print, println};
+use switchy_thread::sync::Arc;
 
 use crate::installer::{Installer, NoServer, Places, Settings};
 use crate::place::{Place, Planned, Progress, Route, failure, find_repository, plain_files};
@@ -190,14 +193,14 @@ fn for_a_person(context: &NativeCommandContext) -> author::Result<()> {
 
 /// Ask a question a person answers with y, or fail when none can.
 fn confirm(question: &str) -> author::Result<bool> {
-    let input = std::io::stdin();
+    let input = switchy_process::stdin();
     if !input.is_terminal() {
         return Err(author::Error::failed(
             "nobody is here to confirm; run it in a terminal, or add --yes once you have read this",
         ));
     }
     print!("{question} [y/N] ");
-    let _ = std::io::stdout().flush();
+    let _ = switchy_process::stdout().flush();
     let mut answer = String::new();
     input
         .lock()
@@ -338,23 +341,28 @@ fn requested(text: &str, repository: Option<&str>, change_origin: bool) -> Plugi
     }
 }
 
+/// `path`, named from where the person is.
+fn absolute(path: &Path) -> Option<PathBuf> {
+    std::path::absolute(switchy_env::current_dir().ok()?.join(path)).ok()
+}
+
 /// Where the plain files are that `text` names, or `None` for a plugin's id,
 /// which has neither a slash nor a colon. A path is named from where the person
 /// is, not from where the server is.
 fn files(text: &str) -> Option<String> {
-    let path = std::path::Path::new(text);
+    let path = Path::new(text);
     let library = path.extension().is_some_and(|extension| {
         ["so", "dylib", "dll"]
             .iter()
             .any(|known| extension.eq_ignore_ascii_case(known))
     });
-    let is_place = text.contains(['/', '\\', ':']) || (library && path.is_file());
+    let is_place = text.contains(['/', '\\', ':'])
+        || (library && fs::metadata(path).is_ok_and(|found| found.is_file()));
     if !is_place {
         return None;
     }
-    let absolute = std::path::absolute(path)
-        .ok()
-        .filter(|path| path.exists() || !text.contains(':'))
+    let absolute = absolute(path)
+        .filter(|path| fs::metadata(path).is_ok() || !text.contains(':'))
         .map(|path| path.to_string_lossy().into_owned());
     Some(absolute.unwrap_or_else(|| text.to_owned()))
 }
@@ -587,9 +595,8 @@ pub async fn repository_add(cx: &Call, context: &NativeCommandContext) -> Outcom
     for_a_person(context)?;
     let location = first(&context.arguments, "LOCATION")?;
     // A folder is named from where the person is, not from where the server is.
-    let absolute = std::path::absolute(location)
-        .ok()
-        .filter(|path| path.is_dir())
+    let absolute = absolute(Path::new(location))
+        .filter(|path| fs::metadata(path).is_ok_and(|found| found.is_dir()))
         .map(|path| path.to_string_lossy().into_owned());
     let location = absolute.as_deref().unwrap_or(location);
     let place = place(cx, context).await?;
@@ -751,7 +758,7 @@ mod tests {
             assert_eq!(files(place).as_deref(), Some(place));
         }
         for path in ["./src", "missing/a.so"] {
-            let absolute = std::path::absolute(path).unwrap();
+            let absolute = absolute(Path::new(path)).unwrap();
             assert_eq!(files(path), Some(absolute.to_string_lossy().into_owned()));
         }
     }

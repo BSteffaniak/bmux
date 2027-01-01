@@ -1,7 +1,6 @@
 //! Publishing a repository: digest-named files and a signed index.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,6 +12,7 @@ use iroh_base::{PublicKey, SecretKey};
 use crate::config::{Clock, Limits};
 use crate::error::{Error, Result, io};
 use crate::fetch::Fetcher;
+use crate::fs;
 use crate::index::{
     self, Artifact, DESCRIPTION_CHARS, Expected, INDEX_FILE, INDEX_FORMAT, Index, NAME_CHARS,
     Refusal, Release, ResourceArchive, is_file_name, sign_index,
@@ -130,7 +130,7 @@ fn run(options: &PublishOptions, keys: &[SecretKey]) -> Result<PublishReport> {
     let resources = read_resources(options, &mut notes)?;
     let output = &options.output;
     fs::create_dir_all(output).map_err(io(output))?;
-    let output = &output.canonicalize().map_err(io(output))?;
+    let output = &fs::canonicalize(output).map_err(io(output))?;
     let lock = output.join(".publish.lock");
     let _lock = FileLock::acquire(&lock).map_err(io(&lock))?;
     let location = RepositoryLocation::Folder(output.clone());
@@ -226,8 +226,10 @@ fn previous_index(
     options: &PublishOptions,
     keys: &[SecretKey],
 ) -> Result<Option<Index>> {
-    if !output.join(INDEX_FILE).try_exists().map_err(io(output))? {
-        return Ok(None);
+    match fs::metadata(output.join(INDEX_FILE)) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io(output)(error)),
     }
     let bytes = Fetcher::default().index(location, Limits::default().index_bytes)?;
     let ours = keys
@@ -490,7 +492,7 @@ fn check_output(
         let mut read = |file: &String| {
             files.push(file.clone());
             let path = output.join(file);
-            if is_file_name(file) && path.is_file() {
+            if is_file_name(file) && fs::is_file(&path) {
                 return fs::read(&path).map(Some).map_err(io(&path));
             }
             unchecked.push(file.clone());

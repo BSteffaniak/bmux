@@ -1,4 +1,6 @@
 //! A real packaged plugin through publishing and installing.
+// Real files, libraries and servers: not of simulator builds.
+#![cfg(not(feature = "simulator"))]
 
 mod support;
 

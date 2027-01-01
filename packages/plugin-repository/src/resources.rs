@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs;
 use std::io::Read as _;
 use std::path::Path;
 
@@ -20,6 +19,7 @@ use bmux_plugin::{
 use switchy_digest::Sha256;
 
 use crate::error::{Error, Result, io};
+use crate::fs;
 use crate::index::{
     DESCRIPTION_CHARS, Dependency, NAME_CHARS, Release, ResourceArchive, is_device_name,
 };
@@ -244,17 +244,25 @@ impl ResourceFiles {
         })
     }
 
-    /// Write the files below `directory`, which is made.
+    /// Write the files below `directory`, which is made, and flush it with all in it.
     pub(crate) fn lay_out(&self, directory: &Path) -> Result<()> {
-        fs::create_dir_all(directory).map_err(io(directory))?;
+        // The first is `directory` itself.
+        let mut folders = BTreeSet::from([Path::new("")]);
+        for path in self.0.keys() {
+            folders.extend(Path::new(path).ancestors().skip(1));
+        }
+        let folders: Vec<_> = folders.iter().map(|path| directory.join(path)).collect();
+        for folder in &folders {
+            fs::create_dir_all(folder).map_err(io(folder))?;
+        }
         for (path, bytes) in &self.0 {
             // Checked: relative, without `..` or anything a system reads differently.
             let path = directory.join(path);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(io(parent))?;
-            }
             filesystem::publish_new(&path, bytes).map_err(io(&path))?;
             make_readable(&path).map_err(io(&path))?;
+        }
+        for folder in &folders {
+            filesystem::sync_directory(folder).map_err(io(folder))?;
         }
         Ok(())
     }
@@ -351,8 +359,7 @@ fn read_folder(
     files: &mut BTreeMap<String, Vec<u8>>,
     total: &mut Totals,
 ) -> Result<()> {
-    for entry in fs::read_dir(directory).map_err(io(directory))? {
-        let entry = entry.map_err(io(directory))?;
+    for entry in fs::read_dir_sorted(directory).map_err(io(directory))? {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if name.starts_with('.') {
@@ -369,7 +376,7 @@ fn read_folder(
         if !kind.is_file() {
             return Err(refuse(format!("'{path}' is a link or a special file")));
         }
-        let size = entry.metadata().map_err(io(&place))?.len();
+        let size = fs::symlink_metadata(&place).map_err(io(&place))?.len();
         total.add(&path, size)?;
         let mut bytes = Vec::new();
         fs::File::open(&place)

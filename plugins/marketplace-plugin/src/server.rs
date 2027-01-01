@@ -1,6 +1,5 @@
 //! The service: the plugins of the machine this server runs on.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use bmux_marketplace_plugin_api::marketplace_types::{
@@ -14,6 +13,7 @@ use bmux_plugin_sdk::host_points::{
     host_plugin_problems, host_plugins_commands, host_plugins_state,
 };
 use bmux_plugin_sdk::{HostServiceOwnedRequest, PluginHostServices, ServiceKind};
+use switchy_thread::sync::Arc;
 
 use crate::MarketplacePlugin;
 use crate::declaration::provides::{

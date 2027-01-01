@@ -21,8 +21,10 @@ serde                = { workspace = true, features = ["derive"] }
 serde_json           = { workspace = true }
 switchy_digest       = { workspace = true }
 switchy_error_derive = { workspace = true }
-switchy_fs           = { workspace = true, features = ["std"] }
+switchy_fs           = { workspace = true, features = ["std", "sync"] }
 switchy_http         = { workspace = true, features = ["blocking"] }
+switchy_random       = { workspace = true, optional = true }
+switchy_thread       = { workspace = true, features = ["std"] }
 switchy_time         = { workspace = true, features = ["std"] }
 switchy_url          = { workspace = true }
 
@@ -55,4 +57,16 @@ fail-on-warnings = [
     "bmux_plugin_artifact/fail-on-warnings",
     "bmux_plugin_runtime/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
+]
+# Under a simulation run: its files, clock and threads. Repositories are folders then: there is
+# no simulated HTTP for the blocking client.
+simulator = [
+    "bmux_plugin/simulator",
+    "bmux_plugin_runtime/simulator",
+    "bmux_plugin_sdk/simulator",
+    "dep:switchy_random",
+    "switchy_fs/simulator",
+    "switchy_random/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
 ]

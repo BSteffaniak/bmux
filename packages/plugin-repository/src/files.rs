@@ -9,11 +9,11 @@
 //! skipped. What a library runs on is read from its header.
 
 use std::collections::BTreeMap;
-use std::fs;
 
 use serde::Deserialize;
 
 use crate::error::{Error, Result, io};
+use crate::fs;
 use crate::index::{Artifact, INDEX_FILE, INDEX_FORMAT, Index, is_file_name, sign_index};
 use crate::inspect::inspect;
 use crate::location::{PluginFiles, RepositoryLocation};
@@ -172,13 +172,13 @@ impl Inner {
         match files {
             PluginFiles::GitHub { owner, repository } => self.find_release(owner, repository),
             PluginFiles::Http(url) => one(&files.name(), url),
-            PluginFiles::Local(path) if path.join(INDEX_FILE).is_file() => {
+            PluginFiles::Local(path) if fs::is_file(&path.join(INDEX_FILE)) => {
                 Err(is_repository(files))
             }
-            PluginFiles::Local(path) if path.is_dir() => {
+            PluginFiles::Local(path) if fs::is_dir(path) => {
                 let mut found = Vec::new();
-                for entry in fs::read_dir(path).map_err(io(path))? {
-                    let name = entry.map_err(io(path))?.file_name();
+                for entry in fs::read_dir_sorted(path).map_err(io(path))? {
+                    let name = entry.file_name();
                     let name = name.to_string_lossy();
                     if is_file_name(&name) && may_run_on(&name, &self.config.target) {
                         found.push(PlainFile {

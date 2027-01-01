@@ -301,6 +301,7 @@ simulator = [
     "bmux_shaders_plugin?/simulator",
     "bmux_boat_plugin?/simulator",
     "bmux_machines_plugin?/simulator",
+    "bmux_marketplace_plugin?/simulator",
     "bmux_ssh_plugin?/simulator",
     "bmux_decoration_plugin?/simulator",
     "bmux_decoration_plugin_renderer?/simulator",

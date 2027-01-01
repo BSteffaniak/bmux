@@ -343,6 +343,21 @@ fn nothing_is_asked_of_a_bundled_plugin() {
     assert_eq!(test.asked(), Some(Ask::Remove("bmux.finder".to_owned())));
 }
 
+/// Long enough that the next key was not held down.
+fn pause() {
+    const PAUSE: Duration = Duration::from_millis(450);
+    #[cfg(not(feature = "simulator"))]
+    std::thread::sleep(PAUSE);
+    // Nobody else moves a simulated clock here.
+    #[cfg(feature = "simulator")]
+    {
+        let end = switchy_time::Instant::now() + PAUSE;
+        while switchy_time::Instant::now() < end {
+            let _ = switchy_time::simulator::next_step();
+        }
+    }
+}
+
 #[switchy_async::test]
 async fn a_held_key_does_not_confirm() {
     let mut test = Test::new();
@@ -351,14 +366,14 @@ async fn a_held_key_does_not_confirm() {
     test.press(&["enter"; 20]);
     assert!(answer.try_recv().is_err());
     assert!(test.screen.dialog.is_some());
-    std::thread::sleep(Duration::from_millis(450));
+    pause();
     test.press(&["enter"]);
     assert_eq!(answer.await.ok(), Some(Answer::Yes));
     assert!(test.screen.dialog.is_none());
 
     // One to be careful with is left by Enter.
     let answer = test.screen.ask(ask().careful());
-    std::thread::sleep(Duration::from_millis(450));
+    pause();
     test.press(&["enter"]);
     assert!(answer.await.is_err());
 

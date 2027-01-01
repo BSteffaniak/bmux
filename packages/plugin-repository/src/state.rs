@@ -1,6 +1,5 @@
 //! The repository list and what was last seen of each repository.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use bmux_plugin::filesystem;
@@ -9,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::BuiltinRepository;
 use crate::error::{Error, KeyChange, Result, io};
+use crate::fs;
 use crate::index::Expected;
 use crate::key::fingerprint;
 use crate::location::{PluginFiles, RepositoryLocation};
@@ -252,6 +252,9 @@ impl StateFile {
     }
 
     pub fn save(&self, state: &State) -> Result<()> {
+        if let Some(parent) = self.0.parent() {
+            filesystem::create_dir_all_durable(parent).map_err(io(parent))?;
+        }
         write_json(&self.0, state)
     }
 

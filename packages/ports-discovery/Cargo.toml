@@ -17,6 +17,10 @@ sysinfo   = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { workspace = true }
 
+[package.metadata.switchy.simulation]
+reason = "Reads the processes and sockets of the real machine, for the ports plugin and the name of a marketplace's machine, which a simulator build takes from the simulated one."
+runs   = false
+
 [features]
 default          = []
 fail-on-warnings = []

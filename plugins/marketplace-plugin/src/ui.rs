@@ -18,7 +18,6 @@ mod view;
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -36,6 +35,7 @@ use bmux_plugin_sdk::host_points::host_plugin_problems::PluginProblem;
 use bmux_plugin_sdk::host_points::host_plugins_types::{Change, RunningPlugin};
 use bmux_plugin_ui::{Mount, MountedUi, UiHandle};
 use switchy_async::sync::mpsc;
+use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
 use crate::convert::{describe, other};
 use crate::installer::{Host, HostFuture, Installer};

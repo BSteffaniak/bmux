@@ -82,6 +82,7 @@ mod config;
 mod error;
 mod fetch;
 mod files;
+mod fs;
 mod index;
 mod inspect;
 mod install;

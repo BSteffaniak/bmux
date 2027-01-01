@@ -45,8 +45,6 @@ mod server;
 mod show;
 mod ui;
 
-use std::sync::{Arc, OnceLock};
-
 use bmux_attach_input_protocol::extension_points::presentation_v1;
 use bmux_attach_input_protocol::kept::{KeptPresentation, KeptSlot, PresentationContributor};
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
@@ -57,6 +55,7 @@ use declaration::provides::{
 };
 use installer::{Installer, Places, Settings};
 pub use publish::set_resource_check;
+use switchy_thread::sync::{Arc, OnceLock};
 
 const PLUGIN_ID: &str = "bmux.marketplace";
 

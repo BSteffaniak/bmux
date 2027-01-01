@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use iroh_base::PublicKey;
+use switchy_thread::sync::Arc;
 
 use crate::location::RepositoryLocation;
 

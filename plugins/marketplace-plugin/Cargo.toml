@@ -33,7 +33,11 @@ bmux_unicode_segmentation   = { workspace = true }
 serde                       = { workspace = true, features = ["derive", "std"] }
 serde_json                  = { workspace = true }
 switchy_async               = { workspace = true, features = ["macros", "sync"] }
+switchy_env                 = { workspace = true, features = ["std"] }
+switchy_fs                  = { workspace = true, features = ["std", "sync"] }
 switchy_log                 = { workspace = true }
+switchy_process             = { workspace = true }
+switchy_thread              = { workspace = true, features = ["std"] }
 switchy_time                = { workspace = true, features = ["std"] }
 switchy_uuid                = { workspace = true, features = ["serde"] }
 
@@ -71,4 +75,16 @@ fail-on-warnings = [
     "bmux_text_edit/fail-on-warnings",
     "bmux_toml/fail-on-warnings",
     "bmux_unicode_segmentation/fail-on-warnings",
+]
+# Under a simulation run: its files, clock, environment, streams and threads.
+simulator = [
+    "bmux_plugin/simulator",
+    "bmux_plugin_repository/simulator",
+    "bmux_plugin_sdk/simulator",
+    "bmux_plugin_ui/simulator",
+    "switchy_env/simulator",
+    "switchy_fs/simulator",
+    "switchy_process/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
 ]

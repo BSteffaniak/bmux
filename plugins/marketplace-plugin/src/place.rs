@@ -2,7 +2,6 @@
 //! is connected to or, without one, those of this machine.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 use bmux_marketplace_plugin_api::marketplace_types::{
@@ -13,6 +12,7 @@ use bmux_plugin::AsyncServiceClient;
 use bmux_plugin_repository::{PluginFiles, RepositoryLocation};
 use bmux_plugin_sdk::author;
 use bmux_plugin_sdk::{PluginHostServices, TypedDispatchClient, TypedDispatchClientError};
+use switchy_thread::sync::Arc;
 
 use crate::convert::{describe, other};
 use crate::declaration::provides::{

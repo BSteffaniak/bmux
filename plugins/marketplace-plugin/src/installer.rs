@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
 
 use bmux_marketplace_plugin_api::marketplace_types::{
     InstalledPlugin, JobState, Machine, MarketplaceError, Plan, PluginRequest, PluginResult,
@@ -25,6 +24,8 @@ use bmux_plugin_repository::{
 use bmux_plugin_sdk::definition::ComponentRole;
 use bmux_plugin_sdk::host_points::host_plugin_problems::PluginProblem;
 use bmux_plugin_sdk::host_points::host_plugins_types::{Change, RunningPlugin};
+use switchy_fs::sync as fs;
+use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
 use crate::convert::{self, ErrorOf, other};
 
@@ -219,7 +220,7 @@ impl Installer {
             .map_err(|error| other(error.to_string()))?;
         Ok(Machine {
             id,
-            name: bmux_ports_discovery::host_name().unwrap_or_else(|| "this machine".to_owned()),
+            name: host_name().unwrap_or_else(|| "this machine".to_owned()),
             target: config.target.clone(),
             compatibility: config.compatibility.join(", "),
         })
@@ -694,20 +695,35 @@ fn is_under(root: &Path, manifest: Option<&str>) -> bool {
     manifest.is_some_and(|manifest| Path::new(manifest).starts_with(root))
 }
 
+/// What this machine is called.
+#[cfg(not(feature = "simulator"))]
+use bmux_ports_discovery::host_name;
+
+/// What this simulated machine is called.
+#[cfg(feature = "simulator")]
+fn host_name() -> Option<String> {
+    let name = fs::read_to_string("/etc/hostname").ok()?;
+    Some(name.trim().to_owned()).filter(|name| !name.is_empty())
+}
+
 /// The id kept in `file`, made on first use.
 fn place_id(file: &Path) -> std::io::Result<String> {
-    use std::io::Write as _;
+    match fs::read_to_string(file) {
+        Ok(id) if !id.trim().is_empty() => return Ok(id.trim().to_owned()),
+        // A power cut left it empty, as it was written by an earlier version.
+        Ok(_) => fs::remove_file(file)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
     if let Some(root) = file.parent() {
-        std::fs::create_dir_all(root)?;
+        bmux_plugin::filesystem::create_dir_all_durable(root)?;
     }
     let id = switchy_uuid::Uuid::new_v4().simple();
-    match std::fs::File::create_new(file) {
-        Ok(mut created) => {
-            created.write_all(id.as_bytes())?;
-            Ok(id)
-        }
+    // Whole or not at all, also after a power cut.
+    match bmux_plugin::filesystem::publish_new(file, id.as_bytes()) {
+        Ok(()) => Ok(id),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            Ok(std::fs::read_to_string(file)?.trim().to_owned())
+            Ok(fs::read_to_string(file)?.trim().to_owned())
         }
         Err(error) => Err(error),
     }
@@ -716,6 +732,19 @@ fn place_id(file: &Path) -> std::io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_keeps_its_id_and_never_an_empty_one() {
+        let folder = switchy_fs::tempdir().unwrap();
+        let file = folder.path().join("plugins/.place");
+        let id = place_id(&file).unwrap();
+        assert_ne!(id, "");
+        assert_eq!(place_id(&file).unwrap(), id);
+        fs::write(&file, "").unwrap();
+        let again = place_id(&file).unwrap();
+        assert_ne!(again, "");
+        assert_eq!(place_id(&file).unwrap(), again);
+    }
 
     #[test]
     fn a_mistake_in_the_settings_is_told() {

@@ -1,12 +1,12 @@
 //! Repository signing keys.
 
-use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::Path;
 
 use iroh_base::{PublicKey, SecretKey};
 
 use crate::error::{Error, Result, io};
+use crate::fs;
 
 /// What a person compares when approving a repository's key: 128 bits of the
 /// key's SHA-256, in groups of four hexadecimal digits.
@@ -23,6 +23,23 @@ pub fn fingerprint(key: &PublicKey) -> String {
     text
 }
 
+/// A new key, from the operating system's secure randomness.
+///
+/// Chosen by this crate's own `simulator` feature, so nothing another crate enables can weaken a
+/// real key.
+#[cfg(not(feature = "simulator"))]
+fn new_key() -> SecretKey {
+    SecretKey::generate() // simulation-safe: not in simulations
+}
+
+/// A new key, from the run.
+#[cfg(feature = "simulator")]
+fn new_key() -> SecretKey {
+    let mut bytes = [0; 32];
+    switchy_random::secure_fill_bytes(&mut bytes).expect("a run always has randomness");
+    SecretKey::from_bytes(&bytes)
+}
+
 /// Generate a signing key into a new file only its owner can read, and return
 /// its public half. The file holds the secret in hexadecimal.
 ///
@@ -30,15 +47,13 @@ pub fn fingerprint(key: &PublicKey) -> String {
 ///
 /// Fails when the file exists (a key is never replaced) or cannot be written.
 pub fn generate_key_file(path: &Path) -> Result<PublicKey> {
-    let key = SecretKey::generate();
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path).map_err(io(path))?;
+    let key = new_key();
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(io(path))?;
     file.write_all(format!("{}\n", switchy_digest::hex(&key.to_bytes())).as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(io(path))?;
@@ -52,15 +67,11 @@ pub fn generate_key_file(path: &Path) -> Result<PublicKey> {
 /// Fails when the file cannot be read, holds no key or, on Unix, is accessible
 /// to other users. No error shows the file's contents.
 pub fn read_key_file(path: &Path) -> Result<SecretKey> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = fs::metadata(path).map_err(io(path))?.permissions().mode();
-        if mode & 0o077 != 0 {
-            return Err(Error::SigningKey(
-                "the signing key file is accessible to other users; make it private (mode 0600)",
-            ));
-        }
+    let mode = fs::mode(path).map_err(io(path))?;
+    if mode.is_some_and(|mode| mode & 0o077 != 0) {
+        return Err(Error::SigningKey(
+            "the signing key file is accessible to other users; make it private (mode 0600)",
+        ));
     }
     parse_signing_key(&fs::read_to_string(path).map_err(io(path))?)
 }
@@ -94,17 +105,14 @@ mod tests {
 
     #[test]
     fn key_files_are_private_and_never_replaced() {
-        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let directory = switchy_fs::tempdir().unwrap();
         let path = directory.path().join("key");
         let public = generate_key_file(&path).unwrap();
         assert!(generate_key_file(&path).is_err());
         assert_eq!(read_key_file(&path).unwrap().public(), public);
         assert_eq!(fingerprint(&public).len(), 39);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode(&path), 0o600);
+        if let Some(mode) = fs::mode(&path).unwrap() {
+            assert_eq!(mode, 0o600);
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
             assert!(read_key_file(&path).is_err());
         }

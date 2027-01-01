@@ -900,7 +900,7 @@ pub fn link(text: &str) -> Option<String> {
     let is_link = kinds
         .iter()
         .any(|kind| text.strip_prefix(kind).is_some_and(|rest| !rest.is_empty()))
-        || std::path::Path::new(text).is_absolute() && text.len() > 1;
+        || switchy_fs::is_absolute(text) && text.len() > 1;
     is_link.then(|| text.to_owned())
 }
 

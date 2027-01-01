@@ -6,7 +6,6 @@
 //! inside the install root so that publishing is a rename within one filesystem.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use bmux_plugin::{
@@ -16,10 +15,11 @@ use bmux_plugin::{
     read_plugin_selection, selected_version_artifacts, selected_version_resources,
 };
 use bmux_plugin_sdk::definition::ComponentRole;
-use switchy_fs::standard::temp_dir::{Builder, TempDir};
+use switchy_fs::TempDir;
 
 use crate::catalog::current_version;
 use crate::error::{Error, Result, io};
+use crate::fs;
 use crate::index::{Artifact, Release, ResourceArchive, is_valid_id};
 use crate::inspect::{LibraryFacts, verify_library};
 use crate::lock::FileLock;
@@ -318,10 +318,7 @@ impl Inner {
 
     fn new_staging(&self) -> Result<Staging> {
         let root = self.root();
-        let directory = Builder::new()
-            .prefix(STAGING_PREFIX)
-            .tempdir_in(root)
-            .map_err(io(root))?;
+        let directory = TempDir::with_prefix_in(STAGING_PREFIX, root).map_err(io(root))?;
         let path = directory.path().join(LOCK_FILE);
         let lock = FileLock::acquire(&path).map_err(io(&path))?;
         Ok(Staging {
@@ -334,8 +331,7 @@ impl Inner {
     /// caller holds the root lock, under which they are created.
     fn remove_interrupted(&self) -> Result<()> {
         let root = self.root();
-        for entry in fs::read_dir(root).map_err(io(root))? {
-            let entry = entry.map_err(io(root))?;
+        for entry in fs::read_dir_sorted(root).map_err(io(root))? {
             if !entry
                 .file_name()
                 .to_string_lossy()
@@ -475,7 +471,7 @@ impl Inner {
         let root = self.root();
         let destination = root.join(place);
         let prepared = staging.root().join(place);
-        if !prepared.is_dir() {
+        if !fs::is_dir(&prepared) {
             return Err(changed());
         }
         if fs::symlink_metadata(&destination).is_ok() {
@@ -484,7 +480,7 @@ impl Inner {
             fs::rename(&destination, &aside).map_err(io(&destination))?;
         }
         let parent = destination.parent().unwrap_or(root);
-        fs::create_dir_all(parent).map_err(io(parent))?;
+        filesystem::create_dir_all_durable(parent).map_err(io(parent))?;
         filesystem::rename_new(&prepared, &destination).map_err(io(&destination))
     }
 
@@ -520,7 +516,7 @@ impl Inner {
 
     fn save(&self, selection: &PluginSelection) -> Result<()> {
         let directory = self.root().join(&selection.plugin_id);
-        fs::create_dir_all(&directory).map_err(io(&directory))?;
+        filesystem::create_dir_all_durable(&directory).map_err(io(&directory))?;
         write_json(&directory.join(PLUGIN_SELECTION_FILE), selection)
     }
 
@@ -620,7 +616,7 @@ impl Inner {
         let installed = is_valid_id(id) && {
             let directory = self.root().join(id);
             // A selection that cannot be read is removed like any other.
-            directory.join(PLUGIN_SELECTION_FILE).exists() || has_artifacts(&directory)
+            fs::exists(&directory.join(PLUGIN_SELECTION_FILE)) || has_artifacts(&directory)
         };
         if !installed {
             return Err(Error::NotInstalled(id.to_owned()));
@@ -691,7 +687,15 @@ impl Inner {
                 }
             }
         }
-        if named.iter().all(|version| version.is_none()) && !has_artifacts(&plugin) {
+        // A power cut must not bring back what was deleted without the selection that
+        // says it is not in use: it would be a plugin someone put there.
+        let gone = || {
+            PLACES.into_iter().all(|place| {
+                let place = plugin.join(place);
+                !fs::is_dir(&place) || filesystem::sync_directory(&place).is_ok()
+            })
+        };
+        if named.iter().all(|version| version.is_none()) && !has_artifacts(&plugin) && gone() {
             // Deletes directories only when empty; one left empty is no plugin.
             let _ = fs::remove_file(plugin.join(PLUGIN_SELECTION_FILE));
             for place in PLACES {
@@ -757,22 +761,8 @@ pub fn make_readable(path: &Path) -> std::io::Result<()> {
     set_mode(path, 0o644)
 }
 
-// Systems without file modes do nothing here; the callers handle the same result on all.
-#[cfg_attr(
-    not(unix),
-    allow(clippy::missing_const_for_fn, clippy::unnecessary_wraps)
-)]
 fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(mode))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, mode);
-        Ok(())
-    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
 }
 
 /// `release` reduced to one component, to read that artifact.
@@ -838,13 +828,12 @@ const fn role_name(component: ComponentRole) -> &'static str {
 
 /// The visible directories in a component's directory; none when it is missing.
 fn artifact_directories(component: &Path) -> Vec<PathBuf> {
-    let mut directories: Vec<_> = fs::read_dir(component)
+    let mut directories: Vec<_> = fs::read_dir_sorted(component)
         .into_iter()
-        .flatten()
         .flatten()
         .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
+        .filter(|path| fs::is_dir(path))
         .collect();
     directories.sort();
     directories

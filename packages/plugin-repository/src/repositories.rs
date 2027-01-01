@@ -1,18 +1,18 @@
 //! The configured repositories: approving, listing and refreshing them.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use bmux_plugin::{discover_installed_plugins, filesystem};
 use bmux_plugin_runtime::rt;
 use iroh_base::PublicKey;
+use switchy_thread::sync::Arc;
 
 use crate::config::Config;
 use crate::error::{Error, KeyChange, Result, io};
 use crate::fetch::Fetcher;
 use crate::files::FilesIndex;
+use crate::fs;
 use crate::index::{self, Expected, Index, Refusal, Verified};
 use crate::key::fingerprint;
 use crate::location::{PluginFiles, RepositoryLocation};
@@ -401,7 +401,7 @@ impl Inner {
         // The cache first: a cached index newer than the record is still good, an
         // older one is not.
         let directory = &self.config.cache_dir;
-        fs::create_dir_all(directory).map_err(io(directory))?;
+        filesystem::create_dir_all_durable(directory).map_err(io(directory))?;
         let path = self.cache_file(&repository.id);
         filesystem::replace(&path, bytes).map_err(io(&path))?;
         let record = &mut repository.record;

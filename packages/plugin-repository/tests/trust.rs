@@ -1,4 +1,6 @@
 //! Approving repositories and refusing indexes.
+// Real files, libraries and servers: not of simulator builds.
+#![cfg(not(feature = "simulator"))]
 
 mod support;
 

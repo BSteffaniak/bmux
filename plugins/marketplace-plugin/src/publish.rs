@@ -5,7 +5,6 @@
 //! never printed.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use bmux_plugin_repository::{
@@ -13,6 +12,7 @@ use bmux_plugin_repository::{
     SecretKey,
 };
 use bmux_plugin_sdk::author;
+use switchy_process::println;
 
 use crate::cli::{first, option, options};
 
@@ -23,7 +23,8 @@ const DAYS: u64 = 90;
 const DAY: u64 = 24 * 60 * 60;
 
 /// Knows what kinds of files there are, which this plugin does not.
-static RESOURCE_CHECK: OnceLock<ResourceCheck> = OnceLock::new();
+// simulation-safe: the same function in every run
+static RESOURCE_CHECK: std::sync::OnceLock<ResourceCheck> = std::sync::OnceLock::new();
 
 /// Have `check` look at every folder of files before it is published. The program
 /// this plugin is part of says so when it starts; without, no such folder is
@@ -49,7 +50,7 @@ pub fn key(arguments: &[String]) -> author::Result<i32> {
 fn signing_keys(arguments: &[String]) -> author::Result<Vec<SecretKey>> {
     let files = options(arguments, "--key");
     if files.is_empty() {
-        let text = std::env::var(KEY_VARIABLE).map_err(|_| {
+        let text = switchy_env::var(KEY_VARIABLE).map_err(|_| {
             failed(format!(
                 "name the signing key with --key FILE or in {KEY_VARIABLE}; \
                  `bmux plugin repository key FILE` creates one"

@@ -1,4 +1,6 @@
 //! Publishing a repository folder.
+// Real files, libraries and servers: not of simulator builds.
+#![cfg(not(feature = "simulator"))]
 
 mod support;
 

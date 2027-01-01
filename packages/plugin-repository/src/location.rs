@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use switchy_url::Url;
 
 use crate::error::{Error, Result, io};
+use crate::fs;
 use crate::index::INDEX_FILE;
 
 /// Where a repository's files are served from.
@@ -41,7 +42,7 @@ impl PluginFiles {
     /// user name, query or fragment.
     pub fn parse(text: &str) -> Result<Self> {
         let text = text.trim();
-        if Path::new(text).is_absolute() {
+        if switchy_fs::is_absolute(text) {
             return Ok(Self::Local(PathBuf::from(text)));
         }
         if let Some(name) = text.strip_prefix("github:") {
@@ -133,7 +134,7 @@ impl RepositoryLocation {
     /// user name, query or fragment.
     pub fn parse(text: &str) -> Result<Self> {
         let text = text.trim();
-        if Path::new(text).is_absolute() {
+        if switchy_fs::is_absolute(text) {
             return Ok(Self::Folder(PathBuf::from(text)));
         }
         if let Some(name) = text.strip_prefix("github:") {
@@ -158,7 +159,7 @@ impl RepositoryLocation {
     /// repository however it was written.
     pub(crate) fn resolved(self) -> Result<Self> {
         let resolve = |path: PathBuf| {
-            let resolved = path.canonicalize().map_err(io(&path))?;
+            let resolved = fs::canonicalize(&path).map_err(io(&path))?;
             if resolved.to_str().is_none() {
                 return Err(invalid("a path plugins come from must be valid Unicode"));
             }
@@ -199,7 +200,7 @@ impl RepositoryLocation {
     pub(crate) fn folder(&self) -> Option<&Path> {
         match self {
             Self::Folder(path) => Some(path),
-            Self::Files(PluginFiles::Local(path)) if path.is_dir() => Some(path),
+            Self::Files(PluginFiles::Local(path)) if fs::is_dir(path) => Some(path),
             Self::Files(PluginFiles::Local(path)) => path.parent(),
             Self::Http(_) | Self::Files(_) => None,
         }
@@ -300,7 +301,7 @@ mod tests {
             assert!(files(text).is_err(), "{text}");
         }
         // The same folder as a repository and as plain files.
-        let folder = std::env::temp_dir();
+        let folder = PathBuf::from("/plugins");
         assert_ne!(
             RepositoryLocation::Folder(folder.clone()).id(),
             RepositoryLocation::Files(PluginFiles::Local(folder)).id()

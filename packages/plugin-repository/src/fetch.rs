@@ -1,18 +1,21 @@
 //! Bounded reads of a repository's files.
 
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use std::sync::OnceLock;
 use std::time::Duration;
 
+#[cfg(not(feature = "simulator"))]
 use switchy_http::blocking::{Client, Response};
+#[cfg(not(feature = "simulator"))]
+use switchy_thread::sync::OnceLock;
 
 use crate::error::{Error, Result, io};
+use crate::fs;
 use crate::index::{INDEX_FILE, is_file_name};
 use crate::location::RepositoryLocation;
 use crate::text::clean;
 
+#[cfg(not(feature = "simulator"))]
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const INDEX_TIMEOUT: Duration = Duration::from_secs(60);
 /// The slowest sustained download waited for.
@@ -21,7 +24,12 @@ const MIN_BYTES_PER_SECOND: u64 = 32 * 1024;
 /// Reads repository files over HTTP or from a folder.
 #[derive(Debug, Default)]
 pub struct Fetcher {
+    #[cfg_attr(
+        feature = "simulator",
+        expect(dead_code, reason = "no server is asked")
+    )]
     user_agent: Option<String>,
+    #[cfg(not(feature = "simulator"))]
     client: OnceLock<Client>,
 }
 
@@ -29,6 +37,7 @@ impl Fetcher {
     pub const fn new(user_agent: Option<String>) -> Self {
         Self {
             user_agent,
+            #[cfg(not(feature = "simulator"))]
             client: OnceLock::new(),
         }
     }
@@ -115,11 +124,11 @@ impl Fetcher {
                     ));
                 }
                 let path = folder.join(file);
-                let metadata = path.metadata().map_err(io(&path))?;
+                let metadata = fs::metadata(&path).map_err(io(&path))?;
                 if !metadata.is_file() {
                     return Err(io(&path)(std::io::Error::other("not a regular file")));
                 }
-                let reader = File::open(&path).map_err(io(&path))?;
+                let reader = fs::File::open(&path).map_err(io(&path))?;
                 let name = path.display().to_string();
                 Ok((Box::new(reader), Some(metadata.len()), name))
             }
@@ -130,17 +139,32 @@ impl Fetcher {
                     }
                     _ => file.to_owned(),
                 };
-                let response = self
-                    .client()
-                    .and_then(|client| client.get(&url).timeout(timeout).send())
-                    .and_then(Response::error_for_status)
-                    .map_err(|error| http_error(&url, &error))?;
-                let length = response.content_length();
-                Ok((Box::new(response), length, url))
+                let (reader, length) = self.get(&url, timeout)?;
+                Ok((reader, length, url))
             }
         }
     }
 
+    /// Ask for `url`: a reader of the answer, and its length when known.
+    #[cfg(not(feature = "simulator"))]
+    fn get(&self, url: &str, timeout: Duration) -> Result<(Box<dyn Read>, Option<u64>)> {
+        let response = self
+            .client()
+            .and_then(|client| client.get(url).timeout(timeout).send())
+            .and_then(Response::error_for_status)
+            .map_err(|error| http_error(url, &error))?;
+        let length = response.content_length();
+        Ok((Box::new(response), length))
+    }
+
+    /// No simulated machine has web servers in its reach.
+    #[cfg(feature = "simulator")]
+    #[allow(clippy::unused_self, reason = "the same call as without a simulation")]
+    fn get(&self, url: &str, _timeout: Duration) -> Result<(Box<dyn Read>, Option<u64>)> {
+        Err(http_error(url, &"the network cannot be reached"))
+    }
+
+    #[cfg(not(feature = "simulator"))]
     fn client(&self) -> Result<&Client, switchy_http::blocking::Error> {
         if let Some(client) = self.client.get() {
             return Ok(client);
