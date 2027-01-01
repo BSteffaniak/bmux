@@ -619,8 +619,12 @@ impl NativePage {
             (true, "img") => {
                 let loaded = attr("src").filter(|src| !src.trim().is_empty()).map(|src| {
                     let crossorigin = attr("crossorigin");
+                    let priority = crate::assets::image_priority(
+                        attr("fetchpriority").as_deref(),
+                        attr("loading").as_deref(),
+                    );
                     self.images
-                        .get(&self.assets, &src, crossorigin.as_deref())
+                        .get(&self.assets, &src, crossorigin.as_deref(), priority)
                         .clone()
                 });
                 #[allow(clippy::cast_precision_loss)]
@@ -3246,6 +3250,10 @@ impl LayoutEngine for NativePage {
 }
 
 impl Page for NativePage {
+    fn metadata_version(&self) -> Option<u64> {
+        Some(self.native.dom.sheet_version())
+    }
+
     fn base_url(&self) -> &str {
         self.assets.base()
     }

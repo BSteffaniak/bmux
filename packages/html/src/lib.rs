@@ -572,13 +572,18 @@ pub(crate) enum MetadataUntil {
 /// (browsers ignore such elements elsewhere), and the first `<base href>` in tree order as
 /// the frozen base URL (subject to `base-uri`). Only elements before `until` count, so a
 /// policy applies to what comes after it. Safe to call repeatedly: each policy is added
-/// once.
+/// once, and a document that did not change since all of its metadata was applied is not read
+/// again.
 #[cfg_attr(not(any(feature = "simulator", feature = "native")), allow(dead_code))]
 pub(crate) fn apply_document_metadata(
     page: &dyn seams::Page,
     assets: &AssetLoader,
     until: MetadataUntil,
 ) {
+    let version = page.metadata_version();
+    if version.is_some() && version == assets.metadata_version() {
+        return;
+    }
     let is = |node, tag: &str| {
         page.tag_name(node)
             .is_some_and(|name| name.eq_ignore_ascii_case(tag))
@@ -623,6 +628,9 @@ pub(crate) fn apply_document_metadata(
     // After the policies before it, so a `<meta>` `base-uri` ahead of `<base>` governs it.
     if base.is_some() || !ended {
         assets.set_base_href(base.as_deref());
+    }
+    if !ended {
+        assets.note_metadata(version);
     }
 }
 

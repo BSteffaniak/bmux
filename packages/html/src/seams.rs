@@ -956,6 +956,12 @@ pub trait Page: StyleEngine + LayoutEngine {
     /// The base URL relative references resolve against.
     fn base_url(&self) -> &str;
 
+    /// Changes whenever a `<meta>` or `<base>` of the document does, comes or goes (it may more
+    /// often). `None` (the default) when that is not known.
+    fn metadata_version(&self) -> Option<u64> {
+        None
+    }
+
     /// The content an island's pixels are drawn from.
     ///
     /// # Errors

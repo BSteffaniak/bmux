@@ -551,6 +551,9 @@ struct DocumentState {
     /// Trusted Types policies created so far (`trusted-types` duplicate checks).
     trusted_types_policies: Vec<String>,
     base: Option<Url>,
+    /// The version ([`crate::seams::Page::metadata_version`]) of the document whose metadata all
+    /// applies.
+    metadata_version: Option<u64>,
     cssom_styles: BTreeMap<u64, String>,
     /// Increases whenever a policy is added.
     csp_generation: u64,
@@ -1001,6 +1004,15 @@ impl AssetLoader {
         self.state().base = frozen;
     }
 
+    /// The version of the document whose metadata was applied to its end.
+    pub(crate) fn metadata_version(&self) -> Option<u64> {
+        self.state().metadata_version
+    }
+
+    pub(crate) fn note_metadata(&self, version: Option<u64>) {
+        self.state().metadata_version = version;
+    }
+
     /// Add the policy of a `<meta http-equiv="Content-Security-Policy">` element `node`
     /// once, from the time it is inserted on.
     pub fn add_meta_csp_element(&self, node: u64, content: &str) {
@@ -1446,8 +1458,23 @@ impl AssetLoader {
         destination: Destination,
         crossorigin: Option<&str>,
     ) -> bool {
+        self.load_ahead_with(url, destination, crossorigin, Priority::Auto)
+    }
+
+    /// [`Self::load_ahead`] for an element that says how much the page needs it.
+    pub(crate) fn load_ahead_with(
+        &self,
+        url: &str,
+        destination: Destination,
+        crossorigin: Option<&str>,
+        priority: Priority,
+    ) -> bool {
         let Some(ahead) = &self.ahead else {
             return true;
+        };
+        let how = How {
+            priority,
+            ..How::default()
         };
         let key = self.ahead_key(url, destination, crossorigin);
         if ahead.knows(&key) {
@@ -1455,7 +1482,7 @@ impl AssetLoader {
         }
         !self
             .ahead_of()
-            .is_some_and(|loads| loads.start(&key, How::default()))
+            .is_some_and(|loads| loads.start(&key, how))
             || ahead.is_here(&key)
     }
 
@@ -1818,6 +1845,22 @@ impl Default for How {
             is_module: false,
             priority: Priority::Auto,
         }
+    }
+}
+
+/// The priority of an image: one that says it can wait until it is near the view
+/// (`loading=lazy`) leaves the bandwidth to what the page needs.
+#[cfg(feature = "native")]
+pub fn image_priority(fetchpriority: Option<&str>, loading: Option<&str>) -> Priority {
+    let says = |attribute: Option<&str>, word: &str| {
+        attribute.is_some_and(|value| value.trim().eq_ignore_ascii_case(word))
+    };
+    if says(fetchpriority, "high") {
+        Priority::High
+    } else if says(fetchpriority, "low") || says(loading, "lazy") {
+        Priority::Low
+    } else {
+        Priority::Auto
     }
 }
 

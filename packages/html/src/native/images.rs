@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 #[cfg(not(feature = "svg-raster"))]
 use std::sync::Arc;
 
+use bmux_web_fetch::Priority;
+
 use crate::ahead::Awaited;
 use crate::assets::AssetLoader;
 use crate::models::{PixelSize, RasterImage};
@@ -55,11 +57,22 @@ const MAX_DECODED_BYTES: u64 = 256 * 1024 * 1024;
 
 impl Images {
     /// The image at `src` (relative to the page), loading it on first use with the
-    /// element's `crossorigin` attribute.
-    pub fn get(&mut self, assets: &AssetLoader, src: &str, crossorigin: Option<&str>) -> &Loaded {
+    /// element's `crossorigin` attribute, and as urgently as `priority` says.
+    pub fn get(
+        &mut self,
+        assets: &AssetLoader,
+        src: &str,
+        crossorigin: Option<&str>,
+        priority: Priority,
+    ) -> &Loaded {
         let url = assets.resolve_href(src);
         if !self.loaded.contains_key(&url) {
-            if !assets.load_ahead(&url, bmux_web_fetch::Destination::Image, crossorigin) {
+            if !assets.load_ahead_with(
+                &url,
+                bmux_web_fetch::Destination::Image,
+                crossorigin,
+                priority,
+            ) {
                 // (Laid out like one that cannot be shown until it is there.)
                 self.awaited.add(assets.awaited(
                     &url,

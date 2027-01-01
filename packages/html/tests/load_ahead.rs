@@ -814,6 +814,7 @@ fn requests_say_what_can_wait() {
         "low.js",
         "dep.js",
         "high.svg",
+        "lazy.svg",
         "added.js",
     ];
     let site = Site::new(
@@ -830,6 +831,7 @@ fn requests_say_what_can_wait() {
             ("low.js", "import './dep.js'"),
             ("dep.js", ""),
             ("high.svg", ""),
+            ("lazy.svg", ""),
             ("added.js", ""),
         ],
         &[],
@@ -839,7 +841,7 @@ fn requests_say_what_can_wait() {
         <script async fetchpriority=high src=urgent.js></script>\
         <script type=module src=m.js></script>\
         <link rel=modulepreload fetchpriority=low href=low.js>\
-        <img fetchpriority=high src=high.svg>";
+        <img fetchpriority=high src=high.svg><img loading=lazy src=lazy.svg>";
     let page = load(&site, source, true, &[]);
     let _ = page.layout(VIEW);
     let started = Instant::now();
@@ -851,7 +853,7 @@ fn requests_say_what_can_wait() {
     assert_eq!(
         said,
         [
-            "u=1", "u=1", "u=3", "u=1", "u=1", "u=3", "u=3", "u=1, i", "u=3"
+            "u=1", "u=1", "u=3", "u=1", "u=1", "u=3", "u=3", "u=1, i", "u=4, i", "u=3"
         ]
     );
 }
