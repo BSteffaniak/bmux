@@ -4,6 +4,9 @@
 use bmux_client::{BmuxClient, TransportConnector as _};
 use bmux_connections_plugin_api::connection_types::{ServiceInvocation, ServiceInvokeKind};
 use bmux_connections_plugin_api::connections_commands;
+use bmux_connections_plugin_api::hosting_commands::client as hosting;
+use bmux_connections_plugin_api::hosting_types::DeviceRole;
+use bmux_connections_plugin_api::peer_trust_commands::client as peer_trust;
 use bmux_connections_plugin_client::connector::SavedHostConnector;
 use bmux_ipc::{InvokeServiceKind, Request, Response, ResponsePayload};
 use bmux_marketplace_plugin_api::marketplace_state::client as marketplace;
@@ -197,6 +200,49 @@ fn a_plugin_is_not_taken_for_a_person_through_the_connections() {
                 };
                 let answer = marketplace::machine(&mut calls).await.expect("answers");
                 assert_eq!(answer.is_ok(), may, "{caller:?} at {target}: {answer:?}");
+            }
+        }
+    });
+}
+
+/// Which devices a machine trusts is for its owner, and for the cluster, which vouches for the
+/// devices of its members.
+#[test]
+fn a_plugin_cannot_admit_or_revoke_devices() {
+    let host = Host::start("trust", RemoteSettings::loopback_host(reserve_udp_port()));
+    runtime().block_on(async {
+        let mut client = BmuxClient::connect(&host.env.endpoint(), HANG_GUARD, "trust-test")
+            .await
+            .expect("connect");
+        for (caller, may) in [
+            (None, true),
+            (Some("bmux.cluster"), true),
+            (Some(INSTALLED), false),
+            (Some("bmux.command_palette"), false),
+        ] {
+            let key = iroh::SecretKey::generate().public().to_string();
+            let mut calls = Calls {
+                client: &mut client,
+                caller,
+            };
+            let admitted = peer_trust::admit_device(&mut calls, key.clone(), "other".into()).await;
+            assert_eq!(admitted.is_ok(), may, "{caller:?} admits: {admitted:?}");
+            if !may {
+                // Nothing was admitted: the owner's is the first.
+                calls.caller = None;
+                let admitted =
+                    peer_trust::admit_device(&mut calls, key.clone(), "other".into()).await;
+                assert!(admitted.expect("the owner admits").created, "{caller:?}");
+                calls.caller = caller;
+            }
+            let revoked = peer_trust::revoke_device_key(&mut calls, key).await;
+            assert_eq!(revoked.is_ok(), may, "{caller:?} revokes: {revoked:?}");
+            // Nor by way of pairing: whoever begins it can also approve it.
+            let begun = hosting::begin_pairing(&mut calls, DeviceRole::Full, None, 60).await;
+            assert_eq!(begun.is_ok(), may, "{caller:?} pairs: {begun:?}");
+            if let Ok(begun) = begun {
+                let ended = hosting::end_pairing(&mut calls, begun.session_id).await;
+                assert!(ended.expect("ends"), "{caller:?}");
             }
         }
     });

@@ -178,7 +178,12 @@ async fn contract(mode: Mode) -> author::Result<()> {
         .fake::<dyn remote_rights::v1::RemoteRights, _>(roles.clone())?
         .load(bmux_connections_plugin::plugin_crate())
         .await?;
-    let hosting = host.remote::<hosting_commands::v1::Client>();
+    let refused = host
+        .remote::<hosting_commands::v1::Client>()
+        .set_enabled(true)
+        .await;
+    assert!(refused.is_err(), "{mode:?}: another plugin: {refused:?}");
+    let hosting = host.remote_as_person::<hosting_commands::v1::Client>();
     let status = hosting.set_enabled(true).await?;
     assert!(status.enabled, "{mode:?}: hosting started");
     assert!(

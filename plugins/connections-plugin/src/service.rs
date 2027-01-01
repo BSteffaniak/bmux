@@ -12,6 +12,7 @@ use bmux_connections_plugin_api::{
     pairing_client_commands, peer_pairing_commands, peer_trust_commands, peer_trust_state,
     peer_trust_types, pinned_tunnels, saved_host_types, saved_hosts_state, share_links,
 };
+use bmux_plugin_sdk::HOST_CALLER;
 use bmux_plugin_sdk::author::{self, Call};
 use std::time::Duration;
 use switchy_thread::sync::Arc;
@@ -168,17 +169,39 @@ async fn require_local(cx: &Call) -> author::Result<()> {
     }
 }
 
-/// The plugin whose host-internal work may change peer trust: cluster
-/// membership vouches for its members' devices.
-const PEER_TRUST_AUTHORITY: &str = "bmux.cluster";
+/// The plugins that change which devices this machine trusts as part of what
+/// the owner has them do: this one's command line, and the cluster, which
+/// vouches for the devices of its members.
+const TRUST_AUTHORITIES: [&str; 2] = ["bmux.connections", CLUSTER];
+const CLUSTER: &str = "bmux.cluster";
+
+/// Whether the owner asks, or a plugin that may for them. Any other plugin a
+/// local client runs comes over the same kind of stream, so the stream alone
+/// does not tell.
+fn may_change_trust(cx: &Call) -> bool {
+    cx.caller_plugin_id()
+        .is_some_and(|caller| caller == HOST_CALLER || TRUST_AUTHORITIES.contains(&caller))
+}
+
+/// What decides which devices may connect requires the local owner.
+async fn require_owner(cx: &Call) -> author::Result<()> {
+    require_local(cx).await?;
+    if may_change_trust(cx) {
+        Ok(())
+    } else {
+        Err(author::Error::failed(
+            "another plugin may not change which devices may connect",
+        ))
+    }
+}
 
 /// Peer trust changes come from the local owner, or from the cluster plugin's
 /// host-internal work; no other plugin may admit or revoke devices.
-async fn require_local_or_peer_authority(cx: &Call) -> author::Result<()> {
+async fn require_owner_or_peer_authority(cx: &Call) -> author::Result<()> {
     match origin(cx).await {
-        Some(bmux_ipc::StreamProvenance::Local) => Ok(()),
+        Some(bmux_ipc::StreamProvenance::Local) if may_change_trust(cx) => Ok(()),
         Some(bmux_ipc::StreamProvenance::HostInternal)
-            if cx.caller_plugin_id() == Some(PEER_TRUST_AUTHORITY) =>
+            if cx.caller_plugin_id() == Some(CLUSTER) =>
         {
             Ok(())
         }
@@ -362,7 +385,7 @@ impl hosting_admin_state::v1::HostingAdminState for ConnectionsInstance {
 
 impl hosting_commands::v1::HostingCommands for ConnectionsInstance {
     async fn set_enabled(&self, cx: &Call, enabled: bool) -> author::Result<api::HostingStatus> {
-        require_local(cx).await?;
+        require_owner(cx).await?;
         let host = self.hosting()?;
         self.with_grants(cx, "connections-set-enabled", move |host, grants| {
             host.set_enabled(enabled, grants)
@@ -378,7 +401,7 @@ impl hosting_commands::v1::HostingCommands for ConnectionsInstance {
         name: Option<String>,
         ttl_seconds: u64,
     ) -> author::Result<api::PairingSession> {
-        require_local(cx).await?;
+        require_owner(cx).await?;
         let opened = self
             .on_host("connections-begin-pairing", move |host| {
                 host.begin_pairing(self_role(role), name, Duration::from_secs(ttl_seconds))
@@ -397,7 +420,7 @@ impl hosting_commands::v1::HostingCommands for ConnectionsInstance {
         session_id: String,
         wait_ms: u64,
     ) -> author::Result<api::PairingEvent> {
-        require_local(cx).await?;
+        require_owner(cx).await?;
         let wait = Duration::from_millis(wait_ms).min(MAX_EVENT_WAIT);
         self.hosting()?
             .next_pairing_event(&session_id, wait)
@@ -413,7 +436,7 @@ impl hosting_commands::v1::HostingCommands for ConnectionsInstance {
         request_id: String,
         approve: bool,
     ) -> author::Result<Option<api::Device>> {
-        require_local(cx).await?;
+        require_owner(cx).await?;
         let approved = self
             .with_grants(cx, "connections-decide-pairing", move |host, grants| {
                 host.decide_pairing(&session_id, &request_id, approve, grants)
@@ -423,7 +446,7 @@ impl hosting_commands::v1::HostingCommands for ConnectionsInstance {
     }
 
     async fn end_pairing(&self, cx: &Call, session_id: String) -> author::Result<bool> {
-        require_local(cx).await?;
+        require_owner(cx).await?;
         self.hosting()?.end_pairing(&session_id);
         Ok(true)
     }
@@ -433,7 +456,7 @@ impl hosting_commands::v1::HostingCommands for ConnectionsInstance {
         cx: &Call,
         device_selector: String,
     ) -> author::Result<api::Device> {
-        require_local(cx).await?;
+        require_owner(cx).await?;
         self.with_grants(cx, "connections-revoke", move |host, grants| {
             host.revoke(&device_selector, grants)
         })
@@ -447,7 +470,7 @@ impl hosting_commands::v1::HostingCommands for ConnectionsInstance {
         device_selector: String,
         role: DeviceRole,
     ) -> author::Result<api::Device> {
-        require_local(cx).await?;
+        require_owner(cx).await?;
         self.with_grants(cx, "connections-set-role", move |host, grants| {
             host.set_role(&device_selector, self_role(role), grants)
         })
@@ -458,7 +481,7 @@ impl hosting_commands::v1::HostingCommands for ConnectionsInstance {
 
 impl hosting_identity::v1::HostingIdentity for ConnectionsInstance {
     async fn reset(&self, cx: &Call) -> author::Result<api::HostingStatus> {
-        require_local(cx).await?;
+        require_owner(cx).await?;
         let host = self.hosting()?;
         self.with_grants(cx, "connections-reset-identity", Host::reset)
             .await?;
@@ -533,7 +556,7 @@ impl peer_pairing_commands::v1::PeerPairingCommands for ConnectionsInstance {
         session_id: String,
         request_id: String,
     ) -> author::Result<api::Device> {
-        require_local(cx).await?;
+        require_owner(cx).await?;
         self.with_grants(cx, "connections-approve-peer", move |host, grants| {
             host.approve_peer(&session_id, &request_id, grants)
         })
@@ -557,7 +580,7 @@ impl peer_trust_commands::v1::PeerTrustCommands for ConnectionsInstance {
         device_key: String,
         name: String,
     ) -> author::Result<peer_trust_types::AdmittedDevice> {
-        require_local_or_peer_authority(cx).await?;
+        require_owner_or_peer_authority(cx).await?;
         let (admitted, created) = self
             .with_grants(cx, "connections-admit-peer", move |host, grants| {
                 host.admit_peer(&device_key, &name, grants)
@@ -570,7 +593,7 @@ impl peer_trust_commands::v1::PeerTrustCommands for ConnectionsInstance {
     }
 
     async fn revoke_device_key(&self, cx: &Call, device_key: String) -> author::Result<bool> {
-        require_local_or_peer_authority(cx).await?;
+        require_owner_or_peer_authority(cx).await?;
         self.with_grants(cx, "connections-revoke-key", move |host, grants| {
             host.revoke_key(&device_key, grants)
         })
@@ -645,7 +668,7 @@ impl connections_commands::v1::ConnectionsCommands for ConnectionsInstance {
         // Who asks is told there, or a plugin would pass for a person.
         let caller = cx
             .caller_plugin_id()
-            .filter(|caller| *caller != bmux_plugin_sdk::HOST_CALLER);
+            .filter(|caller| *caller != HOST_CALLER);
         Ok(crate::invoke::invoke(&paths, &cancellation, caller, invocation).await)
     }
 }

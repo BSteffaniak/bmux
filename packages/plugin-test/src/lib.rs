@@ -717,6 +717,14 @@ impl TestHost {
     /// connection (providers read it as `Call::caller_client_id`).
     #[must_use]
     pub fn services_as_client(&self, client: switchy_uuid::Uuid) -> PluginHostServices {
+        self.services_from(TEST_CALLER, Some(client))
+    }
+
+    fn services_from(
+        &self,
+        caller: &'static str,
+        client: Option<switchy_uuid::Uuid>,
+    ) -> PluginHostServices {
         let routes = Arc::clone(&self.routes);
         PluginHostServices::new(|request| {
             Err(routes::failure(format!(
@@ -724,7 +732,7 @@ impl TestHost {
                 request.interface
             )))
         })
-        .with_async(move |request| routes.call_from(TEST_CALLER, Some(client), None, request))
+        .with_async(move |request| routes.call_from(caller, client, None, request))
     }
 
     /// A typed client through the host whose calls are attributed to the
@@ -732,6 +740,13 @@ impl TestHost {
     #[must_use]
     pub fn remote_as_client<C: ServiceClient>(&self, client: switchy_uuid::Uuid) -> C {
         C::connect(self.services_as_client(client))
+    }
+
+    /// A typed client through the host for the person who uses it: no plugin
+    /// makes its calls.
+    #[must_use]
+    pub fn remote_as_person<C: ServiceClient>(&self) -> C {
+        C::connect(self.services_from(bmux_plugin_sdk::HOST_CALLER, None))
     }
 
     /// A typed client for a provided interface. Bundled: the provider's
