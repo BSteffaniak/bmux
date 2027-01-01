@@ -106,6 +106,10 @@ pub struct NetworkHooks {
     /// [`Self::wake`] tells when there is more, [`crate::Document::next_wake`] is due then and
     /// the document's next tick goes on. Without it a document waits for each of them in turn.
     pub spawn: Option<Spawn>,
+    /// As [`Self::spawn`], for what may take as long as a server wants: the requests of scripts,
+    /// which [`Self::streaming`] limits. A host that ends what it spawns after some time must not
+    /// do so here. Without it such a request goes on between what else the page does.
+    pub spawn_lasting: Option<Spawn>,
     /// A document's time goes on by itself, also while its scripts run, as in any browser.
     /// Otherwise it is only what the host says ([`crate::Document::tick`]), so that a document
     /// does the same each time.
@@ -128,6 +132,7 @@ impl std::fmt::Debug for NetworkHooks {
             .field("sockets", &self.sockets.is_some())
             .field("wake", &self.wake.is_some())
             .field("spawn", &self.spawn.is_some())
+            .field("spawn_lasting", &self.spawn_lasting.is_some())
             .field("live_time", &self.live_time)
             .field("host", &self.host.is_some())
             .field("config", &self.config.is_some())
@@ -1732,7 +1737,7 @@ impl AssetLoader {
         &self,
         opening: crate::quickjs::requests::Opening,
     ) -> crate::quickjs::requests::Opening {
-        let Some(spawn) = &self.network.spawn else {
+        let Some(spawn) = &self.network.spawn_lasting else {
             return opening;
         };
         let opened = crate::handed::beside(spawn, opening);

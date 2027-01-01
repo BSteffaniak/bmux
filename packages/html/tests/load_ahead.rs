@@ -1477,9 +1477,12 @@ fn a_started_document_knows_its_viewport_and_takes_its_sheets_as_they_come() {
 
 /// A document whose time goes on by itself.
 fn live(site: &Site, source: &str) -> Document {
-    engine_with(site, true, |hooks| hooks.live_time = true)
-        .load_response(source, Some(BASE), policy(), &DocumentResponse::default())
-        .unwrap()
+    engine_with(site, true, |hooks| {
+        hooks.live_time = true;
+        hooks.spawn_lasting = hooks.spawn.clone();
+    })
+    .load_response(source, Some(BASE), policy(), &DocumentResponse::default())
+    .unwrap()
 }
 
 #[test]
