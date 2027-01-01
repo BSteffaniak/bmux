@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use switchy_digest::Sha256;
 
 use crate::compatibility::VerifiedCompanion;
-use crate::configuration::ResolvedConfiguration;
+use crate::configuration::{ResolvedConfiguration, source_name};
 use crate::runtime_paths::RuntimeRoots;
 
 /// Complete expected identity, suitable for comparison with an authenticated live
@@ -159,7 +159,10 @@ fn configured_scope(configuration: &ResolvedConfiguration) -> Result<Vec<u8>> {
         configuration
             .sources
             .iter()
-            .map(|source| (&source.family, &source.path))
+            .map(|source| {
+                let origin = source.inline_origin.as_deref();
+                (&source.family, source_name(&source.path, origin))
+            })
             .collect::<Vec<_>>(),
     ))?)
 }
@@ -299,6 +302,60 @@ mod tests {
             durable_roots: RuntimeRoots::from_root(PathBuf::from("/explicit-installation"))
                 .unwrap(),
         }
+    }
+
+    /// The configuration that `bterm` started in `cwd` has, with settings given as text.
+    fn started_in(cwd: &str, inline: Option<&str>) -> ResolvedConfiguration {
+        let root = std::env::temp_dir().join("bterm-scope-unit");
+        let mut options = crate::configuration::ConfigOptions::default();
+        options.bterm.primary = Some(root.join("bterm.toml"));
+        options.bterm.inline = inline.map(str::to_owned);
+        options
+            .capture_selected(
+                crate::runtime_paths::BtermPaths::from_root(root.clone()).unwrap(),
+                root.join(cwd),
+            )
+            .unwrap()
+            .resolve()
+            .unwrap()
+    }
+
+    #[test]
+    fn where_bterm_is_started_does_not_choose_another_server() {
+        let inline = Some("[bterm.start]\non_launch = \"continue\"\n");
+        let (here, there) = (started_in("here", inline), started_in("there", inline));
+        assert_eq!(
+            configured_scope(&here).unwrap(),
+            configured_scope(&there).unwrap()
+        );
+        let zoom = |configuration| {
+            crate::zoom_preferences::PreferenceStore::for_configuration(configuration, "managed")
+                .unwrap()
+                .key()
+                .to_owned()
+        };
+        assert_eq!(zoom(&here), zoom(&there));
+        // Settings given as text are still a source of their own.
+        assert_ne!(
+            configured_scope(&here).unwrap(),
+            configured_scope(&started_in("here", None)).unwrap()
+        );
+    }
+
+    /// Files are told apart by their path, as ever: another name here loses saved sessions.
+    #[test]
+    fn a_file_is_named_by_its_path() {
+        let configuration = started_in("here", None);
+        let paths: Vec<_> = configuration
+            .sources
+            .iter()
+            .map(|source| (source.family.clone(), source.path.clone()))
+            .collect();
+        assert!(!paths.is_empty());
+        assert_eq!(
+            configured_scope(&configuration).unwrap(),
+            serde_json::to_vec(&(None::<&str>, None::<&str>, paths)).unwrap()
+        );
     }
 
     #[test]

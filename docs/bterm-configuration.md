@@ -32,7 +32,9 @@ Inline text is captured once under the same byte/document bounds as files. Empty
 text is a present empty document, not an absent source. Diagnostics never echo
 its contents; inspection identifies its named origin instead of inventing a
 file.
-Relative paths in inline documents use the captured working directory. Explicit
+Relative paths in inline documents use the captured working directory, which
+otherwise makes no difference: a window started elsewhere with the same text has
+the same companion and saved sessions. Explicit
 managed roots, slots, and clean sandbox captures do not import ambient inline
 variables. A private effective snapshot can retain already-selected values; that
 is not authority to rediscover the original host environment on reload.

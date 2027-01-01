@@ -96,7 +96,10 @@ impl PreferenceStore {
                     .iter()
                     .map(|document| {
                         (
-                            &document.source.path,
+                            crate::configuration::source_name(
+                                &document.source.path,
+                                document.inline_origin.as_deref(),
+                            ),
                             &document.inline_origin,
                             document.source.required,
                             document.local,
@@ -134,6 +137,11 @@ impl PreferenceStore {
             path: inputs.paths.state_dir.join("window-zoom-preferences.json"),
             key,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn key(&self) -> &str {
+        &self.key
     }
 
     pub fn path(&self) -> &Path {

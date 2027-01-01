@@ -1020,6 +1020,13 @@ fn disable_remote_access(bmux: &mut BmuxConfig) {
     }
 }
 
+/// What names a configuration source among others: its file, or for settings given as text what
+/// gave them. Their path is made up from the directory bterm was started in, which says only
+/// where their own relative paths begin.
+pub(crate) fn source_name<'a>(path: &'a Path, inline_origin: Option<&'a str>) -> &'a Path {
+    inline_origin.map_or(path, Path::new)
+}
+
 fn fill_environment_sources(
     paths: &mut SourcePaths,
     prefix: &str,
