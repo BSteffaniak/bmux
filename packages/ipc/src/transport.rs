@@ -887,7 +887,9 @@ pub fn prepare_private_directory(
 
 #[cfg(test)]
 mod tests {
-    use super::{IpcTransportError, LocalIpcListener, LocalIpcStream};
+    #[cfg(any(unix, not(feature = "simulator")))]
+    use super::IpcTransportError;
+    use super::{LocalIpcListener, LocalIpcStream};
     use crate::{Envelope, EnvelopeKind, IpcEndpoint, Request, decode, encode};
     use switchy_uuid::Uuid;
 
@@ -897,12 +899,10 @@ mod tests {
     #[cfg(unix)]
     impl PrivateTestDir {
         fn new() -> Self {
-            use std::os::unix::fs::DirBuilderExt as _;
             let path = bmux_test_tmp::root().join(format!("bmux-ipc-{}", Uuid::new_v4()));
-            std::fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&path)
-                .unwrap();
+            switchy_fs::sync::create_dir_all(&path).unwrap();
+            let private = switchy_fs::Permissions::from_mode(0o700);
+            switchy_fs::sync::set_permissions(&path, private).unwrap();
             Self(path)
         }
     }
@@ -910,11 +910,12 @@ mod tests {
     #[cfg(unix)]
     impl Drop for PrivateTestDir {
         fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.0).unwrap();
+            switchy_fs::sync::remove_dir_all(&self.0).unwrap();
         }
     }
 
-    #[cfg(unix)]
+    // Not in simulator builds: the check is of a real socket's peer.
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[test]
     fn peer_uid_requires_exact_known_identity() {
         assert!(super::unix_security::require_uid(Some(123), 123).is_ok());
@@ -926,18 +927,17 @@ mod tests {
     #[cfg(unix)]
     #[switchy_async::test]
     async fn private_directory_and_socket_modes_allow_same_user() {
-        use std::os::unix::fs::PermissionsExt as _;
         let directory = PrivateTestDir::new();
         let parent = directory.0.join("nested").join("private");
         let path = parent.join("ipc.sock");
         let endpoint = IpcEndpoint::unix_socket(&path);
         let listener = LocalIpcListener::bind(&endpoint).unwrap();
         assert_eq!(
-            std::fs::metadata(&parent).unwrap().permissions().mode() & 0o777,
+            switchy_fs::sync::metadata(&parent).unwrap().mode() & 0o777,
             0o700
         );
         assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            switchy_fs::sync::metadata(&path).unwrap().mode() & 0o777,
             0o600
         );
         let client = LocalIpcStream::connect(&endpoint).await.unwrap();
@@ -945,7 +945,8 @@ mod tests {
         drop((client, accepted));
     }
 
-    #[cfg(unix)]
+    // Not in simulator builds: it connects real sockets.
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[switchy_async::test]
     async fn disconnected_readiness_probes_do_not_terminate_accept() {
         use switchy_async::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -979,27 +980,23 @@ mod tests {
     #[cfg(unix)]
     #[switchy_async::test]
     async fn managed_directory_migration_preserves_live_endpoint_and_contents() {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
         let directory = PrivateTestDir::new();
         let path = directory.0.join("ipc.sock");
         let endpoint = IpcEndpoint::unix_socket(&path);
         let listener = LocalIpcListener::bind(&endpoint).unwrap();
-        let inode = std::fs::metadata(&path).unwrap().ino();
+        let file = switchy_fs::sync::metadata(&path).unwrap().file_id();
         let state = directory.0.join("state");
-        std::fs::write(&state, b"retained").unwrap();
-        std::fs::set_permissions(&directory.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+        switchy_fs::sync::write(&state, b"retained").unwrap();
+        switchy_fs::sync::set_permissions(&directory.0, switchy_fs::Permissions::from_mode(0o755))
+            .unwrap();
         assert!(super::prepare_private_directory(&directory.0, true).unwrap());
         assert!(!super::prepare_private_directory(&directory.0, true).unwrap());
         assert_eq!(
-            std::fs::metadata(&directory.0)
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
+            switchy_fs::sync::metadata(&directory.0).unwrap().mode() & 0o777,
             0o700
         );
-        assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
-        assert_eq!(std::fs::read(&state).unwrap(), b"retained");
+        assert_eq!(switchy_fs::sync::metadata(&path).unwrap().file_id(), file);
+        assert_eq!(switchy_fs::sync::read(&state).unwrap(), b"retained");
         assert!(LocalIpcListener::bind(&endpoint).is_err());
         let client = LocalIpcStream::connect(&endpoint).await.unwrap();
         let accepted = listener.accept().await.unwrap();
@@ -1009,13 +1006,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn migration_rejects_shared_modes_and_symlinks_without_repair() {
-        use std::os::unix::fs::PermissionsExt as _;
         let directory = PrivateTestDir::new();
         let target = directory.0.join("target");
-        std::fs::create_dir(&target).unwrap();
+        switchy_fs::sync::create_dir(&target).unwrap();
         for mode in [0o770, 0o777, 0o1755, 0o2755, 0o555] {
-            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
-            let actual_mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777;
+            switchy_fs::sync::set_permissions(&target, switchy_fs::Permissions::from_mode(mode))
+                .unwrap();
+            let actual_mode = switchy_fs::sync::metadata(&target).unwrap().mode() & 0o7777;
             // macOS can clear setgid for an unprivileged caller; only test
             // rejection of special bits when the filesystem retained them.
             if actual_mode != mode {
@@ -1027,25 +1024,38 @@ mod tests {
                 "requested mode {mode:o}, actual mode {actual_mode:o}"
             );
             assert_eq!(
-                std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777,
+                switchy_fs::sync::metadata(&target).unwrap().mode() & 0o7777,
                 mode
             );
         }
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        switchy_fs::sync::set_permissions(&target, switchy_fs::Permissions::from_mode(0o755))
+            .unwrap();
         let link = directory.0.join("alias");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+        switchy_fs::sync::symlink(&target, &link).unwrap();
         assert!(super::prepare_private_directory(&link, true).is_err());
         assert_eq!(
-            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            switchy_fs::sync::metadata(&target).unwrap().mode() & 0o777,
             0o755
         );
-        std::fs::set_permissions(&directory.0, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(super::prepare_private_directory(&target, true).is_err());
-        assert_eq!(
-            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-        std::fs::set_permissions(&directory.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // The directories above a simulated one are not checked.
+        #[cfg(not(feature = "simulator"))]
+        {
+            switchy_fs::sync::set_permissions(
+                &directory.0,
+                switchy_fs::Permissions::from_mode(0o777),
+            )
+            .unwrap();
+            assert!(super::prepare_private_directory(&target, true).is_err());
+            assert_eq!(
+                switchy_fs::sync::metadata(&target).unwrap().mode() & 0o777,
+                0o755
+            );
+            switchy_fs::sync::set_permissions(
+                &directory.0,
+                switchy_fs::Permissions::from_mode(0o700),
+            )
+            .unwrap();
+        }
     }
 
     #[cfg(unix)]
@@ -1109,10 +1119,26 @@ mod tests {
         use switchy_async::io::AsyncWriteExt as _;
 
         const FRAMES: u64 = 60;
+        #[cfg(not(feature = "simulator"))]
+        const TICK: Duration = Duration::from_micros(100);
+        // A step of the simulated clock.
+        #[cfg(feature = "simulator")]
+        const TICK: Duration = Duration::from_millis(1);
         // Small, larger than the read buffer, and larger than the socket's.
         fn sized(id: u64) -> Envelope {
             numbered(id, [20, 100_000, 700_000][usize::try_from(id % 3).unwrap()])
         }
+        // Nothing else moves the clock here.
+        #[cfg(feature = "simulator")]
+        let clock = {
+            switchy_time::simulator::set_step_multiplier(1);
+            switchy_async::task::spawn(async {
+                loop {
+                    let _ = switchy_time::simulator::next_step();
+                    switchy_async::task::yield_now().await;
+                }
+            })
+        };
         let (_directory, client, accepted) = connected_pair().await;
         let (mut client_reader, mut client_writer) = client.into_split();
         let (mut reader, mut writer) = super::ErasedIpcStream::from(accepted).into_split();
@@ -1121,7 +1147,7 @@ mod tests {
                 let frame = crate::frame::encode_frame(&sized(id)).unwrap();
                 for piece in frame.chunks(37_000) {
                     client_writer.inner.write_all(piece).await.unwrap();
-                    switchy_async::time::sleep(Duration::from_micros(200)).await;
+                    switchy_async::time::sleep(2 * TICK).await;
                 }
             }
             client_writer
@@ -1137,12 +1163,7 @@ mod tests {
         let mut dropped = 0;
         for id in 0..FRAMES {
             let received = loop {
-                match switchy_async::time::timeout(
-                    Duration::from_micros(300),
-                    reader.recv_envelope(),
-                )
-                .await
-                {
+                match switchy_async::time::timeout(3 * TICK, reader.recv_envelope()).await {
                     Ok(received) => break received.unwrap(),
                     Err(_) => dropped += 1,
                 }
@@ -1158,28 +1179,30 @@ mod tests {
             reader.recv_envelope().await,
             Err(IpcTransportError::Io(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof
         ));
+        #[cfg(feature = "simulator")]
+        clock.abort();
     }
 
     #[cfg(unix)]
     #[switchy_async::test]
     async fn insecure_parent_modes_are_rejected_without_repair() {
-        use std::os::unix::fs::PermissionsExt as _;
         let directory = PrivateTestDir::new();
         let path = directory.0.join("ipc.sock");
         for mode in [0o755, 0o770, 0o777, 0o1700 | 0o077] {
-            std::fs::set_permissions(&directory.0, std::fs::Permissions::from_mode(mode)).unwrap();
+            switchy_fs::sync::set_permissions(
+                &directory.0,
+                switchy_fs::Permissions::from_mode(mode),
+            )
+            .unwrap();
             assert!(LocalIpcListener::bind(&IpcEndpoint::unix_socket(&path)).is_err());
-            assert!(!path.exists());
+            assert!(!switchy_fs::exists(&path));
             assert_eq!(
-                std::fs::metadata(&directory.0)
-                    .unwrap()
-                    .permissions()
-                    .mode()
-                    & 0o7777,
+                switchy_fs::sync::metadata(&directory.0).unwrap().mode() & 0o7777,
                 mode
             );
         }
-        std::fs::set_permissions(&directory.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        switchy_fs::sync::set_permissions(&directory.0, switchy_fs::Permissions::from_mode(0o700))
+            .unwrap();
     }
 
     #[cfg(unix)]
@@ -1188,33 +1211,35 @@ mod tests {
         let directory = PrivateTestDir::new();
         let target = PrivateTestDir::new();
         let link = directory.0.join("alias");
-        std::os::unix::fs::symlink(&target.0, &link).unwrap();
+        switchy_fs::sync::symlink(&target.0, &link).unwrap();
         let endpoint = IpcEndpoint::unix_socket(link.join("ipc.sock"));
         assert!(LocalIpcListener::bind(&endpoint).is_err());
-        assert!(!target.0.join("ipc.sock").exists());
+        assert!(!switchy_fs::exists(target.0.join("ipc.sock")));
         assert!(
-            std::fs::symlink_metadata(link)
+            switchy_fs::sync::symlink_metadata(link)
                 .unwrap()
-                .file_type()
                 .is_symlink()
         );
     }
 
-    #[cfg(unix)]
+    // Not in simulator builds: the directories above a simulated one are not checked.
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[switchy_async::test]
     async fn writable_ancestor_is_rejected_before_child_creation() {
-        use std::os::unix::fs::PermissionsExt as _;
         let directory = PrivateTestDir::new();
-        std::fs::set_permissions(&directory.0, std::fs::Permissions::from_mode(0o777)).unwrap();
+        switchy_fs::sync::set_permissions(&directory.0, switchy_fs::Permissions::from_mode(0o777))
+            .unwrap();
         let parent = directory.0.join("child");
         assert!(
             LocalIpcListener::bind(&IpcEndpoint::unix_socket(parent.join("ipc.sock"))).is_err()
         );
-        assert!(!parent.exists());
-        std::fs::set_permissions(&directory.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!switchy_fs::exists(&parent));
+        switchy_fs::sync::set_permissions(&directory.0, switchy_fs::Permissions::from_mode(0o700))
+            .unwrap();
     }
 
-    #[cfg(unix)]
+    // Not in simulator builds: it is about file descriptors.
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[switchy_async::test]
     async fn drop_closes_only_owned_descriptor_and_preserves_pathname() {
         use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
@@ -1234,11 +1259,11 @@ mod tests {
         );
         drop(duplicate);
         assert!(
-            socket_path.exists(),
+            switchy_fs::exists(&socket_path),
             "generic drop must never unlink a pathname"
         );
         assert!(LocalIpcStream::connect(&endpoint).await.is_err());
-        std::fs::remove_file(socket_path).unwrap();
+        switchy_fs::sync::remove_file(socket_path).unwrap();
     }
 
     #[cfg(unix)]
@@ -1248,13 +1273,13 @@ mod tests {
         let path = directory.0.join("ipc.sock");
         let endpoint = IpcEndpoint::unix_socket(&path);
         let old = LocalIpcListener::bind(&endpoint).unwrap();
-        std::fs::remove_file(&path).unwrap();
+        switchy_fs::sync::remove_file(&path).unwrap();
         let replacement = LocalIpcListener::bind(&endpoint).unwrap();
         drop(old);
         assert!(LocalIpcStream::connect(&endpoint).await.is_ok());
         drop(replacement);
-        assert!(path.exists());
-        std::fs::remove_file(path).unwrap();
+        assert!(switchy_fs::exists(&path));
+        switchy_fs::sync::remove_file(path).unwrap();
     }
 
     #[cfg(unix)]
@@ -1268,30 +1293,30 @@ mod tests {
             let path = directory.0.join("ipc.sock");
             let target = path.with_extension("target");
             let listener = LocalIpcListener::bind(&IpcEndpoint::unix_socket(&path)).unwrap();
-            std::fs::remove_file(&path).unwrap();
+            switchy_fs::sync::remove_file(&path).unwrap();
             if replacement_is_symlink {
-                std::fs::write(&target, b"replacement").unwrap();
-                std::os::unix::fs::symlink(&target, &path).unwrap();
+                switchy_fs::sync::write(&target, b"replacement").unwrap();
+                switchy_fs::sync::symlink(&target, &path).unwrap();
             } else {
-                std::fs::write(&path, b"replacement").unwrap();
+                switchy_fs::sync::write(&path, b"replacement").unwrap();
             }
             drop(listener);
-            assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+            assert_eq!(switchy_fs::sync::read(&path).unwrap(), b"replacement");
             assert_eq!(
-                std::fs::symlink_metadata(&path)
+                switchy_fs::sync::symlink_metadata(&path)
                     .unwrap()
-                    .file_type()
                     .is_symlink(),
                 replacement_is_symlink
             );
-            std::fs::remove_file(path).unwrap();
+            switchy_fs::sync::remove_file(path).unwrap();
             if replacement_is_symlink {
-                std::fs::remove_file(target).unwrap();
+                switchy_fs::sync::remove_file(target).unwrap();
             }
         }
     }
 
-    #[cfg(unix)]
+    // Not in simulator builds: its threads are real ones.
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[switchy_async::test]
     async fn concurrent_binders_have_exactly_one_winner() {
         let directory = PrivateTestDir::new();
@@ -1314,8 +1339,8 @@ mod tests {
         assert!(LocalIpcStream::connect(&endpoint).await.is_ok());
         drop(left);
         drop(right);
-        assert!(path.exists());
-        std::fs::remove_file(path).unwrap();
+        assert!(switchy_fs::exists(&path));
+        switchy_fs::sync::remove_file(path).unwrap();
     }
 
     #[cfg(unix)]
@@ -1328,43 +1353,40 @@ mod tests {
         assert!(LocalIpcListener::bind(&endpoint).is_err());
         assert!(LocalIpcStream::connect(&endpoint).await.is_ok());
         drop(listener);
-        std::fs::remove_file(&path).unwrap();
+        switchy_fs::sync::remove_file(&path).unwrap();
         // A dead socket is not automatically recoverable without lifecycle authority.
-        let stale =
-            std::os::unix::net::UnixListener::bind(bmux_socket_path::address(&path).unwrap())
-                .unwrap();
-        drop(stale);
+        drop(LocalIpcListener::bind(&endpoint).unwrap());
         assert!(LocalIpcListener::bind(&endpoint).is_err());
-        assert!(path.exists());
-        std::fs::remove_file(path).unwrap();
+        assert!(switchy_fs::exists(&path));
+        switchy_fs::sync::remove_file(path).unwrap();
     }
 
     #[cfg(unix)]
     #[switchy_async::test]
     async fn bind_preserves_files_and_symlinks() {
-        use std::os::unix::fs::symlink;
+        use switchy_fs::sync::symlink;
         let directory = PrivateTestDir::new();
         let path = directory.0.join("ipc.sock");
         let target = path.with_extension("target");
-        std::fs::write(&target, b"keep").unwrap();
-        std::fs::write(&path, b"keep").unwrap();
+        switchy_fs::sync::write(&target, b"keep").unwrap();
+        switchy_fs::sync::write(&path, b"keep").unwrap();
         assert!(LocalIpcListener::bind(&IpcEndpoint::unix_socket(&path)).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), b"keep");
-        std::fs::remove_file(&path).unwrap();
+        assert_eq!(switchy_fs::sync::read(&path).unwrap(), b"keep");
+        switchy_fs::sync::remove_file(&path).unwrap();
         symlink(&target, &path).unwrap();
         assert!(LocalIpcListener::bind(&IpcEndpoint::unix_socket(&path)).is_err());
         assert!(
-            std::fs::symlink_metadata(&path)
+            switchy_fs::sync::symlink_metadata(&path)
                 .unwrap()
-                .file_type()
                 .is_symlink()
         );
-        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
-        std::fs::remove_file(path).unwrap();
-        std::fs::remove_file(target).unwrap();
+        assert_eq!(switchy_fs::sync::read(&target).unwrap(), b"keep");
+        switchy_fs::sync::remove_file(path).unwrap();
+        switchy_fs::sync::remove_file(target).unwrap();
     }
 
-    #[cfg(windows)]
+    // A simulated machine has named pipes too.
+    #[cfg(any(windows, feature = "simulator"))]
     #[switchy_async::test]
     async fn named_pipe_bind_claims_exclusive_ownership_before_accept() {
         let endpoint =
@@ -1441,8 +1463,8 @@ mod tests {
         assert_eq!(response.kind, EnvelopeKind::Response);
 
         server_task.await.expect("server task should finish");
-        if socket_path.exists() {
-            std::fs::remove_file(&socket_path).expect("socket cleanup should succeed");
+        if switchy_fs::exists(&socket_path) {
+            switchy_fs::sync::remove_file(&socket_path).expect("socket cleanup should succeed");
         }
     }
 
@@ -1451,18 +1473,17 @@ mod tests {
     #[cfg(unix)]
     #[switchy_async::test]
     async fn over_long_socket_paths_bind_and_connect_in_place() {
-        use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
         let directory = PrivateTestDir::new();
         let parent = (0..4).fold(directory.0.clone(), |path, _| path.join("d".repeat(40)));
         let path = parent.join("ipc.sock");
         assert!(!bmux_socket_path::fits(&path));
         let endpoint = IpcEndpoint::unix_socket(&path);
         let listener = LocalIpcListener::bind(&endpoint).unwrap();
-        let metadata = std::fs::symlink_metadata(&path).unwrap();
-        assert!(metadata.file_type().is_socket());
-        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        let metadata = switchy_fs::sync::symlink_metadata(&path).unwrap();
+        assert!(metadata.is_socket());
+        assert_eq!(metadata.mode() & 0o777, 0o600);
         assert_eq!(
-            std::fs::metadata(&parent).unwrap().permissions().mode() & 0o777,
+            switchy_fs::sync::metadata(&parent).unwrap().mode() & 0o777,
             0o700
         );
         let client = LocalIpcStream::connect(&endpoint).await.unwrap();
@@ -1470,12 +1491,13 @@ mod tests {
         drop((client, accepted, listener));
         // The stale name is still refused, and removing it at the path frees it.
         assert!(LocalIpcListener::bind(&endpoint).is_err());
-        std::fs::remove_file(&path).unwrap();
+        switchy_fs::sync::remove_file(&path).unwrap();
         assert!(LocalIpcStream::connect(&endpoint).await.is_err());
         let _rebound = LocalIpcListener::bind(&endpoint).unwrap();
     }
 
-    #[cfg(windows)]
+    // A simulated machine has named pipes too.
+    #[cfg(any(windows, feature = "simulator"))]
     #[switchy_async::test]
     async fn windows_transport_roundtrip_between_client_and_server() {
         let pipe_name = format!(r"\\.\pipe\bmux-ipc-{}", Uuid::new_v4());
@@ -1520,6 +1542,8 @@ mod tests {
         server_task.await.expect("server task should finish");
     }
 
+    // Not in simulator builds: a simulated machine has endpoints of either kind.
+    #[cfg(not(feature = "simulator"))]
     #[switchy_async::test]
     async fn connect_rejects_wrong_transport_for_platform() {
         #[cfg(unix)]

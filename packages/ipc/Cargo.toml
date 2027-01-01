@@ -71,6 +71,7 @@ bmux_recording_protocol = { workspace = true }
 bmux_test_support       = { workspace = true }
 bmux_test_tmp           = { workspace = true }
 proptest                = { workspace = true }
+switchy_fs              = { workspace = true, features = ["std", "sync"] }
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]
