@@ -15,6 +15,7 @@ use bmux_plugin_ui_kit::control::{edit, one_line};
 use bmux_plugin_ui_kit::picker::{Part, Picker};
 use bmux_shaders_plugin_api::shaders_chosen_v1::Chosen;
 use bmux_shaders_plugin_api::shaders_late_types::SlowAnswer;
+use bmux_shaders_plugin_api::shaders_theme_v1::ThemeShader;
 use bmux_text_edit::TextEditBuffer;
 use switchy_async::sync::mpsc;
 
@@ -23,6 +24,7 @@ use super::mini::{self, Mini, Pictures, STYLES, style_index};
 use super::server::{FEWER_THEMES, OLDER, RESTART, Server};
 use super::view::{self, Frame};
 use crate::ThemeSelection;
+use crate::control_contract::appearance_origins_v1::Origins;
 use crate::control_contract::appearance_v1::{Borders, Colors, Draft, Line, LineChange};
 use crate::control_contract::appearance_v2::{Changes, Entry, Gallery};
 
@@ -47,6 +49,15 @@ pub enum Ask {
     Delete(String),
     /// Follow what the window draws while its effects are on show.
     Effects,
+}
+
+/// What there is to choose from.
+#[derive(Debug)]
+pub struct Offer {
+    pub gallery: Gallery,
+    /// The shaders the window has kept.
+    pub effects: Option<Chosen>,
+    pub origins: Origins,
 }
 
 /// A look, as the window shows it.
@@ -490,6 +501,7 @@ pub struct Screen {
     pub hidden: bool,
     pub look: Palette,
     pub gallery: Option<Arc<Gallery>>,
+    origins: Origins,
     /// What the window's server can do.
     pub server: Server,
     /// How to get a newer one.
@@ -526,6 +538,7 @@ impl Screen {
             hidden: false,
             look: Palette::default(),
             gallery: None,
+            origins: Origins::default(),
             server: Server::default(),
             restart: RESTART,
             notice: None,
@@ -566,9 +579,15 @@ impl Screen {
         self.watch_effects();
     }
 
-    /// Take what there is to choose from and the shaders the window has kept. The first time
-    /// after opening, the window's look is the one on show.
-    pub fn take(&mut self, gallery: Gallery, effects: Option<Chosen>, opened: bool) {
+    /// Take what there is to choose from. The first time after opening, the window's look is
+    /// the one on show.
+    pub fn take(&mut self, offer: Offer, opened: bool) {
+        let Offer {
+            gallery,
+            effects,
+            origins,
+        } = offer;
+        self.origins = origins;
         self.kept = Look::kept(
             &gallery.current.selection,
             gallery.changes.clone(),
@@ -603,6 +622,27 @@ impl Screen {
             .flat_map(|gallery| std::iter::once(&gallery.configured).chain(&gallery.themes))
     }
 
+    /// The package that a theme or a shader called `name` came in, as it calls itself.
+    pub fn package<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        let (id, _) = name.split_once('/')?;
+        let mut packages = self.origins.packages.iter();
+        let known = packages.find(|package| package.id == id);
+        Some(known.map_or(id, |package| &package.name))
+    }
+
+    /// The shaders that a theme brings.
+    pub fn brings(&self, theme: &str) -> &[ThemeShader] {
+        let mut looks = self.origins.looks.iter();
+        let look = looks.find(|look| look.theme == theme);
+        look.map_or(&[], |look| &look.shaders.stack)
+    }
+
+    /// Whether the window draws the shaders that the theme on show brings, and none chosen
+    /// instead.
+    pub const fn has_its_effects(&self) -> bool {
+        self.now.effects.is_none()
+    }
+
     pub fn is_favorite(&self, name: &str) -> bool {
         self.gallery
             .as_ref()
@@ -633,9 +673,10 @@ impl Screen {
                 let kind = |is, word: &'static str| if is { word } else { "" };
                 let light = Mini::of(entry, &Changes::default()).is_light();
                 let about = format!(
-                    "{} {} {} {} {} {} {}",
+                    "{} {} {} {} {} {} {} {}",
                     title(entry),
                     entry.name,
+                    self.package(&entry.name).unwrap_or_default(),
                     kind(entry.name.contains('/'), "installed"),
                     entry.description,
                     if light { "light" } else { "dark" },
@@ -814,7 +855,10 @@ impl Screen {
 
     /// The effects the search leaves.
     pub fn effect_cards(&self) -> Vec<usize> {
-        self.effects.cards(&self.words())
+        self.effects.cards(&self.words(), |look| {
+            let package = self.package(&look.shader).unwrap_or_default();
+            format!("{package} {}", look.shader)
+        })
     }
 
     /// The first row of their cards in sight. Until it is scrolled, the chosen card is.
@@ -1027,6 +1071,10 @@ impl Screen {
                 false
             }
             Command::Reset if self.section == Section::Effects => !self.effects.is_reset(),
+            Command::Reset if self.section == Section::Themes => {
+                !self.brings(&self.now.theme).is_empty()
+                    && (self.now.effects.is_some() || self.kept.effects.is_some())
+            }
             Command::Favorite | Command::Edit => {
                 self.editor.is_none() && chosen.is_some_and(|entry| !entry.name.is_empty())
             }
@@ -1086,6 +1134,17 @@ impl Screen {
             Command::Reset if self.section == Section::Effects => {
                 self.effects.reset();
                 self.now.effects = None;
+                self.preview();
+            }
+            Command::Reset if self.section == Section::Themes => {
+                // Between the theme's and those that were there before.
+                let effects = if self.has_its_effects() {
+                    self.kept.effects.clone()
+                } else {
+                    None
+                };
+                self.effects.start_from(effects.clone());
+                self.now.effects = effects;
                 self.preview();
             }
             Command::Reset => {
@@ -1560,7 +1619,7 @@ impl Screen {
             "f" => Command::Favorite,
             "e" => Command::Edit,
             "x" => Command::Delete,
-            "r" if self.section != Section::Themes => Command::Reset,
+            "r" => Command::Reset,
             "t" => {
                 self.now.window_only = !self.now.window_only;
                 return true;
@@ -1756,10 +1815,12 @@ pub fn title(entry: &Entry) -> String {
     if entry.name.is_empty() {
         return "Your configuration".to_owned();
     }
-    let name = entry
-        .name
-        .split_once('/')
-        .map_or(entry.name.as_str(), |(_, name)| name);
+    title_of(&entry.name)
+}
+
+/// The same for a theme's name alone.
+pub fn title_of(name: &str) -> String {
+    let name = name.split_once('/').map_or(name, |(_, name)| name);
     let mut shown = String::with_capacity(name.len());
     let mut start = true;
     for letter in name.chars() {

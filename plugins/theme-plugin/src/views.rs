@@ -15,6 +15,7 @@ use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations
 use bmux_shaders_plugin_api::shaders_chosen_v1::{self, Choice, Chosen};
 use bmux_shaders_plugin_api::shaders_theme_v1::{self, ThemeShaders};
 use control_contract::appearance_v2::Changes;
+use control_contract::provides::appearance_origins_v1::v1::AppearanceOriginsV1;
 use control_contract::provides::appearance_v1::v1::AppearanceV1;
 use control_contract::provides::appearance_v2::v1::AppearanceV2;
 use control_contract::provides::appearance_v3::v1::AppearanceV3;
@@ -410,6 +411,7 @@ impl Plugin for ThemePlugin {
             .provide::<dyn AppearanceV1>()
             .provide::<dyn AppearanceV2>()
             .provide::<dyn AppearanceV3>()
+            .provide::<dyn AppearanceOriginsV1>()
             // Each attachment keeps an instance for its panel.
             .extend::<presentation_v1::Point>()
             .commands::<dyn control_contract::Commands>()

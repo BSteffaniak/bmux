@@ -40,6 +40,15 @@ pub struct Located {
 }
 
 impl Located {
+    /// The name that means this shader whatever is installed later: the full one of a plugin's.
+    #[must_use]
+    pub fn lasting_name(&self) -> String {
+        match &self.source {
+            Source::Plugin(id) if !self.name.contains('/') => full_name(id, &self.name),
+            _ => self.name.clone(),
+        }
+    }
+
     /// Reads, checks and translates it.
     ///
     /// # Errors
@@ -380,6 +389,9 @@ mod tests {
         let plugin = |name: &str, id: &str| Some((name.to_owned(), Source::Plugin(id.to_owned())));
         assert_eq!(of("crt"), Some(("crt".into(), Source::BuiltIn)));
         assert_eq!(of("both"), plugin("both", "example.a"));
+        let lasting = catalog.find("both").unwrap().lasting_name();
+        assert_eq!(lasting, "example.a/both");
+        assert_eq!(catalog.find("bloom").unwrap().lasting_name(), "bloom");
         for (name, id) in [
             ("example.a/crt", "example.a"),
             ("example.b/crt", "example.b"),

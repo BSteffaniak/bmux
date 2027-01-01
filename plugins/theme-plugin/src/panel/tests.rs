@@ -7,9 +7,12 @@ use super::screen::*;
 use super::view::Frame;
 use super::*;
 use crate::ThemeSelection;
+use crate::control_contract::appearance_origins_v1::{Look as Brought, Origins, Package};
 use crate::control_contract::appearance_v1::{Borders, Colors, Line, LineChange};
-use crate::control_contract::appearance_v2::{Changes, Entry as Theme};
+use crate::control_contract::appearance_v2::{Changes, Entry as Theme, Gallery};
 use crate::control_contract::theme_control_v1::Snapshot;
+use bmux_shaders_plugin_api::shaders_chosen_v1::Chosen;
+use bmux_shaders_plugin_api::shaders_theme_v1::{ThemeShader, ThemeShaders};
 use bmux_shaders_plugin_api::shaders_types::{Entry, Parameter, ParameterKind};
 
 const NONE: AttachInputModifiers = AttachInputModifiers {
@@ -85,6 +88,14 @@ fn some_themes() -> Gallery {
     }
 }
 
+fn offer(gallery: Gallery) -> Offer {
+    Offer {
+        gallery,
+        effects: None,
+        origins: Origins::default(),
+    }
+}
+
 struct Test {
     screen: Screen,
     asked: mpsc::UnboundedReceiver<Ask>,
@@ -96,7 +107,7 @@ impl Test {
         let (asks, asked) = mpsc::unbounded_channel();
         let mut screen = Screen::new(asks);
         screen.show();
-        screen.take(some_themes(), None, true);
+        screen.take(offer(some_themes()), true);
         Self {
             screen,
             asked,
@@ -338,6 +349,88 @@ fn what_was_typed_before_the_themes_arrived_finds_them() {
 fn a_theme_of_a_package_shows_its_own_name() {
     let evening = theme("example.pack/late-evening", false);
     assert_eq!(title(&evening), "Late Evening");
+}
+
+/// Two packages with an "Evening" each, one of which brings a shader.
+fn evenings() -> Offer {
+    let mut gallery = some_themes();
+    let evenings = ["a.pack/evening", "b.pack/evening"];
+    gallery
+        .themes
+        .extend(evenings.map(|name| theme(name, false)));
+    let package = |id: &str, name: &str| Package {
+        id: id.to_owned(),
+        name: name.to_owned(),
+    };
+    Offer {
+        gallery,
+        effects: None,
+        origins: Origins {
+            packages: vec![package("a.pack", "Harbour"), package("b.pack", "Meadow")],
+            looks: vec![Brought {
+                theme: "b.pack/evening".to_owned(),
+                shaders: ThemeShaders {
+                    stack: vec![ThemeShader {
+                        shader: "b.pack/warm-light".to_owned(),
+                        ..ThemeShader::default()
+                    }],
+                },
+            }],
+        },
+    }
+}
+
+#[test]
+fn themes_of_packages_are_told_apart() {
+    let open = || {
+        let mut test = Test::new();
+        test.screen.take(evenings(), true);
+        test.screen.now.theme = "b.pack/evening".to_owned();
+        test
+    };
+    for size in [(160, 48), (120, 40), (80, 30)] {
+        let text = open().drawn(size);
+        for name in ["Harbour", "Meadow"] {
+            assert!(text.contains(name), "{size:?}: {text}");
+        }
+    }
+    let wide = open().drawn((160, 48));
+    assert!(wide.contains("from Meadow"), "{wide}");
+    assert!(wide.contains("Effects: Warm Light"), "{wide}");
+    let mut test = open();
+    test.press(&["m", "e", "a", "d", "o", "w"]);
+    let found: Vec<_> = test.screen.themes().iter().map(|one| &one.name).collect();
+    assert_eq!(found, ["b.pack/evening"]);
+    // One that the server says nothing about goes by its id.
+    assert_eq!(test.screen.package("c.pack/x"), Some("c.pack"));
+    assert_eq!(test.screen.package("aurora"), None);
+}
+
+#[test]
+fn a_themes_effects_or_ones_own() {
+    let mine = Chosen {
+        on: true,
+        ..Chosen::default()
+    };
+    let open = || {
+        let mut test = Test::new();
+        let offer = Offer {
+            effects: Some(mine.clone()),
+            ..evenings()
+        };
+        test.screen.take(offer, true);
+        assert!(!test.screen.can(Command::Reset), "aurora brings none");
+        test.screen.now.theme = "b.pack/evening".to_owned();
+        test
+    };
+    assert!(open().drawn((160, 48)).contains("not Warm Light"));
+    let mut test = open();
+    test.press(&["ctrl+r"]);
+    assert_eq!(test.last_shown().effects, None);
+    assert!(test.drawn((160, 48)).contains("With my effects"));
+    let mut test = open();
+    test.press(&["ctrl+r", "ctrl+r"]);
+    assert_eq!(test.last_shown().effects, Some(mine.clone()));
 }
 
 #[test]
@@ -743,10 +836,10 @@ fn an_older_server_says_so_and_what_it_can_do_stays() {
             assert_eq!(test.screen.editor.is_some(), server.has_borders());
         }
         let mut test = older(Server::Themes);
-        test.screen.take(some_themes(), None, true);
+        test.screen.take(offer(some_themes()), true);
         test.press(&["home"]);
         assert_eq!(test.screen.notice, None, "it makes room for the keys");
-        test.screen.take(some_themes(), None, true);
+        test.screen.take(offer(some_themes()), true);
         assert!(test.drawn(size).contains("More themes"), "{size:?}");
         let mut test = older(Server::Themes);
         test.press(&["tab", "tab", "down", "right", "delete", "ctrl+f", "ctrl+x"]);

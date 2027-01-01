@@ -13,7 +13,7 @@ pub fn all(catalog: &Catalog) -> Vec<Look> {
     found
         .filter_map(|shader| {
             let package = shader.load().ok()?;
-            Some(of(&shader.name, &package))
+            Some(of(&shader.lasting_name(), &package))
         })
         .flatten()
         .collect()

@@ -486,14 +486,42 @@ fn a_window_seen_again_forgets_its_old_picture_until_it_shows_what_it_missed() {
     assert!(absence.ends_with(output(9), at(20_010)));
 }
 
+#[test]
+fn a_look_for_a_whole_window_leaves_out_what_is_for_some_panes() {
+    use bmux_shaders_plugin_api::shaders_samples_v1::Sample;
+    use bmux_shaders_plugin_api::shaders_theme_v1::ThemeShader;
+    let mut shaders = shaders("");
+    shaders.samples.ask(vec![Sample {
+        picture: String::new(),
+        stack: Vec::new(),
+        whole: true,
+        cursor: None,
+    }]);
+    shaders.stale = true;
+    shaders.catch_up(Instant::now());
+    let library = shaders.library.as_ref().unwrap();
+    let is = |shader: &str, target: Option<&str>| {
+        let shelved = library.wait_for(shader, Duration::from_secs(30));
+        let package = shelved.package.unwrap();
+        let shader = ThemeShader {
+            shader: shader.to_owned(),
+            target: target.map(str::to_owned),
+            ..ThemeShader::default()
+        };
+        words::is_for_window(&shader, &package)
+    };
+    assert!(is("crt", None) && is("crt", Some("window")));
+    assert!(!is("crt", Some("focused-pane")) && !is("focus-dim", None));
+}
+
 /// A panel's samples stay out of the way of the window's own shaders.
 #[test]
 fn samples_are_off_with_the_shaders_and_after_a_failure() {
     use bmux_shaders_plugin_api::shaders_samples_v1::Sample;
     let sample = || Sample {
         picture: "00ff".to_owned(),
-        shader: "vignette".to_owned(),
-        preset: None,
+        stack: Vec::new(),
+        whole: false,
         cursor: None,
     };
     let asked = |configuration: &str| {

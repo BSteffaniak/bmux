@@ -140,7 +140,8 @@ impl Effects {
         self.start_from(chosen);
     }
 
-    fn start_from(&mut self, chosen: Option<Chosen>) {
+    /// Go on from the choice of another look.
+    pub fn start_from(&mut self, chosen: Option<Chosen>) {
         self.before = None;
         self.kept = chosen;
         self.learn();
@@ -248,16 +249,47 @@ impl Effects {
         self.looks.iter().position(same).map(|at| at + 1)
     }
 
+    /// Whether `name` means the shader of `look`. That of a package has its full name there, and
+    /// a command may have used the short one.
+    fn is_shader(&self, name: &str, look: &Look) -> bool {
+        if name == look.shader {
+            return true;
+        }
+        let ends = |look: &Look| {
+            look.shader
+                .split_once('/')
+                .is_some_and(|(_, own)| own == name)
+        };
+        // What is called so itself is meant first, then that of the first package.
+        ends(look)
+            && !self.looks.iter().any(|one| one.shader == name)
+            && self
+                .looks
+                .iter()
+                .find(|one| ends(one))
+                .is_some_and(|first| first.shader == look.shader)
+    }
+
+    fn is(&self, one: &ChosenShader, look: &Look) -> bool {
+        one.shader.preset == look.preset && self.is_shader(&one.shader.shader, look)
+    }
+
+    fn uses(&self, chosen: &Chosen, look: &Look) -> bool {
+        let mut stack = chosen.stack.iter();
+        chosen.on && stack.any(|one| one.enabled && self.is(one, look))
+    }
+
     /// The card of the first shader in use, else that of none.
     fn first_used(&self) -> usize {
         let stack = self.stack();
         (1..=self.looks.len())
-            .find(|at| self.look(*at).is_some_and(|look| uses(&stack, look)))
+            .find(|at| self.look(*at).is_some_and(|look| self.uses(&stack, look)))
             .unwrap_or(0)
     }
 
     /// The places of the cards that `words` leave.
-    pub fn cards(&self, words: &[String]) -> Vec<usize> {
+    /// `more` says what else there is to find of one.
+    pub fn cards(&self, words: &[String], more: impl Fn(&Look) -> String) -> Vec<usize> {
         (0..=self.looks.len())
             .filter(|at| {
                 let about = self.look(*at).map_or_else(
@@ -268,7 +300,8 @@ impl Effects {
                         } else {
                             "still"
                         };
-                        format!("{} {} {kind}", title(look), look.about).to_lowercase()
+                        format!("{} {} {kind} {}", title(look), look.about, more(look))
+                            .to_lowercase()
                     },
                 );
                 words.iter().all(|word| about.contains(word.as_str()))
@@ -296,7 +329,11 @@ impl Effects {
         }
         let mut chosen = self.stack();
         match self.look(self.at) {
-            Some(look) => put(&mut chosen, look),
+            Some(look) => {
+                let mut stack = chosen.stack.iter();
+                let same = stack.position(|one| self.is_shader(&one.shader.shader, look));
+                put(&mut chosen, look, same);
+            }
             None => chosen.stack.clear(),
         }
         Some(chosen)
@@ -313,7 +350,7 @@ impl Effects {
 
     /// Whether a card is part of the stack that was built.
     pub fn is_used(&self, look: &Look) -> bool {
-        uses(&self.stack(), look)
+        self.uses(&self.stack(), look)
     }
 
     pub const fn is_trying(&self) -> bool {
@@ -345,7 +382,7 @@ impl Effects {
         };
         if self.is_used(&look) {
             let mut chosen = self.stack();
-            chosen.stack.retain(|one| !is(one, &look));
+            chosen.stack.retain(|one| !self.is(one, &look));
             self.own = Some(chosen);
             self.at = 0;
         }
@@ -739,7 +776,7 @@ impl Effects {
         }
         // Those of the card under the cursor.
         if let Some(look) = self.look(self.at)
-            && let Some(at) = list.iter().position(|one| is(one, look))
+            && let Some(at) = list.iter().position(|one| self.is(one, look))
         {
             self.shader = at;
         }
@@ -903,16 +940,8 @@ fn place(shader: &ThemeShader) -> &str {
     shader.target.as_deref().unwrap_or("window")
 }
 
-fn is(one: &ChosenShader, look: &Look) -> bool {
-    one.shader.shader == look.shader && one.shader.preset == look.preset
-}
-
-fn uses(chosen: &Chosen, look: &Look) -> bool {
-    chosen.on && chosen.stack.iter().any(|one| one.enabled && is(one, look))
-}
-
-/// Draw `look` too, in place of the same shader with another preset.
-fn put(chosen: &mut Chosen, look: &Look) {
+/// Draw `look` too, in place of the shader at `same`, which is the same with another preset.
+fn put(chosen: &mut Chosen, look: &Look, same: Option<usize>) {
     chosen.on = true;
     let target = if fits(&look.targets, "window") {
         "window"
@@ -928,8 +957,7 @@ fn put(chosen: &mut Chosen, look: &Look) {
         },
         enabled: true,
     };
-    let same = |one: &&mut ChosenShader| one.shader.shader == look.shader;
-    match chosen.stack.iter_mut().find(same) {
+    match same.and_then(|at| chosen.stack.get_mut(at)) {
         Some(old) => {
             new.shader.target = old.shader.target.take();
             *old = new;
@@ -965,6 +993,8 @@ fn from_report(report: &Report) -> Chosen {
 
 /// A shader's or preset's name as it is shown.
 pub fn name(name: &str) -> String {
+    // The package it came in is told beside it.
+    let name = name.split_once('/').map_or(name, |(_, name)| name);
     let words = name.split(['-', '_', ' ']).filter(|word| !word.is_empty());
     let words: Vec<String> = words
         .map(|word| {
@@ -984,9 +1014,13 @@ pub fn name(name: &str) -> String {
 }
 
 pub fn title(look: &Look) -> String {
-    look.preset.as_ref().map_or_else(
-        || name(&look.shader),
-        |preset| format!("{} {}", name(&look.shader), name(preset)),
+    title_of(&look.shader, look.preset.as_deref())
+}
+
+pub fn title_of(shader: &str, preset: Option<&str>) -> String {
+    preset.map_or_else(
+        || name(shader),
+        |preset| format!("{} {}", name(shader), name(preset)),
     )
 }
 
@@ -1099,6 +1133,24 @@ mod tests {
         assert_eq!(names(effects.shown()), [amber, bloom.clone()]);
         effects.update(Msg::Add);
         assert_eq!(names(effects.shown()), [bloom]);
+    }
+
+    #[test]
+    fn a_packages_shader_is_known_by_its_short_name() {
+        let mut effects = effects(None, vec![entry("dusk", None)]);
+        effects.take_looks(vec![
+            look("a.pack/dusk", None),
+            look("a.pack/dusk", Some("late")),
+            look("b.pack/dusk", None),
+            look("crt", None),
+            look("c.pack/crt", None),
+        ]);
+        let used = |effects: &Effects, at| effects.is_used(effects.look(at).unwrap());
+        assert!(used(&effects, 1) && !used(&effects, 3));
+        effects.update(Msg::Card(2));
+        let late = ("a.pack/dusk".to_owned(), Some("late".to_owned()));
+        assert_eq!(names(effects.shown()), [late], "in its place");
+        assert!(!effects.is_shader("crt", &look("c.pack/crt", None)));
     }
 
     #[test]
@@ -1304,6 +1356,7 @@ mod tests {
         assert_eq!(card(""), "");
         assert_eq!(title(&look("crt", Some("vt220"))), "CRT VT220");
         assert_eq!(title(&look("focus-dim", None)), "Focus Dim");
+        assert_eq!(title(&look("example.pack/dusk", None)), "Dusk");
         assert_eq!(cost(&entry("crt", None)), Some(0.42));
         assert_eq!(cost(&Entry::default()), None);
     }

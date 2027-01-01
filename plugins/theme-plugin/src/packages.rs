@@ -13,11 +13,16 @@ use bmux_plugin_sdk::HostConnectionInfo;
 use bmux_toml::{Table, Value};
 use switchy_log::warn;
 
+use crate::control_contract::appearance_origins_v1::Package;
+
 use super::{ThemeCatalogEntry, ThemeConfig, config_paths_from_connection, shaders};
 
 const THEMES: &str = "themes";
 const SHADERS: &str = "shaders";
 const DECORATION: &str = "bmux.decoration";
+
+/// Letters of a package's name that are shown.
+const LONGEST_NAME: usize = 48;
 
 /// More than any theme needs.
 const MOST_BYTES: u64 = 256 * 1024;
@@ -66,6 +71,46 @@ pub fn text(connection: &HostConnectionInfo, id: &str) -> Option<Result<String, 
         let (table, _) = theme_file(&package, name, &shaders_in(&package.directory))?;
         bmux_toml::to_string(&table).map_err(|error| error.to_string())
     })
+}
+
+/// The installed packages, with names that people can tell apart.
+pub fn origins(connection: &HostConnectionInfo) -> Vec<Package> {
+    let packages = installed(connection).into_iter();
+    distinct(
+        packages
+            .map(|package| Package {
+                name: readable(&package.declaration),
+                id: package.plugin_id,
+            })
+            .collect(),
+    )
+}
+
+/// What a package calls itself, on one line and not too long.
+fn readable(declaration: &str) -> String {
+    let table: Table = bmux_toml::from_str(declaration).unwrap_or_default();
+    let name = table.get("name").and_then(Value::as_str).unwrap_or("");
+    let words: Vec<&str> = name
+        .split(|letter: char| letter.is_whitespace() || letter.is_control())
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.join(" ").chars().take(LONGEST_NAME).collect()
+}
+
+/// Puts the id where there is no name, and behind one that several have.
+fn distinct(mut packages: Vec<Package>) -> Vec<Package> {
+    let mut times: BTreeMap<String, usize> = BTreeMap::new();
+    for package in &packages {
+        *times.entry(package.name.to_lowercase()).or_default() += 1;
+    }
+    for package in &mut packages {
+        if package.name.is_empty() {
+            package.name.clone_from(&package.id);
+        } else if times[&package.name.to_lowercase()] > 1 {
+            package.name = format!("{} ({})", package.name, package.id);
+        }
+    }
+    packages
 }
 
 fn installed(connection: &HostConnectionInfo) -> Vec<InstalledResources> {
@@ -376,6 +421,32 @@ mod tests {
         refused(&[declaration, other], &["other.pack/rain", "dependencies"]);
         let needs = "id = \"example.pack\"\n[[dependencies]]\nplugin_id = \"other.pack\"\n";
         assert_eq!(checked(&[("plugin.toml", needs), other]), Ok(()));
+    }
+
+    #[test]
+    fn packages_are_told_apart_by_name() {
+        let package = |id: &str, declaration: &str| Package {
+            id: id.to_owned(),
+            name: readable(declaration),
+        };
+        let shown = distinct(vec![
+            package("a.dusk", "name = \"Dusk\""),
+            package("b.dusk", "name = \" dusk\\n \""),
+            package("c.pack", "name = \"Two\\u001b[1m  words\""),
+            package("d.pack", "version = \"1\""),
+            package("e.pack", "no toml"),
+        ]);
+        let names: Vec<&str> = shown.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Dusk (a.dusk)",
+                "dusk (b.dusk)",
+                "Two [1m words",
+                "d.pack",
+                "e.pack"
+            ]
+        );
     }
 
     #[test]

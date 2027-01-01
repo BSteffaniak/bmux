@@ -22,5 +22,6 @@ bmux plugin install example.shader_pack
 bmux shaders use dusk
 ```
 
-The theme is `example.shader_pack/evening` in the gallery (`bmux theme pick`). It works in any terminal;
+The theme is "Evening" from "Example shaders" in the gallery (`bmux theme pick`), and
+`example.shader_pack/evening` in the configuration. It works in any terminal;
 the light is drawn by bterm.

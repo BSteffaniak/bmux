@@ -280,6 +280,28 @@ interface appearance-v3 {
     command keep(token: u64, look: look, window-only: bool) -> result<theme-control-v1.snapshot, string>;
 }
 
+// What the gallery does not say about the themes in it.
+@capability(THEME_CONTROL)
+@access(manage)
+interface appearance-origins-v1 {
+    // An installed package without program code. Its themes and shaders are called ID/NAME.
+    record package {
+        id: string,
+        // As it calls itself, and unlike any other's.
+        name: string,
+    }
+
+    record look { theme: string, shaders: shaders.theme-shaders }
+
+    record origins {
+        @default packages: list<package>,
+        // The themes that bring shaders. The name is empty for what the configuration names.
+        @default looks: list<look>,
+    }
+
+    @access(observe) command origins() -> result<origins, string>;
+}
+
 /// What `bmux.theme` provides to and requires from the host and other plugins.
 world theme {
     provide theme-state;
@@ -288,6 +310,7 @@ world theme {
     provide appearance-v1;
     provide appearance-v2;
     provide appearance-v3;
+    provide appearance-origins-v1;
     // Keys and the pointer on the panel in each attached client.
     provide capability bmux.theme.panel;
     require capability bmux.storage;

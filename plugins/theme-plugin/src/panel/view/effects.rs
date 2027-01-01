@@ -9,14 +9,15 @@ use bmux_plugin_ui_kit::slider;
 use bmux_plugin_ui_kit::text::{fit, width, wrap};
 use bmux_plugin_ui_kit::{Paint, Palette, hover, kept_hover, on};
 use bmux_presentation_scene::StateStyle;
+use bmux_shaders_plugin_api::shaders_theme_v1::ThemeShader;
 use bmux_shaders_plugin_api::shaders_types::ParameterKind;
 use bmux_shaders_plugin_api::shaders_watch_v1::Look;
 
 use super::super::effects::knob::{self, Part};
 use super::super::effects::{self, Effects, LATE, MOVES, Msg as Act, Row};
-use super::super::mini::Mini;
+use super::super::mini::{Mini, Over};
 use super::super::screen::{Command, Msg, Screen};
-use super::{Frame, OLDER, Parts, RING, Size, say, sharp_card};
+use super::{Frame, OLDER, Parts, RING, Size, came_with, say, sharp_card, titled};
 
 const LABEL: u16 = 20;
 
@@ -94,11 +95,22 @@ fn cards(screen: &Screen, look: &Palette, frame: &Frame, parts: &mut Parts) -> O
         parts.push((cells, card(screen, look, frame, (at, mini.as_ref()))));
         if let Some(mut mini) = mini {
             let shown = screen.effects.look(at);
+            let stack = shown.map(|shown| {
+                [ThemeShader {
+                    shader: shown.shader.clone(),
+                    preset: shown.preset.clone(),
+                    ..ThemeShader::default()
+                }]
+            });
             if let Some(shown) = shown {
                 // Two effects make two pictures.
                 named(shown).clone_into(&mut mini.name);
             }
-            sharp_card(screen, &mini, (cells, frame.card), shown, parts);
+            let over = stack.as_ref().map(|stack| Over {
+                stack,
+                whole: false,
+            });
+            sharp_card(screen, &mini, (cells, frame.card), over, parts);
         }
     }
     let bar = Rect::new(
@@ -165,16 +177,24 @@ fn card(
     };
     let title = shown.map_or_else(|| "No effects".to_owned(), effects::title);
     let name = on(if chosen { look.fg } else { look.muted }, bg);
-    out.text_to(
+    let x = out.text_to(
         x,
         y,
         end,
         &format!(" {title} "),
         if chosen { name.bold() } else { name },
     );
+    let package = shown.and_then(|shown| screen.package(&shown.shader));
+    came_with(&mut out, (x, end, y), package, look);
     out.done()
         .hover(StateStyle::swap(on(bg, bg), on(look.line, bg)))
-        .key(format!("effect-{title}"))
+        .key(shown.map_or_else(
+            || "effect-none".to_owned(),
+            |shown| {
+                let preset = shown.preset.as_deref().unwrap_or_default();
+                format!("effect-{}-{preset}", shown.shader)
+            },
+        ))
         .on_click(Msg::Effects(Act::Card(at)))
         .on_double_click(Msg::Effects(Act::Use(at)))
         .on_scroll(|up| Msg::Effects(Act::Scroll(up)))
@@ -613,7 +633,8 @@ pub fn about(screen: &Screen, look: &Palette, at: Rect, parts: &mut Parts) -> u1
     let shown = effects.look(effects.at()).filter(|_| !effects.tuning);
     if !effects.tuning {
         let title = shown.map_or_else(|| "No effects".to_owned(), effects::title);
-        out.text_to(0, y, at.w, &title, on(look.fg, bg).bold());
+        let package = shown.and_then(|shown| screen.package(&shown.shader));
+        titled(&mut out, y, (0, at.w), (&title, package), look);
         y += 1;
         let about = shown.map_or("Everything is drawn as it is", |shown| shown.about.as_str());
         for line in wrap(about, at.w).into_iter().take(3) {

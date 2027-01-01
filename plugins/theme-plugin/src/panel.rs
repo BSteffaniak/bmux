@@ -32,7 +32,6 @@ use bmux_plugin_sdk::PluginHostServices;
 use bmux_plugin_sdk::rt::time::sleep;
 use bmux_plugin_ui::{Mount, MountedUi, UiHandle};
 use bmux_plugin_ui_kit::Palette;
-use bmux_shaders_plugin_api::shaders_chosen_v1::Chosen;
 use bmux_shaders_plugin_api::shaders_late_types::{Late, SlowAnswer};
 use bmux_shaders_plugin_api::shaders_samples_v1;
 use bmux_shaders_plugin_api::shaders_types::Report;
@@ -44,7 +43,6 @@ use switchy_thread::sync::Mutex;
 use switchy_uuid::Uuid;
 
 use crate::control_contract::appearance_v1::client as themes;
-use crate::control_contract::appearance_v2::Gallery;
 use crate::control_contract::appearance_v3;
 use crate::control_contract::theme_control_v1::client as control;
 use crate::{
@@ -54,7 +52,8 @@ use crate::{
 use mini::Pictures;
 pub use screen::Look;
 pub use screen::Section;
-use screen::{Ask, Screen};
+pub use screen::title_of;
+use screen::{Ask, Offer, Screen};
 use server::text;
 pub use server::{Server, text_in_shell};
 
@@ -545,8 +544,8 @@ impl Work {
             }
             if self.opened.is_some() {
                 match self.gallery().await {
-                    Ok((gallery, effects)) => self.screen.update(|screen| {
-                        screen.take(gallery, effects, true);
+                    Ok(offer) => self.screen.update(|screen| {
+                        screen.take(offer, true);
                         // To be seen, if only the window is looked at.
                         screen.hidden = false;
                         screen.tell("Connected again, with the look from before", false);
@@ -591,9 +590,8 @@ impl Work {
         self.window = None;
         self.look_after_window().await;
         match self.gallery().await {
-            Ok((gallery, effects)) => {
-                self.screen
-                    .update(|screen| screen.take(gallery, effects, true));
+            Ok(offer) => {
+                self.screen.update(|screen| screen.take(offer, true));
             }
             Err(error) => self.fail(error),
         }
@@ -602,21 +600,24 @@ impl Work {
         }
     }
 
-    /// The gallery, and the shaders the window has kept.
-    async fn gallery(&self) -> Result<(Gallery, Option<Chosen>), String> {
+    async fn gallery(&self) -> Result<Offer, String> {
         let inputs = &self.opened.as_ref().ok_or("the panel is closed")?.inputs;
         let mut control = self.control()?;
         let gallery = server::gallery(&mut control, self.server, inputs).await?;
         let (window, _) = server::window(&mut control).await?;
-        Ok((gallery, window.look.effects))
+        let origins = server::origins(&mut control, self.server).await;
+        Ok(Offer {
+            gallery,
+            effects: window.look.effects,
+            origins,
+        })
     }
 
     /// Read the gallery again, leaving the look on show.
     async fn read(&self) {
         match self.gallery().await {
-            Ok((gallery, effects)) => {
-                self.screen
-                    .update(|screen| screen.take(gallery, effects, false));
+            Ok(offer) => {
+                self.screen.update(|screen| screen.take(offer, false));
             }
             Err(error) => self.fail(error),
         }

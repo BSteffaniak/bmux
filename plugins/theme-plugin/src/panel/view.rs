@@ -11,9 +11,8 @@ use bmux_plugin_ui_kit::picker::readability;
 use bmux_plugin_ui_kit::text::{fit, width, wrap};
 use bmux_plugin_ui_kit::{Paint, Palette, Placed, hover, kept_hover, on};
 use bmux_presentation_scene::{StateStyle, scene::Anchor, scene::Insets, scene::OverlayArea};
-use bmux_shaders_plugin_api::shaders_watch_v1::Look;
 
-use super::mini::{Mini, STYLES, frame, readable};
+use super::mini::{Mini, Over, STYLES, frame, readable};
 use super::screen::{
     AXES, Command, Dialog, Editor, Filter, Msg, Pane, Picking, Question, Role, Row, SETTINGS,
     Screen, Section, Spot, title, window,
@@ -30,6 +29,8 @@ const fn few(count: usize) -> u16 {
 
 /// The cells of a card's ring.
 const RING: u16 = 2;
+/// Fewer cells say nothing about the package that something came in.
+const LEAST_PACKAGE: u16 = 6;
 /// Cells of a setting's name.
 const LABEL: u16 = 12;
 
@@ -479,7 +480,12 @@ fn gallery(
         let mini = Mini::of(entry, &screen.now.changes);
         let card = draw_card(screen, look, frame, (at, entry, &mini), chosen);
         parts.push((cells, card));
-        sharp_card(screen, &mini, (cells, frame.card), None, parts);
+        let brought = screen.brings(&entry.name);
+        let over = (!brought.is_empty()).then_some(Over {
+            stack: brought,
+            whole: true,
+        });
+        sharp_card(screen, &mini, (cells, frame.card), over, parts);
     }
     let area = Rect::new(
         frame.body.x + frame.body.w - 1,
@@ -538,13 +544,23 @@ fn sharp_card(
     screen: &Screen,
     mini: &Mini,
     (cells, size): (Rect, (u16, u16)),
-    look: Option<&Look>,
+    look: Option<Over<'_>>,
     parts: &mut Parts,
 ) {
     let high = size.1.min(cells.h.saturating_sub(1));
     if let Some(draw) = screen.pictures.of(mini, size, look) {
         let at = Rect::new(cells.x + 1, cells.y + 1, size.0, high);
         parts.push((at, Element::picture(draw)));
+    }
+}
+
+/// The package that a card's theme or effect came in, from `x` to `end` behind its name:
+/// several may each have an "Evening".
+fn came_with(out: &mut Paint, (x, end, y): (u16, u16, u16), package: Option<&str>, look: &Palette) {
+    if let Some(package) = package
+        && x + LEAST_PACKAGE < end
+    {
+        out.text_to(x, y, end, &format!("{package} "), on(look.faint, look.bg));
     }
 }
 
@@ -583,13 +599,14 @@ fn draw_card(
         x = out.text(x, y, " ●", on(look.accent, bg));
     }
     let name = on(if chosen { look.fg } else { look.muted }, bg);
-    out.text_to(
+    let x = out.text_to(
         x,
         y,
         end,
         &format!(" {} ", title(entry)),
         if chosen { name.bold() } else { name },
     );
+    came_with(&mut out, (x, end, y), screen.package(&entry.name), look);
     out.done()
         .hover(StateStyle::swap(still, on(look.line, bg)))
         .key(format!("theme-{}", entry.name))
@@ -683,7 +700,7 @@ fn stage(screen: &Screen, look: &Palette, at: Rect, size: Size, parts: &mut Part
         place_buttons(&some, &places, look, row, parts);
         return;
     }
-    name_line(&mut out, y, inside.w, (screen.is_kept(entry), entry), look);
+    name_line(&mut out, y, inside.w, (screen, entry), look);
     y += 1;
     let about = if entry.name.is_empty() {
         "What your configuration file names"
@@ -694,13 +711,8 @@ fn stage(screen: &Screen, look: &Palette, at: Rect, size: Size, parts: &mut Part
         out.text_to(0, y, inside.w, about, on(look.muted, bg));
         y += 1;
     }
-    if entry.animated || entry.effects {
-        let what = if entry.animated {
-            "✦ Borders that move"
-        } else {
-            "✦ Has effects"
-        };
-        out.text(0, y, what, on(look.accent, bg));
+    if let Some(what) = specials(screen, entry) {
+        out.text_to(0, y, inside.w, &what, on(look.accent, bg));
         y += 1;
     }
     y += 1;
@@ -746,9 +758,9 @@ fn stage(screen: &Screen, look: &Palette, at: Rect, size: Size, parts: &mut Part
 }
 
 /// The name of a theme, marked when it is the kept one, and whose it is.
-fn name_line(out: &mut Paint, y: u16, w: u16, (kept, entry): (bool, &Entry), look: &Palette) {
+fn name_line(out: &mut Paint, y: u16, w: u16, (screen, entry): (&Screen, &Entry), look: &Palette) {
     let bg = look.raised;
-    let x = if kept {
+    let x = if screen.is_kept(entry) {
         out.text(0, y, "● ", on(look.accent, bg))
     } else {
         0
@@ -757,8 +769,9 @@ fn name_line(out: &mut Paint, y: u16, w: u16, (kept, entry): (bool, &Entry), loo
         ""
     } else if entry.own {
         "yours"
-    } else if entry.name.contains('/') {
-        "installed"
+    } else if let Some(package) = screen.package(&entry.name) {
+        titled(out, y, (x, w), (&title(entry), Some(package)), look);
+        return;
     } else {
         "built in"
     };
@@ -770,6 +783,49 @@ fn name_line(out: &mut Paint, y: u16, w: u16, (kept, entry): (bool, &Entry), loo
         &title(entry),
         on(look.fg, bg).bold(),
     );
+}
+
+/// A name from `x` to `w`, and behind it the package it came in.
+fn titled(
+    out: &mut Paint,
+    y: u16,
+    (x, w): (u16, u16),
+    (title, package): (&str, Option<&str>),
+    look: &Palette,
+) {
+    let bg = look.raised;
+    let end = out.text_to(x, y, w, title, on(look.fg, bg).bold());
+    if let Some(package) = package
+        && end + LEAST_PACKAGE < w
+    {
+        let from = fit(&format!("from {package}"), w - end - 2);
+        out.text_before(w, y, &from, on(look.faint, bg));
+    }
+}
+
+/// What a theme has besides colors.
+fn specials(screen: &Screen, entry: &Entry) -> Option<String> {
+    let brought: Vec<String> = screen
+        .brings(&entry.name)
+        .iter()
+        .map(|one| super::effects::title_of(&one.shader, one.preset.as_deref()))
+        .collect();
+    if brought.is_empty() {
+        let what = if entry.animated {
+            "✦ Borders that move"
+        } else {
+            "✦ Has effects"
+        };
+        return (entry.animated || entry.effects).then(|| what.to_owned());
+    }
+    let brought = brought.join(", ");
+    Some(if screen.has_its_effects() {
+        let no_shaders = screen.effects.asked && !screen.effects.possible();
+        let place = if no_shaders { " in Bterm" } else { "" };
+        format!("✦ Effects{place}: {brought}")
+    } else {
+        format!("✦ Your own effects, not {brought}")
+    })
 }
 
 /// The colors that say most about a look.
@@ -850,6 +906,14 @@ fn actions(screen: &Screen, entry: &Entry) -> Vec<Button<Msg>> {
             ));
         }
         return some;
+    }
+    if screen.can(Command::Reset) {
+        let label = if screen.has_its_effects() {
+            "With my effects"
+        } else {
+            "With its effects"
+        };
+        some.push(Button::new(label, "^R", Msg::Do(Command::Reset)));
     }
     if screen.can(Command::Favorite) {
         let label = if screen.is_favorite(&entry.name) {

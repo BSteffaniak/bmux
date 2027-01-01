@@ -11,6 +11,8 @@ use bmux_plugin_sdk::{HostConnectionInfo, HostEventSubscription, PluginHostServi
 use bmux_tab_bar_plugin_api::notifications;
 use bmux_tab_bar_plugin_api::status_items_list::Severity;
 
+use crate::panel::title_of;
+
 use super::{ThemePlugin, ThemeSelection, View, packages};
 
 /// How long a notice stays.
@@ -41,18 +43,21 @@ impl ThemePlugin {
 
 async fn watch(host: PluginHostServices, connection: HostConnectionInfo, views: Views) {
     let mut told = BTreeSet::new();
+    // Also of those that are gone.
+    let mut known = BTreeMap::new();
     while let Some(mut changes) = marketplace(&host).await {
         while changes.next().await.is_some() {
             let used = used(&views).await;
             let connection = connection.clone();
-            let gone = bmux_plugin_sdk::rt::spawn_blocking(move || {
+            let (gone, packages) = bmux_plugin_sdk::rt::spawn_blocking(move || {
                 let there = packages::names(&connection);
-                left_behind(used, &there)
+                (left_behind(used, &there), packages::origins(&connection))
             })
             .await
             .unwrap_or_default();
+            known.extend(packages.into_iter().map(|one| (one.id, one.name)));
             for name in gone.difference(&told) {
-                tell(&host, name).await;
+                tell(&host, name, &known).await;
             }
             told = gone;
         }
@@ -95,8 +100,10 @@ fn left_behind(used: Vec<ThemeSelection>, there: &BTreeSet<String>) -> BTreeSet<
         .collect()
 }
 
-async fn tell(host: &PluginHostServices, name: &str) {
+async fn tell(host: &PluginHostServices, name: &str, known: &BTreeMap<String, String>) {
     let (package, theme) = name.split_once('/').unwrap_or(("", name));
+    let package = known.get(package).map_or(package, String::as_str);
+    let theme = title_of(theme);
     let told = notifications::v1::Client::remote(host.clone())
         .notify(
             format!("Theme {theme} was removed"),

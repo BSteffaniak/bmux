@@ -11,7 +11,7 @@ use bmux_presentation_scene::picture::PictureDraw;
 use bmux_scene_protocol::glyphs::{BorderGlyphSet, border_glyphs_corners};
 use bmux_scene_protocol::scene_protocol::BorderGlyphs;
 use bmux_shaders_plugin_api::shaders_samples_v1::{Cell, Sample, Samples};
-use bmux_shaders_plugin_api::shaders_watch_v1::Look;
+use bmux_shaders_plugin_api::shaders_theme_v1::ThemeShader;
 
 use crate::control_contract::appearance_v1::{Borders, Colors, Line, LineChange};
 use crate::control_contract::appearance_v2::{Changes, Entry};
@@ -505,6 +505,14 @@ const FINER: u16 = 2;
 /// Pictures kept, more than one screen of cards has.
 const KEPT: usize = 48;
 
+/// Shaders over a small window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Over<'a> {
+    pub stack: &'a [ThemeShader],
+    /// It is a window's look, not one shader to be seen.
+    pub whole: bool,
+}
+
 #[derive(Debug)]
 struct Picture {
     mini: Mini,
@@ -515,7 +523,7 @@ struct Picture {
 }
 
 impl Picture {
-    fn new(mini: &Mini, (w, h): (u16, u16), look: Option<&Look>) -> Option<Self> {
+    fn new(mini: &Mini, (w, h): (u16, u16), look: Option<Over<'_>>) -> Option<Self> {
         let whole = Rect::new(0, 0, w * FINER, h * FINER);
         let mut out = Paint::new();
         mini.draw(&mut out, whole);
@@ -525,8 +533,8 @@ impl Picture {
             let place = out.find(whole, |cell| cell.style == cursor);
             Sample {
                 picture: shown_as(&draw.id).id.as_str().to_owned(),
-                shader: look.shader.clone(),
-                preset: look.preset.clone(),
+                stack: look.stack.to_vec(),
+                whole: look.whole,
                 cursor: place.map(|(x, y)| Cell { x, y }),
             }
         });
@@ -538,12 +546,11 @@ impl Picture {
         })
     }
 
-    fn has(&self, look: Option<&Look>) -> bool {
-        match (&self.look, look) {
-            (None, None) => true,
-            (Some(own), Some(look)) => (&own.shader, &own.preset) == (&look.shader, &look.preset),
-            _ => false,
-        }
+    fn has(&self, look: Option<Over<'_>>) -> bool {
+        self.look.as_ref().map(|own| Over {
+            stack: &own.stack,
+            whole: own.whole,
+        }) == look
     }
 }
 
@@ -567,7 +574,7 @@ impl Pictures {
 
     /// `mini` over an element of `w` by `h` cells, in pixels, and `look` over it. Two looks
     /// need two pictures: a look goes wherever its picture is.
-    pub fn of(&self, mini: &Mini, size: (u16, u16), look: Option<&Look>) -> Option<PictureDraw> {
+    pub fn of(&self, mini: &Mini, size: (u16, u16), look: Option<Over<'_>>) -> Option<PictureDraw> {
         let mut kept = self.kept.borrow_mut();
         let found = kept
             .iter()
@@ -643,14 +650,6 @@ mod tests {
             name: tab.to_owned(),
             ..Mini::of(&theme("one", false), &Changes::default())
         };
-        let look = |shader: &str| Look {
-            shader: shader.to_owned(),
-            preset: None,
-            about: String::new(),
-            targets: Vec::new(),
-            moving: false,
-            tint: String::new(),
-        };
         let cells = |draw: &PictureDraw| draw.picture.clone().expect("cells");
 
         let plain = pictures.of(&mini("code"), (26, 8), None).expect("one");
@@ -658,9 +657,16 @@ mod tests {
         assert_eq!((plain.shown.len(), cells(&plain).cells.len()), (8, 52 * 16));
         assert_eq!(news(), Vec::<Vec<Sample>>::new(), "it has no look");
 
-        let crt = look("crt");
-        let one = pictures.of(&mini("crt"), (26, 8), Some(&crt)).expect("one");
-        let same = pictures.of(&mini("crt"), (26, 8), Some(&crt)).expect("one");
+        let stack = [ThemeShader {
+            shader: "crt".to_owned(),
+            ..ThemeShader::default()
+        }];
+        let crt = Over {
+            stack: &stack,
+            whole: false,
+        };
+        let one = pictures.of(&mini("crt"), (26, 8), Some(crt)).expect("one");
+        let same = pictures.of(&mini("crt"), (26, 8), Some(crt)).expect("one");
         assert!(std::sync::Arc::ptr_eq(&cells(&one), &cells(&same)));
         assert_ne!(one.id, plain.id);
         let first = news();
@@ -674,7 +680,7 @@ mod tests {
             pictures.of(&mini(&at.to_string()), (26, 8), None);
         }
         assert_eq!(pictures.kept.borrow().len(), KEPT);
-        pictures.of(&mini("crt"), (26, 8), Some(&crt));
+        pictures.of(&mini("crt"), (26, 8), Some(crt));
         news();
         pictures.clear();
         assert_eq!(news(), [Vec::new()], "closed: none");

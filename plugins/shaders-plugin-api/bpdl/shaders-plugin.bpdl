@@ -235,8 +235,10 @@ interface shaders-samples-v1 {
         /// The content identity of the picture, in hexadecimal. The look is drawn wherever the
         /// window shows that picture.
         picture: string,
-        shader: string,
-        preset: string?,
+        /// The first is drawn first, the others over it.
+        stack: list<shaders-theme-v1.theme-shader>,
+        /// The picture is that of a whole window: shaders for some of its panes are left out.
+        whole: bool,
         /// Where a cursor is painted in the picture, for shaders that follow it.
         cursor: cell?,
     }

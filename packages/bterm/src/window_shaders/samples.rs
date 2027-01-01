@@ -10,25 +10,26 @@ use bmux_render_shaders::{FrameUniforms, ParameterValues, ShaderPackage, TargetK
 use bmux_shader_control::{Library, ShaderConfiguration};
 use bmux_shader_graph::{Build, Compiler, Program, Rect as Pixels, Target};
 use bmux_shaders_plugin_api::shaders_samples_v1::{Cell, Sample};
+use bmux_shaders_plugin_api::shaders_theme_v1::ThemeShader;
 use bmux_tui::geometry::Rect;
 use bmux_tui::native_picture::NativePicture;
 use bterm_native_renderer::{ShaderChain, ShaderEffect};
 
-use super::{pixels, whole};
+use super::{pixels, whole, words};
 
 /// The time they are all seen at: long after the window opened.
 const NOW: f32 = 100.0;
 /// What only shows for a moment after something happened is caught in the middle of it.
 const JUST_NOW: f32 = NOW - 0.05;
-/// The number of each: none that the window's own shaders have.
+/// The number of the first in a stack, those of the others are below: none that the window's own
+/// shaders have.
 const SAMPLE: u64 = u64::MAX;
 /// How far the cursor came from, in cells.
 const JUMP: [f32; 2] = [14.0, 5.0];
 
-/// A look that can be drawn.
+/// A look that can be drawn, the first shader first.
 struct Ready {
-    program: Arc<Program>,
-    values: Arc<ParameterValues>,
+    stack: Vec<(Arc<Program>, Arc<ParameterValues>)>,
     cursor: Option<Cell>,
 }
 
@@ -73,6 +74,20 @@ impl Samples {
         std::mem::replace(&mut self.drawn, false)
     }
 
+    /// The shaders of `sample` that are read and can be drawn, with what it says of them.
+    fn stack<'a>(
+        &'a self,
+        sample: &'a Sample,
+        library: &'a Library,
+    ) -> impl Iterator<Item = (&'a ThemeShader, Arc<ShaderPackage>)> {
+        sample.stack.iter().filter_map(|shader| {
+            let package = library.get(&shader.shader).package?;
+            let is_drawn = (!self.simple || package.passes.len() == 1)
+                && (!sample.whole || words::is_for_window(shader, &package));
+            is_drawn.then_some((shader, package))
+        })
+    }
+
     /// The shaders to build for them, as far as they are read.
     pub fn packages(&self, library: &Library) -> Vec<Arc<ShaderPackage>> {
         if self.is_empty() {
@@ -80,13 +95,13 @@ impl Samples {
         }
         self.asked
             .iter()
-            .filter_map(|sample| library.get(&sample.shader).package)
-            .filter(|package| !self.simple || package.passes.len() == 1)
+            .flat_map(|sample| self.stack(sample, library))
+            .map(|(_, package)| package)
             .collect()
     }
 
-    /// Takes what is read and built by now. One that is not, or cannot be, leaves its picture as
-    /// it is.
+    /// Takes what is read and built by now. A picture stays as it is while something for it is
+    /// being built; what cannot be built is left out.
     pub fn prepare(&mut self, library: Option<&Library>, compiler: Option<&Compiler>) {
         self.ready.clear();
         let Some((library, compiler)) = library.zip(compiler) else {
@@ -95,23 +110,24 @@ impl Samples {
         if self.is_empty() {
             return;
         }
-        for sample in &self.asked {
-            let Some(package) = library.get(&sample.shader).package else {
-                continue;
-            };
-            if self.simple && package.passes.len() > 1 {
-                continue;
+        let ready = self.asked.iter().filter_map(|sample| {
+            let mut stack = Vec::new();
+            for (shader, package) in self.stack(sample, library) {
+                match compiler.program(&package) {
+                    Build::Ready(program) => {
+                        let values = words::values(shader);
+                        let (values, _) = package.values(shader.preset.as_deref(), &values, false);
+                        stack.push((program, Arc::new(values)));
+                    }
+                    Build::Pending => return None,
+                    Build::Failed(_) => {}
+                }
             }
-            if let Build::Ready(program) = compiler.program(&package) {
-                let (values, _) = package.values(sample.preset.as_deref(), &BTreeMap::new(), false);
-                let ready = Ready {
-                    program,
-                    values: Arc::new(values),
-                    cursor: sample.cursor.clone(),
-                };
-                self.ready.insert(sample.picture.clone(), ready);
-            }
-        }
+            let cursor = sample.cursor.clone();
+            let ready = Ready { stack, cursor };
+            (!ready.stack.is_empty()).then(|| (sample.picture.clone(), ready))
+        });
+        self.ready = ready.collect();
     }
 
     /// The chains over those of `pictures` that have a look. `common` is what is the same all
@@ -144,14 +160,17 @@ impl Samples {
                         .map(|cells| whole(pixels(cells, cell)))
                         .collect::<Vec<Pixels>>(),
                 },
-                effects: vec![ShaderEffect {
-                    id: SAMPLE,
-                    program: Arc::clone(&ready.program),
-                    values: Arc::clone(&ready.values),
-                    uniforms: uniforms(common, area, content, ready),
-                    // Small, and drawn once.
-                    lighter: false,
-                }],
+                effects: (0..)
+                    .zip(&ready.stack)
+                    .map(|(at, (program, values))| ShaderEffect {
+                        id: SAMPLE - at,
+                        program: Arc::clone(program),
+                        values: Arc::clone(values),
+                        uniforms: uniforms(common, area, content, program, ready.cursor.as_ref()),
+                        // Small, and drawn once.
+                        lighter: false,
+                    })
+                    .collect(),
             })
         };
         let chains: Vec<_> = pictures.iter().filter_map(chain).collect();
@@ -201,11 +220,17 @@ fn shown(picture: &NativePicture) -> Vec<Rect> {
 }
 
 /// A small window as large as `area`, with `content` cells.
-fn uniforms(common: &FrameUniforms, area: [f32; 4], content: Rect, ready: &Ready) -> FrameUniforms {
+fn uniforms(
+    common: &FrameUniforms,
+    area: [f32; 4],
+    content: Rect,
+    program: &Program,
+    cursor: Option<&Cell>,
+) -> FrameUniforms {
     let grid = [f32::from(content.width), f32::from(content.height)];
     let cell = [area[2] / grid[0], area[3] / grid[1]];
     // One that is only for panes makes something of those without focus.
-    let targets = &ready.program.package().manifest.targets;
+    let targets = &program.package().manifest.targets;
     let focused = targets.contains(&TargetKind::Window);
     let mut uniforms = FrameUniforms {
         time: NOW,
@@ -222,7 +247,7 @@ fn uniforms(common: &FrameUniforms, area: [f32; 4], content: Rect, ready: &Ready
         scale_factor: common.scale_factor * cell[0] / common.cell_size[0].max(1.0),
         ..common.clone()
     };
-    if let Some(cursor) = &ready.cursor {
+    if let Some(cursor) = cursor {
         // The bottom edge, as for the window's own.
         let place = |x: f32, y: f32| [x * cell[0], (y + 1.0) * cell[1], cell[0], cell[1]];
         let (x, y) = (f32::from(cursor.x), f32::from(cursor.y));
@@ -243,8 +268,8 @@ mod tests {
         let mut samples = Samples::default();
         samples.ask(vec![Sample {
             picture: "00ff".to_owned(),
-            shader: "crt".to_owned(),
-            preset: None,
+            stack: Vec::new(),
+            whole: false,
             cursor: None,
         }]);
         assert!(!samples.lost() && !samples.is_empty());

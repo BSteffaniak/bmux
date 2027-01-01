@@ -193,6 +193,9 @@ package that comes first.
   `dependencies`.
 - Themes of packages run no program code either: a border script can only be one of bmux's own, named
   without a path, and such a theme has no `settings` and sets up no other plugin.
+- The Appearance panel names the package behind the theme, by the `name` in its `plugin.toml`, and finds
+  its themes by that name. If you chose effects of your own, they are drawn instead of the theme's;
+  `Ctrl+R` in the panel switches to the theme's and back.
 - Removing the package leaves open windows as they are. Windows opened later use the configured theme.
 - Themes are read where bmux runs, shaders where the window is. A window without the shader says which
   plugin to install.

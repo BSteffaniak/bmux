@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use bmux_render_shaders::{
-    AnimationMode, AnimationOverride, ParameterKind, RawValue, StackEntry, TargetKind,
-    TargetSelector,
+    AnimationMode, AnimationOverride, ParameterKind, RawValue, ShaderPackage, StackEntry,
+    TargetKind, TargetSelector,
 };
 use bmux_shader_control::{Answer, Chosen, Command, Control, Entry, Place};
 use bmux_shaders_plugin_api::shaders_late_types::{Given, LookAnswer, SlowAnswer};
@@ -156,14 +156,28 @@ fn stack_entry(shader: &theme::ThemeShader) -> Option<StackEntry> {
         .ok()?;
     Some(StackEntry {
         preset: shader.preset.clone(),
-        params: shader
-            .params
-            .iter()
-            .map(|(name, value)| (name.clone(), RawValue::parse(value)))
-            .collect(),
+        params: values(shader),
         animation: animation_override(&shader.animation),
         ..StackEntry::new(shader.shader.clone(), target.unwrap_or_default())
     })
+}
+
+/// The values one shader of a look asks for.
+pub fn values(shader: &theme::ThemeShader) -> BTreeMap<String, RawValue> {
+    let values = shader.params.iter();
+    values
+        .map(|(name, value)| (name.clone(), RawValue::parse(value)))
+        .collect()
+}
+
+/// Whether one shader of a look is for all of the window, or for what `package` is made for when
+/// it does not say.
+pub fn is_for_window(shader: &theme::ThemeShader, package: &ShaderPackage) -> bool {
+    match target(shader.target.as_deref()) {
+        Ok(None) => package.manifest.targets.contains(&TargetKind::Window),
+        Ok(Some(target)) => target == TargetSelector::Window,
+        Err(_) => false,
+    }
 }
 
 /// The stack a theme asks for.

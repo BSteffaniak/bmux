@@ -9,6 +9,7 @@ use bmux_snapshot_plugin_api::snapshot_state;
 use switchy_log::warn;
 
 use super::{Look, wire};
+use crate::control_contract::appearance_origins_v1::{self, Origins};
 use crate::control_contract::appearance_v1::{self, client as first};
 use crate::control_contract::appearance_v2::{Changes, Entry, Gallery, client as second};
 use crate::control_contract::appearance_v3::{self, Window, client as third};
@@ -183,6 +184,19 @@ pub async fn gallery(
             known_here(inputs, current)
         }
     }
+}
+
+/// Where the themes of the gallery come from; nothing from a server that does not say.
+pub async fn origins(control: &mut PickerControl, server: Server) -> Origins {
+    if !server.is_whole() {
+        return Origins::default();
+    }
+    match appearance_origins_v1::client::origins(control).await {
+        Ok(Ok(origins)) => return origins,
+        Err(error) if is_older(&error) => {}
+        failed => warn!(?failed, "the panel does not know where themes come from"),
+    }
+    Origins::default()
 }
 
 fn entry(entry: appearance_v1::Entry) -> Entry {

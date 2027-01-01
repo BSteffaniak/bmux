@@ -6,9 +6,11 @@
 //! client; a view that kept a look of its own stays as it is.
 
 use super::{Own, ThemePlugin, View, default_snapshot, select_default};
+use crate::control_contract::appearance_origins_v1::{self, Origins};
 use crate::control_contract::appearance_v1::{self, Draft};
 use crate::control_contract::appearance_v2::{self, Changes, Entry, Gallery};
 use crate::control_contract::appearance_v3::{Look, Window};
+use crate::control_contract::provides::appearance_origins_v1::v1::AppearanceOriginsV1;
 use crate::control_contract::provides::appearance_v1::v1::AppearanceV1;
 use crate::control_contract::provides::appearance_v2::v1::AppearanceV2;
 use crate::control_contract::provides::appearance_v3::v1::AppearanceV3;
@@ -400,6 +402,41 @@ impl AppearanceV2 for ThemePlugin {
             Ok(look) => AppearanceV3::keep(self, cx, token, look, window_only).await,
             Err(error) => Ok(Err(error)),
         }
+    }
+}
+
+/// Where themes come from, and what shaders they bring.
+fn origins(host: &ThemeHost, settings: &crate::ThemePluginSettings) -> Origins {
+    let look = |theme: &str, plugins: &_| {
+        let shaders = crate::shaders::of_theme(plugins);
+        (!shaders.stack.is_empty()).then(|| appearance_origins_v1::Look {
+            theme: theme.to_owned(),
+            shaders,
+        })
+    };
+    let catalog = packages::catalog(&host.connection);
+    let configured = resolve_live_selection(host, &catalog, &ThemeSelection::Configured, settings)
+        .ok()
+        .and_then(|theme| look("", &theme.plugins));
+    let themes = catalog
+        .iter()
+        .filter_map(|theme| look(&theme.name, &theme.theme.plugins));
+    Origins {
+        packages: packages::origins(&host.connection),
+        looks: configured.into_iter().chain(themes).collect(),
+    }
+}
+
+impl AppearanceOriginsV1 for ThemePlugin {
+    async fn origins(&self, cx: &Call) -> author::Result<Result<Origins, String>> {
+        let (view, host, _operation) = self.enter_control(cx).await?;
+        let settings = view
+            .state
+            .current_settings(&host)
+            .map_err(author::Error::failed)?;
+        Ok(host
+            .blocking("theme-origins", move |host| origins(host, &settings))
+            .await)
     }
 }
 
