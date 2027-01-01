@@ -88,6 +88,21 @@ const MAX_PIXELS_AT_ONCE: u64 = 512 * 512;
     feature = "image-kitty",
     feature = "image-iterm2"
 ))]
+/// Most images decoded at the same time in the background.
+const MAX_DECODING: usize = 4;
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+/// Most pixels decoded at the same time in the background, 64 MiB of them; one image alone may
+/// have more.
+const MAX_DECODING_PIXELS: u64 = 16 * 1024 * 1024;
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
 /// Most bytes kept for images no frame places at the moment.
 const MAX_IDLE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -105,8 +120,10 @@ struct Payload {
     /// The protocol bytes decoded. The same allocation is the same image; other bytes are matched
     /// by their content.
     raw: Arc<[u8]>,
-    /// `None` while a task decodes it.
+    /// `None` while a task decodes it, or it waits for one.
     checked: Option<Result<CheckedPayload, String>>,
+    /// The image, while it waits for others to be decoded first.
+    waiting: Option<AttachPaneImage>,
     /// The panes a frame left it out of while it was being decoded.
     awaited_by: Vec<Uuid>,
     /// The frame that last looked for it.
@@ -204,6 +221,50 @@ type Decoded = (u64, Result<CheckedPayload, String>);
     feature = "image-kitty",
     feature = "image-iterm2"
 ))]
+/// One background task's report, made whether or not decoding ends well.
+struct Report {
+    id: u64,
+    checked: Option<Result<CheckedPayload, String>>,
+    decoded: Arc<switchy_thread::sync::Mutex<Vec<Decoded>>>,
+    ready: Arc<Notify>,
+}
+
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+impl Report {
+    /// Hand over what decoding came to; dropping it unfinished says that it ended early.
+    fn finish(mut self, checked: Result<CheckedPayload, String>) {
+        self.checked = Some(checked);
+    }
+}
+
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
+impl Drop for Report {
+    fn drop(&mut self) {
+        let checked = self.checked.take();
+        self.decoded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((
+                self.id,
+                checked.unwrap_or_else(|| Err("image decoding ended early".into())),
+            ));
+        self.ready.notify_one();
+    }
+}
+
+#[cfg(any(
+    feature = "image-sixel",
+    feature = "image-kitty",
+    feature = "image-iterm2"
+))]
 /// The payloads of pane images, each decoded once however many frames place it, and kept for a
 /// while after the last one.
 #[derive(Default)]
@@ -216,6 +277,8 @@ pub struct PaneImagePayloads {
     stood_in: BTreeSet<Uuid>,
     frame: u64,
     next_id: u64,
+    /// The payloads being decoded, and their pixels.
+    decoding: Vec<(u64, u64)>,
     decoded: Arc<switchy_thread::sync::Mutex<Vec<Decoded>>>,
     ready: Arc<Notify>,
 }
@@ -382,6 +445,7 @@ impl PaneImagePayloads {
         );
         let mut panes = Vec::new();
         for (id, checked) in decoded {
+            self.decoding.retain(|(decoding, _)| *decoding != id);
             let payload = self.payloads.iter_mut().find(|payload| payload.id == id);
             if let Some(payload) = payload {
                 log_failure(&checked);
@@ -389,7 +453,35 @@ impl PaneImagePayloads {
                 panes.append(&mut payload.awaited_by);
             }
         }
+        self.decode_waiting();
         panes
+    }
+
+    /// Start decoding images that wait, as many as may be decoded at the same time.
+    fn decode_waiting(&mut self) {
+        for payload in &mut self.payloads {
+            let Some(image) = payload.waiting.take() else {
+                continue;
+            };
+            let pixels = u64::from(image.pixel_width) * u64::from(image.pixel_height);
+            let sum: u64 = self.decoding.iter().map(|(_, pixels)| pixels).sum();
+            if self.decoding.len() >= MAX_DECODING
+                || (sum > 0 && sum.saturating_add(pixels) > MAX_DECODING_PIXELS)
+            {
+                payload.waiting = Some(image);
+                break;
+            }
+            self.decoding.push((payload.id, pixels));
+            let report = Report {
+                id: payload.id,
+                checked: None,
+                decoded: Arc::clone(&self.decoded),
+                ready: Arc::clone(&self.ready),
+            };
+            switchy_async::task::spawn_blocking(move || {
+                report.finish(checked_payload(&image));
+            });
+        }
     }
 
     /// The payload of `image`, shown in `pane`, unless it is still being decoded or cannot be.
@@ -407,24 +499,11 @@ impl PaneImagePayloads {
             let id = self.next_id;
             self.next_id += 1;
             let pixels = u64::from(image.pixel_width) * u64::from(image.pixel_height);
-            let checked =
-                if image.raw_data.len() <= MAX_BYTES_AT_ONCE && pixels <= MAX_PIXELS_AT_ONCE {
-                    let checked = checked_payload(image);
-                    log_failure(&checked);
-                    Some(checked)
-                } else {
-                    let image = image.clone();
-                    let (decoded, ready) = (Arc::clone(&self.decoded), Arc::clone(&self.ready));
-                    switchy_async::task::spawn_blocking(move || {
-                        let checked = checked_payload(&image);
-                        decoded
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .push((id, checked));
-                        ready.notify_one();
-                    });
-                    None
-                };
+            let at_once = image.raw_data.len() <= MAX_BYTES_AT_ONCE && pixels <= MAX_PIXELS_AT_ONCE;
+            let checked = at_once.then(|| checked_payload(image));
+            if let Some(checked) = &checked {
+                log_failure(checked);
+            }
             self.payloads.push(Payload {
                 id,
                 protocol: image.protocol,
@@ -432,9 +511,13 @@ impl PaneImagePayloads {
                 pixels: (image.pixel_width, image.pixel_height),
                 raw: Arc::clone(&image.raw_data),
                 checked,
+                waiting: (!at_once).then(|| image.clone()),
                 awaited_by: Vec::new(),
-                frame: 0,
+                frame: self.frame,
             });
+            if !at_once {
+                self.decode_waiting();
+            }
             self.payloads.len() - 1
         });
         let payload = &mut self.payloads[index];
@@ -445,8 +528,13 @@ impl PaneImagePayloads {
         payload.checked.as_ref()?.as_ref().ok()
     }
 
-    /// Forget images no frame placed for longest, past [`MAX_IDLE_BYTES`] of them.
+    /// Forget images no frame placed for longest, past [`MAX_IDLE_BYTES`] of them, and those this
+    /// frame did not look for that still wait to be decoded, such as an animation's picture before
+    /// the present one.
     fn drop_idle(&mut self) {
+        let frame = self.frame;
+        self.payloads
+            .retain(|payload| payload.waiting.is_none() || payload.frame == frame);
         let mut idle: Vec<_> = self
             .payloads
             .iter()
@@ -540,7 +628,7 @@ pub(super) fn image_payload(image: &AttachPaneImage) -> Result<ImagePayload, Str
     )
 ))]
 mod tests {
-    use super::{MAX_BYTES_AT_ONCE, PaneImagePayloads};
+    use super::{MAX_BYTES_AT_ONCE, MAX_DECODING, MAX_DECODING_PIXELS, PaneImagePayloads};
     use bmux_attach_image_protocol::{AttachImageProtocol, AttachPaneImage, CompressionId};
     use bmux_tui::image::ImagePayload;
     use std::sync::Arc;
@@ -620,5 +708,43 @@ mod tests {
             assert_eq!(payloads.take_decoded(), [] as [Uuid; 0]);
         }
         assert_eq!(payloads.payloads.len(), 2);
+    }
+
+    /// Only a few images are decoded at the same time. Of those that wait, one no frame shows any
+    /// more is never decoded, and the others are without another frame having to ask.
+    #[switchy_async::test]
+    async fn few_images_are_decoded_at_once_and_only_those_still_shown() {
+        let mut payloads = PaneImagePayloads::default();
+        let pane = Uuid::from_u128(7);
+        let images: Vec<_> = (0..10).map(|seed| image(256, seed)).collect();
+        for image in &images {
+            assert!(payloads.payload(pane, image).is_none());
+        }
+        assert_eq!(payloads.decoding.len(), MAX_DECODING);
+        // The next frame shows all but the last three.
+        payloads.frame += 1;
+        for image in &images[..7] {
+            assert!(payloads.payload(pane, image).is_none());
+        }
+        payloads.drop_idle();
+        while payloads.payloads.iter().any(|it| it.checked.is_none()) {
+            payloads.ready().notified().await;
+            payloads.take_decoded();
+            assert!(payloads.decoding.len() <= MAX_DECODING);
+        }
+        assert_eq!(payloads.payloads.len(), 7);
+        for image in &images[..7] {
+            assert!(payloads.payload(pane, image).is_some());
+        }
+    }
+
+    /// A very large image is decoded, but nothing beside it.
+    #[test]
+    fn pixels_decoded_at_once_are_bounded() {
+        let mut payloads = PaneImagePayloads::default();
+        payloads.decoding.push((99, MAX_DECODING_PIXELS));
+        assert!(payloads.payload(Uuid::nil(), &image(256, 1)).is_none());
+        assert_eq!(payloads.decoding.len(), 1);
+        assert!(payloads.payloads[0].waiting.is_some());
     }
 }

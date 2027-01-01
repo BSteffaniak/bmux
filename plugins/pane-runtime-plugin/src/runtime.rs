@@ -16,6 +16,7 @@ pub(crate) mod image_contents;
 // The same interface as the module it stands in for.
 #[allow(clippy::unused_self, clippy::unnecessary_wraps)]
 pub(crate) mod image_contents;
+pub(crate) mod image_viewers;
 #[cfg(test)]
 mod ingest_bench;
 pub(crate) mod input_authority;
@@ -243,6 +244,8 @@ pub(crate) struct PaneRuntimeHost {
     wire_sink: Option<Arc<dyn bmux_plugin_sdk::WireEventSink>>,
     /// The principals the host bound to its clients, when it offered them.
     principals: Option<bmux_plugin::connection_principals::PrincipalPort>,
+    /// Which clients may see the panes' images.
+    pub(crate) image_viewers: image_viewers::ImageViewers,
     /// The image contents this activation gives its clients.
     pub(crate) image_contents: image_contents::ImageContents,
     /// The host's attach tokens, when it offered them.
@@ -349,6 +352,7 @@ impl PaneRuntimeHost {
             focus_revision: Arc::new(AtomicU64::new(0)),
             wire_sink: None,
             principals: None,
+            image_viewers: image_viewers::ImageViewers::default(),
             image_contents: image_contents::ImageContents::default(),
             attach_tokens: None,
             output_push: Arc::default(),
@@ -1690,6 +1694,51 @@ mod pointer_query_tests {
         )
         .unwrap();
         assert_eq!(replies, b"\x1b_Gi=31;OK\x1b\\\x1b[1;1R");
+    }
+
+    /// Where nobody sees images, the query goes unanswered, as by a terminal without Kitty
+    /// graphics; the device attributes a program asks for after it, and everything later, are.
+    #[cfg(feature = "image-registry")]
+    #[test]
+    fn kitty_queries_go_unanswered_while_nobody_sees_images() {
+        use super::{
+            PaneCursorTracker, TerminalProtocolEngine, follow_image_chunk, image_collector,
+        };
+
+        let seen = std::sync::Arc::new(switchy_thread::sync::atomic::AtomicBool::new(false));
+        let asked = std::sync::Arc::clone(&seen);
+        let mut collector = image_collector();
+        let mut tracker = PaneCursorTracker::new(24, 80);
+        let mut engine = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
+        let mut registry =
+            bmux_image::ImageRegistry::default().with_shown(std::sync::Arc::new(move || {
+                asked.load(switchy_thread::sync::atomic::Ordering::SeqCst)
+            }));
+        let query = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
+        let mut answer = |bytes: &[u8]| {
+            let mut replies = Vec::new();
+            follow_image_chunk(
+                &mut tracker.reader,
+                &mut tracker.terminal_grid,
+                &mut engine,
+                &mut registry,
+                &mut collector,
+                bytes,
+                &mut replies,
+            )
+            .unwrap();
+            replies
+        };
+        let attributes = answer(b"\x1b[c");
+        assert!(attributes.starts_with(b"\x1b[?"));
+        assert_eq!(answer(query), attributes);
+        // The alternate screen's images are the same clients' to see.
+        assert_eq!(answer(b"\x1b[?1049h"), b"");
+        assert_eq!(answer(query), attributes);
+        seen.store(true, switchy_thread::sync::atomic::Ordering::SeqCst);
+        let mut both = b"\x1b_Gi=31;OK\x1b\\".to_vec();
+        both.extend(&attributes);
+        assert_eq!(answer(query), both);
     }
 
     #[test]
@@ -8565,6 +8614,7 @@ impl SessionRuntimeManager {
                 .register_client_at_tail(client);
         }
         runtime.attached_clients.insert(client);
+        host.image_viewers.attached(session, client);
         crate::foreground::wake().notify_one();
         if let Ok(mut permissions) = self.client_write_permissions.write() {
             permissions.entry(session).or_default().remove(&client);
@@ -9407,6 +9457,7 @@ impl SessionRuntimeManager {
         #[cfg(feature = "image-registry")]
         let image_registry = {
             let img_config = image_config.clone();
+            let (viewers, home) = (host.image_viewers.clone(), home.clone());
             let bytes = |limit: u64| usize::try_from(limit).unwrap_or(usize::MAX);
             Arc::new(switchy_thread::sync::Mutex::new(
                 (if img_config.enabled {
@@ -9422,6 +9473,7 @@ impl SessionRuntimeManager {
                     bmux_image::ImageRegistry::new(0, 0)
                 })
                 .with_viewport_height(initial_rows)
+                .with_shown(Arc::new(move || viewers.may_see(home.session())))
                 .with_deferred_work(),
             ))
         };
@@ -12488,6 +12540,7 @@ impl SessionRuntimeManager {
             .collect::<Result<Vec<_>, _>>()?;
         crate::private_input::register_producers(host, &pane_ids, client_id.0)?;
         runtime.attached_clients.insert(client_id);
+        host.image_viewers.attached(session_id, client_id);
         // What runs in the panes may not have been looked at for a while.
         crate::foreground::wake().notify_one();
         for output in &mut outputs {
@@ -12545,6 +12598,7 @@ impl SessionRuntimeManager {
     fn end_attach(&mut self, session_id: SessionId, client_id: ClientId) {
         let host = self.host.clone();
         let host = &host;
+        host.image_viewers.detached(session_id, client_id);
         self.cancel_previews_for_client(client_id);
         if let Some(runtime) = self.runtimes.get_mut(&session_id) {
             let removed = runtime.attached_clients.remove(&client_id);

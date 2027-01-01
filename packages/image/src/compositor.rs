@@ -30,6 +30,64 @@ pub struct PaneRect {
     pub h: u16,
 }
 
+/// Most contents a Kitty host is given to hold at once.
+#[cfg(feature = "kitty")]
+const MAX_CONTENTS: usize = 128;
+/// Most bytes kept here of the images a Kitty host holds. A host whose storage is not known gets
+/// no more than that either, decoded and counted together with these.
+#[cfg(feature = "kitty")]
+const OWN_BYTES: usize = 64 * 1024 * 1024;
+
+/// What one image on a Kitty host takes.
+#[cfg(feature = "kitty")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Cost {
+    /// On the host: four bytes a pixel, the most Kitty counts, however it was sent.
+    host: usize,
+    /// Here: the bytes sent, kept to recognize the same image.
+    own: usize,
+}
+
+#[cfg(feature = "kitty")]
+impl Cost {
+    const fn plus(self, other: Self) -> Self {
+        Self {
+            host: self.host.saturating_add(other.host),
+            own: self.own.saturating_add(other.own),
+        }
+    }
+}
+
+/// An image has no room on the host beside the others of its frame, though it has alone.
+#[cfg(feature = "kitty")]
+#[derive(Debug)]
+pub(crate) struct NoRoom {
+    /// The host bytes missing, as far as it is bytes that are.
+    pub bytes: usize,
+}
+
+#[cfg(feature = "kitty")]
+impl std::fmt::Display for NoRoom {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("no room on the terminal beside the frame's other images")
+    }
+}
+
+#[cfg(feature = "kitty")]
+impl std::error::Error for NoRoom {}
+
+#[cfg(feature = "kitty")]
+impl NoRoom {
+    pub(crate) fn error(bytes: usize) -> std::io::Error {
+        std::io::Error::other(Self { bytes })
+    }
+
+    /// The reason of `error`, if it is this one.
+    pub(crate) fn of(error: &std::io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+}
+
 /// Tracks kitty images already transmitted to the host terminal.
 /// This enables transmit-once-place-many: only new images are transmitted,
 /// previously transmitted images are re-placed without re-sending data.
@@ -55,7 +113,15 @@ pub(crate) struct KittyHostState {
     sixel: palettes::Palettes,
     protocol: Option<crate::model::ImageProtocol>,
     #[cfg(feature = "kitty")]
-    content_bytes: sorted::SortedMap<u64, usize>,
+    content_bytes: sorted::SortedMap<u64, Cost>,
+    /// The frame that last showed each content.
+    #[cfg(feature = "kitty")]
+    shown_at: sorted::SortedMap<u64, u64>,
+    #[cfg(feature = "kitty")]
+    frame: u64,
+    /// See [`KittyHostState::set_storage`].
+    #[cfg(feature = "kitty")]
+    storage: Option<usize>,
     #[cfg(feature = "kitty")]
     residency: residency::Residency,
     #[cfg(feature = "kitty")]
@@ -457,6 +523,7 @@ impl KittyHostState {
         self.allocated_ids.clear();
         #[cfg(feature = "kitty")]
         {
+            self.frame += 1;
             self.seen_placements.clear();
             self.inline_left = transfer::INLINE_BYTES;
             self.awaited.clear();
@@ -535,33 +602,20 @@ impl KittyHostState {
                         .map(|(id, _)| *id)
                         .collect();
                     for id in retired {
-                        self.resources.remove(&id);
-                        self.content_bytes.remove(&id);
-                        self.residency.remove(id);
+                        self.forget_content(id);
                     }
                     self.transmitted.retain(|_, value| *value != host);
                 }
             }
-            let mut inactive: Vec<_> = self
-                .resources
-                .iter()
-                .filter(|(id, _)| {
-                    !self.frame_seen.contains(id) && !self.frame_protected.contains(id)
-                })
-                .map(|(id, host)| (*id, *host))
-                .collect();
-            inactive.sort_unstable();
-            for (id, host) in inactive {
-                if self.resources.len() <= 128
-                    && self.content_bytes.values().sum::<usize>() <= 64 * 1024 * 1024
-                {
+            for id in self.oldest_first(self.evictable(None)) {
+                let total = self
+                    .content_bytes
+                    .values()
+                    .fold(Cost::default(), |sum, held| sum.plus(*held));
+                if self.resources.len() <= MAX_CONTENTS && self.room_for(total) {
                     break;
                 }
-                write!(out, "\x1b_Ga=d,d=I,i={host},q=2\x1b\\")?;
-                self.resources.remove(&id);
-                self.transmitted.retain(|_, value| *value != host);
-                self.content_bytes.remove(&id);
-                self.residency.remove(id);
+                self.evict(out, id)?;
             }
         }
         self.cache.trim();
@@ -593,6 +647,7 @@ impl KittyHostState {
             self.transmitted.clear();
             self.resources.clear();
             self.content_bytes.clear();
+            self.shown_at.clear();
             self.residency.clear();
             self.placements.clear();
             self.seen_placements.clear();
@@ -719,73 +774,134 @@ impl KittyHostState {
         out.write_all(b"\x1b\\")
     }
 
+    /// Make room for content `id` of `cost`, removing content no frame needs now from the host.
+    ///
+    /// # Errors
+    /// Returns why there is no room for it beside what this frame shows. Nothing is removed then.
     #[cfg(feature = "kitty")]
     fn reserve_content(
         &mut self,
         out: &mut impl Write,
         id: u64,
-        cost: usize,
+        cost: Cost,
     ) -> std::io::Result<()> {
-        const LIMIT: usize = 64 * 1024 * 1024;
-        if cost > LIMIT {
-            return Err(std::io::Error::other("kitty content exceeds byte budget"));
+        let evictable = self.evictable(Some(id));
+        let kept = self
+            .content_bytes
+            .iter()
+            .filter(|(held, _)| **held != id && evictable.binary_search(held).is_err())
+            .fold(cost, |sum, (_, held)| sum.plus(*held));
+        if !self.room_for(cost) {
+            return Err(std::io::Error::other("kitty content byte budget exceeded"));
         }
-        let mut inactive: Vec<_> = self
-            .resources
-            .keys()
-            .filter(|key| {
-                **key != id && !self.frame_seen.contains(key) && !self.frame_protected.contains(key)
-            })
-            .copied()
-            .collect();
-        inactive.sort_unstable();
-        let old_cost = self.content_bytes.get(&id).copied().unwrap_or(0);
-        for stale in inactive {
-            let bytes = self
+        if !self.room_for(kept) {
+            return Err(NoRoom::error(self.storage.map_or_else(
+                || kept.host.saturating_add(kept.own) - OWN_BYTES,
+                |storage| kept.host.saturating_sub(storage),
+            )));
+        }
+        let entries = self.resources.len() - evictable.len();
+        if !self.resources.contains_key(&id) && entries >= MAX_CONTENTS {
+            return Err(NoRoom::error(0));
+        }
+        for stale in self.oldest_first(evictable) {
+            let total = self
                 .content_bytes
-                .values()
-                .sum::<usize>()
-                .saturating_sub(old_cost);
-            if bytes <= LIMIT - cost
-                && (self.resources.contains_key(&id) || self.resources.len() < 128)
+                .iter()
+                .filter(|(held, _)| **held != id)
+                .fold(cost, |sum, (_, held)| sum.plus(*held));
+            if self.room_for(total)
+                && (self.resources.contains_key(&id) || self.resources.len() < MAX_CONTENTS)
             {
                 break;
             }
-            let host = self.resources[&stale];
-            write!(out, "\x1b_Ga=d,d=I,i={host},q=2\x1b\\")?;
-            self.resources.remove(&stale);
-            self.transmitted.retain(|_, value| *value != host);
-            self.content_bytes.remove(&stale);
-            self.residency.remove(stale);
-            self.placements.retain(|key, _| key.0 != host);
-            self.seen_placements.retain(|key| key.0 != host);
-        }
-        let retained = self
-            .content_bytes
-            .values()
-            .sum::<usize>()
-            .saturating_sub(old_cost);
-        if cost > LIMIT || retained > LIMIT - cost {
-            return Err(std::io::Error::other(
-                "kitty retained content byte budget exceeded",
-            ));
-        }
-        if !self.resources.contains_key(&id) && self.resources.len() >= 128 {
-            return Err(std::io::Error::other(
-                "kitty retained content entry budget exceeded",
-            ));
+            self.evict(out, stale)?;
         }
         self.content_bytes.insert(id, cost);
         Ok(())
     }
 
+    /// Whether the host and this process may hold content of `total`.
+    #[cfg(feature = "kitty")]
+    fn room_for(&self, total: Cost) -> bool {
+        self.storage.map_or_else(
+            || total.host.saturating_add(total.own) <= OWN_BYTES,
+            |storage| total.host <= storage && total.own <= OWN_BYTES,
+        )
+    }
+
+    /// The contents this frame neither shows nor will, except `id`, sorted.
+    #[cfg(feature = "kitty")]
+    fn evictable(&self, id: Option<u64>) -> Vec<u64> {
+        let mut contents: Vec<_> = self
+            .resources
+            .keys()
+            .filter(|key| {
+                Some(**key) != id
+                    && !self.frame_seen.contains(key)
+                    && !self.frame_protected.contains(key)
+            })
+            .copied()
+            .collect();
+        contents.sort_unstable();
+        contents
+    }
+
+    /// `contents` in the order Kitty itself gives them up: those without a placement first, then
+    /// those not shown for longest.
+    #[cfg(feature = "kitty")]
+    fn oldest_first(&self, mut contents: Vec<u64>) -> Vec<u64> {
+        let placed: std::collections::BTreeSet<u32> = self
+            .placements
+            .keys()
+            .map(|placement| placement.0)
+            .collect();
+        contents.sort_by_cached_key(|id| {
+            (
+                placed.contains(&self.resources[id]),
+                self.shown_at.get(id).copied().unwrap_or(0),
+                *id,
+            )
+        });
+        contents
+    }
+
+    /// Remove a content and its placements from the host.
+    #[cfg(feature = "kitty")]
+    fn evict(&mut self, out: &mut impl Write, id: u64) -> std::io::Result<()> {
+        let host = self.resources[&id];
+        write!(out, "\x1b_Ga=d,d=I,i={host},q=2\x1b\\")?;
+        self.forget_content(id);
+        self.transmitted.retain(|_, value| *value != host);
+        self.placements.retain(|key, _| key.0 != host);
+        self.seen_placements.retain(|key| key.0 != host);
+        self.below_text.remove(&host);
+        Ok(())
+    }
+
+    /// Drop what is known of content `id`, which the host no longer has.
+    #[cfg(feature = "kitty")]
+    fn forget_content(&mut self, id: u64) {
+        self.resources.remove(&id);
+        self.content_bytes.remove(&id);
+        self.shown_at.remove(&id);
+        self.residency.remove(id);
+    }
+
+    /// What the host keeps of Kitty images on one screen, decoded, if that is known.
+    #[cfg(feature = "kitty")]
+    pub(crate) const fn set_storage(&mut self, storage: Option<usize>) {
+        self.storage = storage;
+    }
+
     /// Get or allocate a host-side kitty image ID for a bmux image.
     #[cfg(feature = "kitty")]
     fn get_or_allocate(&mut self, bmux_image_id: u64) -> std::io::Result<(u32, bool)> {
-        if self.frame_seen.len() >= 128 && !self.frame_seen.contains(&bmux_image_id) {
-            return Err(std::io::Error::other("kitty frame content budget exceeded"));
+        if self.frame_seen.len() >= MAX_CONTENTS && !self.frame_seen.contains(&bmux_image_id) {
+            return Err(NoRoom::error(0));
         }
         self.frame_seen.insert(bmux_image_id);
+        self.shown_at.insert(bmux_image_id, self.frame);
         if let Some(&host_id) = self.resources.get(&bmux_image_id) {
             Ok((host_id, false)) // Already transmitted.
         } else {
@@ -812,6 +928,8 @@ pub(crate) fn render_image_clipped(
     shared: Option<&std::sync::Arc<PaneImage>>,
 ) -> std::io::Result<()> {
     use bmux_tui::geometry::Rect;
+    #[cfg(feature = "kitty")]
+    state.set_storage(caps.kitty_storage);
     state.select_protocol(out, caps.preferred_protocol())?;
     let mut fragments = vec![destination.intersection(clip)];
     for cover in covers {
@@ -1228,32 +1346,13 @@ fn upload_kitty_data(
     } else {
         image.id
     };
-    // Charge the owned collision-check copy as well as the conservative host
-    // raster/wire cost. Equality storage is not an extra unaccounted 64 MiB.
-    let cost = data
-        .len()
-        .max(
-            usize::try_from(
-                u64::from(width)
-                    .saturating_mul(u64::from(height))
-                    .saturating_mul(4),
-            )
-            .unwrap_or(usize::MAX),
-        )
-        .saturating_add(data.len());
-    // These sets contain canonical IDs, not owner hints. Alias eviction or
-    // rebinding cannot remove an already seen/protected resource.
-    let frame_bytes = state
-        .frame_seen
-        .iter()
-        .filter(|id| **id != content_id)
-        .map(|id| state.content_bytes.get(id).copied().unwrap_or(0))
-        .sum::<usize>();
-    if cost > 64 * 1024 * 1024 || frame_bytes > 64 * 1024 * 1024 - cost {
-        return Err(std::io::Error::other(
-            "kitty visible content byte budget exceeded",
-        ));
-    }
+    let decoded = u64::from(width)
+        .saturating_mul(u64::from(height))
+        .saturating_mul(4);
+    let cost = Cost {
+        host: usize::try_from(decoded).unwrap_or(usize::MAX),
+        own: data.len(),
+    };
     state.reserve_content(out, content_id, cost)?;
     let (host_id, transmit) = state.get_or_allocate(content_id)?;
     if transmit

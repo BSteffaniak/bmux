@@ -11,13 +11,14 @@
 
 use super::owners;
 use bmux_attach_token_state::{AttachGrant, AttachTokenValidationError};
+use bmux_pane_runtime_plugin_api::attach_client_images_v1 as images_api;
+use bmux_pane_runtime_plugin_api::attach_client_restrictions_v1 as restrictions_api;
+use bmux_pane_runtime_plugin_api::attach_detach_clients_v1 as detach_api;
 use bmux_pane_runtime_plugin_api::attach_runtime_commands::{
     self as api, AttachCommandError, AttachGrant as AttachGrantRecord,
     AttachOutput as AttachOutputRecord, AttachReady, AttachRetargetReady, AttachViewportSet,
     ContextSelector, SessionSelector,
 };
-use bmux_pane_runtime_plugin_api::attach_client_restrictions_v1 as restrictions_api;
-use bmux_pane_runtime_plugin_api::attach_detach_clients_v1 as detach_api;
 use bmux_pane_runtime_plugin_api::attach_terminal_colors_v1 as colors_api;
 use bmux_pane_runtime_plugin_api::attach_viewport_owner_v1 as owner_api;
 use bmux_pane_runtime_plugin_api::attach_viewport_owner_v1::client::{
@@ -2459,6 +2460,16 @@ impl restrictions_api::v1::AttachClientRestrictionsV1 for crate::PaneRuntimePlug
                 },
                 ctx,
             )
+        })
+        .await
+    }
+}
+
+impl images_api::v1::AttachClientImagesV1 for crate::PaneRuntimePlugin {
+    async fn report_images(&self, cx: &Call, shown: bool) -> AttachOutcome<()> {
+        self.attach_sync(cx, move |host, ctx| {
+            host.image_viewers.report(caller_client_id(ctx)?, shown);
+            Ok(())
         })
         .await
     }

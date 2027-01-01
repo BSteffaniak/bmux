@@ -534,7 +534,8 @@ impl TuiImageCompositor {
 
     /// Render as [`Self::render`] does, but leave out each image that cannot be shown (too large,
     /// unreadable, more than the host is given at once) and write the others: `out` holds a
-    /// whole overlay whatever is wrong with an image.
+    /// whole overlay whatever is wrong with an image. Where a Kitty terminal has no room for all
+    /// of them, the lowest go first.
     ///
     /// Returns what was newly left out, with the image unless none is to blame. An image stays
     /// left out until [`Self::retry_left_out`] or [`Self::clear`].
@@ -551,6 +552,7 @@ impl TuiImageCompositor {
         const ONE_BY_ONE: usize = 16;
         let start = out.len();
         let mut failures = Vec::new();
+        let mut one_by_one = 0;
         loop {
             // Each attempt starts from what the host shows, not from a failed attempt.
             let mut candidate = self.clone();
@@ -562,7 +564,22 @@ impl TuiImageCompositor {
             out.truncate(start);
             let known = self.left_out.len();
             let failed = candidate.placing;
-            let together = failures.len() >= ONE_BY_ONE;
+            #[cfg(feature = "kitty")]
+            if let TuiImageError::Io(error) = &error
+                && let Some(lacking) = crate::compositor::NoRoom::of(error)
+            {
+                let lowest = self.lowest_for(scene, terminal, failed, lacking.bytes, &failures);
+                if !lowest.is_empty() {
+                    self.left_out.extend(lowest.iter().cloned());
+                    failures.extend(lowest.into_iter().map(|key| {
+                        let error = crate::compositor::NoRoom::error(0);
+                        (Some(key), TuiImageError::Io(error))
+                    }));
+                    continue;
+                }
+            }
+            let together = one_by_one >= ONE_BY_ONE;
+            one_by_one += 1;
             self.left_out.extend(
                 scene
                     .placements()
@@ -581,6 +598,42 @@ impl TuiImageCompositor {
                 return failures;
             }
         }
+    }
+
+    /// The lowest images of `scene` still shown that lie below image `failed`, as many as take
+    /// `bytes` on a Kitty terminal: at least one, and more the more `failures` there were, as the
+    /// scene is written again after each time.
+    #[cfg(feature = "kitty")]
+    fn lowest_for(
+        &self,
+        scene: &ImageScene,
+        terminal: PaneRect,
+        failed: Option<usize>,
+        bytes: usize,
+        failures: &[(Option<ImageKey>, TuiImageError)],
+    ) -> Vec<ImageKey> {
+        let terminal =
+            bmux_tui::geometry::Rect::new(terminal.x, terminal.y, terminal.w, terminal.h);
+        let at_least = (failures.len() / 4).max(1);
+        let mut freed = 0_usize;
+        let mut lowest = Vec::new();
+        for placement in scene.placements().take(failed.unwrap_or(0)) {
+            if lowest.len() >= at_least && freed >= bytes {
+                break;
+            }
+            if self.left_out.contains(&placement.key)
+                || clipped_destination(placement.destination, placement.clip, terminal).is_none()
+            {
+                continue;
+            }
+            let (TuiImagePayload::Png { width, height, .. }
+            | TuiImagePayload::Pixels { width, height, .. }) = &placement.payload;
+            let pixels = u64::from(*width).saturating_mul(u64::from(*height));
+            freed = freed
+                .saturating_add(usize::try_from(pixels.saturating_mul(4)).unwrap_or(usize::MAX));
+            lowest.push(placement.key.clone());
+        }
+        lowest
     }
 
     /// Try the images left out by [`Self::render_showable`] again: the scene, the host or the
@@ -784,6 +837,8 @@ impl TuiImageCompositor {
             self.kitty_state.reset(out)?;
             self.reset_pending = false;
         }
+        #[cfg(feature = "kitty")]
+        self.kitty_state.set_storage(host_caps.kitty_storage);
         self.kitty_state.select_protocol(
             out,
             if config.enabled {
@@ -4087,6 +4142,68 @@ mod tests {
             Repaint::All
         );
         assert!(String::from_utf8_lossy(&output).contains("\x1b[2J"));
+    }
+
+    /// Of pictures that do not fit on the terminal together, the lowest are left out, whichever
+    /// were there before. One that is too large alone takes no other with it.
+    #[cfg(feature = "kitty")]
+    #[test]
+    fn the_lowest_images_go_first_where_a_kitty_terminal_has_no_room_for_all() {
+        let screen = Rect::new(0, 0, 40, 10);
+        let terminal = PaneRect {
+            x: 0,
+            y: 0,
+            w: 40,
+            h: 10,
+        };
+        let picture = |name: &str, side: u32, value: u8| {
+            let mut placement = placement(name, Rect::new(2, 1, 4, 2), screen, 1);
+            placement.payload = bmux_tui::image::ImagePayload::Pixels {
+                bytes: vec![value; (side * side * 4) as usize].into(),
+                width: side,
+                height: side,
+                format: bmux_tui::image::ImagePixelFormat::Rgba8,
+            };
+            placement
+        };
+        let small: Vec<_> = (0_u8..5)
+            .map(|value| picture(&format!("{value}"), 8, value))
+            .collect();
+        // Three of them, 256 bytes each.
+        let caps = HostImageCapabilities {
+            kitty_graphics: true,
+            kitty_storage: Some(800),
+            cell_pixel_width: 8,
+            cell_pixel_height: 16,
+            ..HostImageCapabilities::default()
+        };
+        let mut compositor = TuiImageCompositor::new();
+        let mut left_out = |placements: &[bmux_tui::image::ImagePlacement]| {
+            let mut scene = ImageScene::default();
+            let shown: Vec<_> = placements
+                .iter()
+                .cloned()
+                .map(ImageContribution::Present)
+                .collect();
+            scene.reconcile(&shown);
+            compositor.retry_left_out();
+            compositor
+                .render_showable(
+                    &mut Vec::new(),
+                    &scene,
+                    terminal,
+                    &caps,
+                    &ImageConfig::default(),
+                )
+                .into_iter()
+                .map(|(key, _)| key.unwrap().as_str().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(left_out(&small[..3]), [] as [&str; 0]);
+        assert_eq!(left_out(&small), ["0", "1"]);
+        let mut large = small[..3].to_vec();
+        large.push(picture("large", 20, 9));
+        assert_eq!(left_out(&large), ["large"]);
     }
 
     /// An image that was written and then could not be is not taken for shown: once it can be

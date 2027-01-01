@@ -5829,6 +5829,21 @@ pub async fn current_viewport_owner<C: bmux_plugin_sdk::TypedDispatchClient>(
     }
 }
 
+/// Tell the server that this client shows no images.
+pub async fn report_no_attach_images<C: bmux_plugin_sdk::TypedDispatchClient>(
+    client: &mut C,
+) -> ClientResult<()> {
+    match bmux_pane_runtime_plugin_api::attach_client_images_v1::client::report_images(
+        client, false,
+    )
+    .await
+    {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) => typed_server_error("report-images", &err),
+        Err(err) => typed_dispatch_error("report-images", &err),
+    }
+}
+
 /// Name this client for other clients' "sized by" hints.
 pub async fn set_attach_client_label<C: bmux_plugin_sdk::TypedDispatchClient>(
     client: &mut C,

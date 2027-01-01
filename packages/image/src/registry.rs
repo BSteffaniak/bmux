@@ -291,6 +291,22 @@ pub struct ImageRegistry {
     /// Kitty replies owed to the pane's program, in order (see [`Self::take_replies`]).
     #[cfg(feature = "kitty")]
     kitty_replies: Vec<u8>,
+    /// See [`Self::with_shown`].
+    shown: Option<Shown>,
+}
+
+/// Whether anyone may see the pane's images now.
+#[derive(Clone)]
+struct Shown(
+    // Only Kitty has queries to answer.
+    #[cfg_attr(not(feature = "kitty"), allow(dead_code))]
+    std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+);
+
+impl std::fmt::Debug for Shown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Shown")
+    }
 }
 
 /// Immutable retained placements for a text capture. No live delta log or
@@ -559,6 +575,7 @@ impl ImageRegistry {
             kitty_chunking: None,
             #[cfg(feature = "kitty")]
             kitty_replies: Vec::new(),
+            shown: None,
         }
     }
 
@@ -579,6 +596,15 @@ impl ImageRegistry {
     #[must_use]
     pub fn with_viewport_height(mut self, height: u16) -> Self {
         self.viewport_height = height;
+        self
+    }
+
+    /// Ask `shown` whether anyone may see the pane's images when a program queries for Kitty
+    /// graphics. While it says no, a query is not answered, as by a terminal without them; without
+    /// it, queries always are. It is called with the registry locked, and only for a query.
+    #[must_use]
+    pub fn with_shown(mut self, shown: std::sync::Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.shown = Some(Shown(shown));
         self
     }
 
@@ -607,6 +633,7 @@ impl ImageRegistry {
             empty.charge = self.charge.sibling();
             empty.viewport_height = self.viewport_height;
             empty.deferred = self.deferred;
+            empty.shown.clone_from(&self.shown);
             let normal = std::mem::replace(self, empty);
             self.normal_screen = Some(Box::new(normal));
         } else if let Some(normal) = self.normal_screen.take() {
@@ -2329,9 +2356,11 @@ impl ImageRegistry {
                 details,
             } => {
                 // A query answers whether the image could be loaded; nothing is kept.
-                let limit = self.kitty_byte_limit();
-                let loaded = Self::load_kitty(format, data, width, height, &details, limit);
-                self.kitty_reply(image_id, 0, details.quiet, loaded.map(|_| ()));
+                if self.shown.as_ref().is_none_or(|shown| (shown.0)()) {
+                    let limit = self.kitty_byte_limit();
+                    let loaded = Self::load_kitty(format, data, width, height, &details, limit);
+                    self.kitty_reply(image_id, 0, details.quiet, loaded.map(|_| ()));
+                }
             }
         }
         self.trim_kitty_uploads();
