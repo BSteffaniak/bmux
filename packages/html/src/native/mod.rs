@@ -3062,6 +3062,7 @@ impl LayoutEngine for NativePage {
 
     fn set_layout_threads(&mut self, threads: usize) {
         self.parallel = pool::parallel(Some(threads));
+        self.styles.pool = pool::scoped(Some(threads));
     }
 
     fn set_root_window(&mut self, rows: Option<std::ops::Range<u32>>) {

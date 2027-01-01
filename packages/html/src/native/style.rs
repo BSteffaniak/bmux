@@ -2,10 +2,9 @@
 //! cascade into a [`StyleMap`] driven by `bmux_dom` invalidations, presentational hints, the
 //! cell-grid normalization of box lengths, and computed values serialized for scripts.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bmux_css::media::{ColorScheme as CssColorScheme, Device};
 use bmux_css::properties::keywords::BorderStyle;
@@ -291,6 +290,8 @@ fn element_invalidations(dom: &Arena, id: u64, hint: RestyleHint) -> Vec<(u64, R
 /// The page's stylesheets, cascade and prepared styles.
 pub struct Styles {
     stylist: Stylist,
+    /// The threads that whole documents are styled on, if any.
+    pub pool: Option<super::pool::ScopedPool>,
     map: StyleMap,
     /// The page's own cascade (no cell sheet), for computed values scripts and hosts read:
     /// brought up to date lazily, from the same invalidations as `map`.
@@ -360,10 +361,10 @@ pub struct StyleAttributeGate {
     generation: Option<u64>,
     /// The document's loader, which records CSSOM writes as scripts make them.
     assets: Option<AssetLoader>,
-    decisions: RefCell<BTreeMap<String, bool>>,
+    decisions: Mutex<BTreeMap<String, bool>>,
     /// What the attributes of elements that are presentational hints say, by their text:
     /// elements that say the same share it, and it is the same whenever it is asked for.
-    hints: RefCell<BTreeMap<String, Arc<PropertyDeclarationBlock>>>,
+    hints: Mutex<BTreeMap<String, Arc<PropertyDeclarationBlock>>>,
 }
 
 /// The most hints that are kept.
@@ -372,7 +373,7 @@ const MAX_HINTS: usize = 4096;
 impl StyleAttributeGate {
     /// The declarations of presentational hints.
     fn hints(&self, css: String) -> Arc<PropertyDeclarationBlock> {
-        let mut hints = self.hints.borrow_mut();
+        let mut hints = self.hints.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(block) = hints.get(&css) {
             return Arc::clone(block);
         }
@@ -397,7 +398,8 @@ impl StyleAttributeGate {
         }
         *self
             .decisions
-            .borrow_mut()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .entry(text.to_string())
             .or_insert_with(|| {
                 // Decided (and reported, at the element) once per value and policy set.
@@ -519,6 +521,7 @@ impl Styles {
                 crate::models::Viewport::new(80, 24),
                 bmux_css::media::MediaType::Screen,
             )),
+            pool: super::pool::scoped(None),
             map: StyleMap::new(),
             page_map: StyleMap::new(),
             page_dirty: BTreeSet::new(),
@@ -596,8 +599,13 @@ impl Styles {
             || self.page_map.primary(root.to_bits()).is_none();
         if is_due && let Some(mut root) = Hinted::new(dom, root, &self.style_gate) {
             root.dirty = Some(&self.page_dirty);
-            self.stylist
-                .restyle_without_host(&root, &mut self.page_map, &self.map, &NoContainers);
+            let (map, styled) = (&mut self.page_map, &self.map);
+            match &self.pool {
+                Some(pool) => {
+                    (self.stylist).restyle_without_host_on(pool, &root, map, styled, &NoContainers)
+                }
+                None => (self.stylist).restyle_without_host(&root, map, styled, &NoContainers),
+            };
             self.page_dirty.clear();
         }
         // (One that is not in the tree any more has what it had when it was.)
@@ -855,7 +863,11 @@ impl Styles {
         let restyle = self.map.has_pending() || self.map.primary(root.to_bits()).is_none();
         let full = self.nodes.is_empty() || self.map.restyles_everything();
         if restyle && let Some(element) = Hinted::new(dom, root, &self.style_gate) {
-            self.restyle_stats = self.stylist.restyle(&element, &mut self.map, &NoContainers);
+            let map = &mut self.map;
+            self.restyle_stats = match &self.pool {
+                Some(pool) => (self.stylist).restyle_on(pool, &element, map, &NoContainers),
+                None => self.stylist.restyle(&element, map, &NoContainers),
+            };
         }
         let restyled = self.map.take_restyled();
         self.note_page_dirty(dom, &restyled);
@@ -986,7 +998,8 @@ impl Styles {
             self.style_gate.generation = Some(generation);
             if list != self.style_gate.list {
                 self.style_gate.list = list;
-                self.style_gate.decisions.borrow_mut().clear();
+                let decisions = self.style_gate.decisions.get_mut();
+                decisions.unwrap_or_else(PoisonError::into_inner).clear();
                 self.map.invalidate_all();
                 self.page_map.invalidate_all();
                 // Inline `<style>` decisions too: collect the sheets again.
@@ -2363,6 +2376,15 @@ impl StyledElement for Hinted<'_> {
                 .filter_map(|child| self.element(Some(child))),
         );
         true
+    }
+
+    /// What policies refuse is reported in the order of the document.
+    fn before_parallel_restyle(&self) {
+        if self.gate.list.is_some()
+            && let Some(text) = self.dom.get_attribute(self.id, "style")
+        {
+            self.gate.allows(self.id.to_bits(), &text);
+        }
     }
 
     fn shadow_scope(&self) -> Option<u64> {

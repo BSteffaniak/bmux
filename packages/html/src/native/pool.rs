@@ -1,12 +1,14 @@
-//! The thread pool parallel layout runs on ([`bmux_layout::Parallel`]).
+//! The thread pool parallel layout ([`bmux_layout::Parallel`]) and styling
+//! ([`bmux_css::stylist::StylePool`]) run on.
 //!
-//! Each layout's jobs borrow the page's box tree, so they run on `switchy_thread` scoped
-//! threads that end before the layout goes on (under `switchy_thread`'s simulator they are
-//! simulated threads its scheduler runs). The in-memory `simulator` backend lays out on the
-//! calling thread instead (no pool). Layouts come out the same either way.
+//! The jobs borrow the page's document and box tree, so they run on `switchy_thread` scoped
+//! threads that end before the page goes on (under `switchy_thread`'s simulator they are
+//! simulated threads its scheduler runs). The in-memory `simulator` backend styles and lays out on
+//! the calling thread instead (no pool). Styles and layouts come out the same either way.
 
 use std::sync::Arc;
 
+use bmux_css::stylist::StylePool;
 use bmux_layout::{LayoutPool, Parallel};
 
 /// Fewest inline formatting contexts a layout breaks ahead in parallel: fewer cost less
@@ -17,9 +19,9 @@ const MIN_JOBS: usize = 256;
 /// run schedules the same threads on any machine.
 const DEFAULT_THREADS: usize = 4;
 
-/// Runs a layout's jobs on scoped threads, the first on the calling thread.
+/// Runs jobs on scoped threads, the first on the calling thread.
 #[derive(Debug)]
-struct ScopedPool {
+pub struct ScopedPool {
     threads: usize,
 }
 
@@ -42,15 +44,28 @@ impl LayoutPool for ScopedPool {
     }
 }
 
+impl StylePool for ScopedPool {
+    fn threads(&self) -> usize {
+        self.threads
+    }
+
+    fn run<'a>(&self, jobs: Vec<Box<dyn FnOnce() + Send + 'a>>) {
+        LayoutPool::run(self, jobs);
+    }
+}
+
+/// The pool of `threads` threads (`None`: [`DEFAULT_THREADS`]); `None` for one thread or with the
+/// in-memory simulator backend.
+pub fn scoped(threads: Option<usize>) -> Option<ScopedPool> {
+    let threads = threads.unwrap_or(DEFAULT_THREADS);
+    (threads > 1 && !cfg!(feature = "simulator")).then_some(ScopedPool { threads })
+}
+
 /// The parallel layout for `threads` threads (`None`: [`DEFAULT_THREADS`]); `None` for one
 /// thread or with the in-memory simulator backend.
 pub fn parallel(threads: Option<usize>) -> Option<Parallel> {
-    if cfg!(feature = "simulator") {
-        return None;
-    }
-    let threads = threads.unwrap_or(DEFAULT_THREADS);
-    (threads > 1).then(|| Parallel {
-        pool: Arc::new(ScopedPool { threads }),
+    scoped(threads).map(|pool| Parallel {
+        pool: Arc::new(pool),
         min_jobs: MIN_JOBS,
     })
 }

@@ -1132,3 +1132,90 @@ fn rules_are_found_by_what_an_element_has() {
         );
     }
 }
+
+/// Runs jobs on threads of its own.
+struct Threads(usize, std::cell::Cell<usize>);
+
+impl StylePool for Threads {
+    fn threads(&self) -> usize {
+        self.0
+    }
+
+    fn run<'a>(&self, jobs: Vec<Box<dyn FnOnce() + Send + 'a>>) {
+        assert!(jobs.len() <= self.0);
+        self.1.set(self.1.get() + 1);
+        // simulation-safe: a test of what threads give, which none of them may change.
+        std::thread::scope(|scope| {
+            for job in jobs {
+                scope.spawn(job);
+            }
+        });
+    }
+}
+
+/// Several threads give the styles that one does, whatever the tree is like, and elements that
+/// were to be styled again are not afterwards.
+#[test]
+fn threads_give_the_styles_of_one() {
+    let css = "html { --a: 1px; font-size: 10px } .a { margin-left: 1rem; container-type: size }
+        .a .b { color: red } .a > .c + .b { padding-top: var(--a) } .b { --a: 2px; width: 2em }
+        p:nth-child(3n + 1) { border-top-width: inherit } .c::before { content: 'x'; color: blue }
+        .b:has(> .c) { font-size: 2em } @container style(--a: 2px) { .c { top: 3px } }
+        div:not(.a *) { height: 4px } .c .c { all: inherit } .b ~ p { left: 1px }";
+    let s = stylist(css);
+    let mut random = 11_u64;
+    let mut next = move |n: usize| {
+        random = random
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        usize::try_from(random >> 33).unwrap() % n
+    };
+    let pool = Threads(4, std::cell::Cell::new(0));
+    for round in 0..12 {
+        let mut tree = Tree::new();
+        tree.add(None, "html", &[]);
+        // (From wide trees to deep ones.)
+        let near = [1, 3, 30, 3000][round % 4];
+        for _ in 0..2_000 {
+            let parent = tree.len() - 1 - next(tree.len().min(near));
+            let class = ["a", "b", "c", "a b", ""][next(5)];
+            tree.add(
+                Some(parent),
+                ["div", "p", "em"][next(3)],
+                &[("class", class)],
+            );
+        }
+        let root = tree.node(0);
+        let mut expected = StyleMap::new();
+        let alone = s.restyle(&root, &mut expected, &NoContainers);
+        let mut map = StyleMap::new();
+        for again in [false, true] {
+            if again {
+                map.invalidate(5, RestyleHint::SELF);
+                map.invalidate(1_500, RestyleHint::CHILDREN);
+                map.invalidate_all();
+            }
+            let stats = s.restyle_on(&pool, &root, &mut map, &NoContainers);
+            assert_eq!(stats.cascaded + stats.shared, alone.cascaded + alone.shared);
+            assert!(!map.has_pending());
+            assert_eq!(map.styles.len(), tree.len());
+            assert_eq!(map.asked, expected.asked);
+            let mut restyled = map.take_restyled();
+            restyled.sort_unstable();
+            assert!(restyled.iter().copied().eq(0..tree.len() as u64));
+            for (id, style) in &expected.styles {
+                let given = &map.styles[id];
+                assert_eq!(given.primary, style.primary, "round {round}, element {id}");
+                assert_eq!(given.pseudos, style.pseudos, "round {round}, element {id}");
+                let rules = |style: &ElementStyles| style.matched.as_ref().map(|m| m.rules.clone());
+                assert_eq!(rules(given), rules(style), "round {round}, element {id}");
+            }
+        }
+        // (Then a change is one as always.)
+        map.invalidate(7, RestyleHint::SELF);
+        let stats = s.restyle_on(&pool, &root, &mut map, &NoContainers);
+        assert!(stats.cascaded + stats.shared < 10, "{stats:?}");
+    }
+    // (Not those where each element is in the one before.)
+    assert!(pool.1.get() >= 12, "{}", pool.1.get());
+}

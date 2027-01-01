@@ -30,9 +30,12 @@ use crate::values::length::ContainerSize;
 mod about;
 mod carried;
 mod changes;
+mod parallel;
 
 pub use about::Former;
 pub use changes::{ChangedRules, SheetsChange};
+pub use parallel::StylePool;
+use parallel::{Below, Split};
 
 /// An element the stylist can style: selector matching plus style inputs.
 pub trait StyledElement: Element {
@@ -77,6 +80,10 @@ pub trait StyledElement: Element {
         let _ = out;
         false
     }
+
+    /// Called for every element of a tree, in the order of the tree, before several threads
+    /// style it ([`Stylist::restyle_on`]): what styling has to do in that order.
+    fn before_parallel_restyle(&self) {}
 
     /// The opaque id of the shadow root the element is in (`None` in a document tree); its
     /// author rules come from that shadow root's stylesheets
@@ -1258,6 +1265,50 @@ enum Forced {
     Rules,
 }
 
+/// A step of a walk over a tree.
+#[derive(Clone)]
+enum Frame<E> {
+    /// An element, why it is forced to restyle, the element it inherits from (its flat tree
+    /// parent), and which one of the tree it is when that is split ([`Split`]).
+    Enter(E, Forced, Option<u64>, usize),
+    Exit(E),
+}
+
+/// What all steps of a restyle have in common.
+struct Walk<'a, E> {
+    containers: &'a dyn ContainerSizes<E>,
+    /// The styles with the rules of the host, for a restyle without them.
+    with_host: Option<&'a StyleMap>,
+    /// Everything is styled again.
+    full: bool,
+    /// The element at the top of the tree, which `rem` is of.
+    root_id: u64,
+}
+
+/// What a thread keeps during a restyle, for elements that are alike.
+#[derive(Default)]
+struct Kept {
+    memo: MatchMemo,
+    /// Styles by their cascade inputs, shared by every element of this restyle with the
+    /// same inputs (parent style, matched rules, style attribute, hints, rootness).
+    /// Each entry keeps what its key points at alive, so the
+    /// addresses cannot be reused by others during the restyle.
+    cache: BTreeMap<SharingKey, SharingEntry>,
+    differences: Differences,
+    /// The lists of rules that matched, each once.
+    lists: BTreeSet<Arc<[u32]>>,
+    /// Pseudo-element styles by pseudo-element, originating style and matched rules.
+    pseudo_cache: BTreeMap<PseudoKey, PseudoEntry>,
+}
+
+fn top_of<E: StyledElement>(element: &E) -> u64 {
+    let mut top = element.clone();
+    while let Some(parent) = top.parent_element() {
+        top = parent;
+    }
+    top.opaque_id()
+}
+
 /// The style of the parent or of the root element, for elements that have one.
 type AboveStyle = Option<Arc<ComputedValues>>;
 
@@ -1359,6 +1410,14 @@ impl StyleMap {
     /// The elements restyled since the last call, in the order they were restyled.
     pub fn take_restyled(&mut self) -> Vec<u64> {
         std::mem::take(&mut self.restyled)
+    }
+
+    /// Notes that each of `children` is to be styled again.
+    fn note_children<E: StyledElement>(&mut self, children: &[E]) {
+        for child in children {
+            let entry = self.pending.entry(child.opaque_id()).or_default();
+            *entry = entry.union(RestyleHint::SELF);
+        }
     }
 
     /// The rules that match an element, if they are known and those of `rules_id`, and its style.
@@ -2278,7 +2337,7 @@ impl Stylist {
         map: &mut StyleMap,
         containers: &dyn ContainerSizes<E>,
     ) -> RestyleStats {
-        self.restyle_tree(root, map, containers, None)
+        self.restyle_tree(root, map, containers, None, None).0
     }
 
     /// Styles as [`Self::restyle`] does, but without the user-agent sheets that the host added
@@ -2293,7 +2352,8 @@ impl Stylist {
         styled: &StyleMap,
         containers: &dyn ContainerSizes<E>,
     ) -> RestyleStats {
-        self.restyle_tree(root, map, containers, Some(styled))
+        self.restyle_tree(root, map, containers, Some(styled), None)
+            .0
     }
 
     /// The rules in `styles` that matched, when they are still those there are.
@@ -2302,36 +2362,18 @@ impl Stylist {
         (matched.rules_id == self.rules_id).then(|| Arc::clone(&matched.rules))
     }
 
-    #[allow(clippy::too_many_lines)]
-    // One traversal loop: matching, sharing, pseudo-elements and propagation share state.
+    /// Styles the tree of `root`, and returns the parts of it that `split` left for others.
     fn restyle_tree<E: StyledElement>(
         &self,
         root: &E,
         map: &mut StyleMap,
         containers: &dyn ContainerSizes<E>,
         with_host: Option<&StyleMap>,
-    ) -> RestyleStats {
-        enum Frame<E> {
-            /// An element, why it is forced to restyle, and the element it
-            /// inherits from (its flat tree parent).
-            Enter(E, Forced, Option<u64>),
-            Exit(E),
-        }
-        let mut stats = RestyleStats::default();
+        mut split: Option<Split<E>>,
+    ) -> (RestyleStats, Option<Split<E>>) {
         map.restyled.clear();
         let full = std::mem::take(&mut map.full);
         let mut bloom = BloomFilter::new();
-        let memo = MatchMemo::default();
-        // Styles by their cascade inputs, shared by every element of this restyle with the
-        // same inputs (parent style, matched rules, style attribute, hints, rootness).
-        // Each entry keeps what its key points at alive, so the
-        // addresses cannot be reused by others during the restyle.
-        let mut cache: BTreeMap<SharingKey, SharingEntry> = BTreeMap::new();
-        let mut differences = Differences::default();
-        // The lists of rules that matched, each once.
-        let mut lists: BTreeSet<Arc<[u32]>> = BTreeSet::new();
-        // Pseudo-element styles by pseudo-element, originating style and matched rules.
-        let mut pseudo_cache: BTreeMap<PseudoKey, PseudoEntry> = BTreeMap::new();
         // Seed the bloom filter with the root's ancestors.
         let mut ancestors = Vec::new();
         let mut current = root.parent_element();
@@ -2344,23 +2386,59 @@ impl Stylist {
         }
         let root_parent = root.parent_element().map(|parent| parent.opaque_id());
         let forced = if full { Forced::Rules } else { Forced::No };
-        let mut stack = vec![Frame::Enter(root.clone(), forced, root_parent)];
-        let root_id = {
-            let mut top = root.clone();
-            while let Some(parent) = top.parent_element() {
-                top = parent;
-            }
-            top.opaque_id()
+        let stack = vec![Frame::Enter(root.clone(), forced, root_parent, 0)];
+        let walk = Walk {
+            containers,
+            with_host,
+            full,
+            root_id: top_of(root),
         };
+        let stats = self.walk(
+            &walk,
+            stack,
+            &mut bloom,
+            map,
+            &mut Kept::default(),
+            split.as_mut(),
+        );
+        (stats, split)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    // One traversal loop: matching, sharing, pseudo-elements and propagation share state.
+    fn walk<E: StyledElement>(
+        &self,
+        walk: &Walk<'_, E>,
+        mut stack: Vec<Frame<E>>,
+        bloom: &mut BloomFilter,
+        map: &mut StyleMap,
+        kept: &mut Kept,
+        mut split: Option<&mut Split<E>>,
+    ) -> RestyleStats {
+        let Walk {
+            containers,
+            with_host,
+            full,
+            root_id,
+        } = *walk;
+        let Kept {
+            memo,
+            cache,
+            differences,
+            lists,
+            pseudo_cache,
+        } = kept;
+        let memo = &*memo;
+        let mut stats = RestyleStats::default();
         // (The root is styled first: asked when it is.)
         let roots_alike = std::cell::OnceCell::new();
         while let Some(frame) = stack.pop() {
-            let (element, forced, parent) = match frame {
+            let (element, forced, parent, at) = match frame {
                 Frame::Exit(element) => {
-                    push_hashes(&mut bloom, &element, false);
+                    push_hashes(bloom, &element, false);
                     continue;
                 }
-                Frame::Enter(element, forced, parent) => (element, forced, parent),
+                Frame::Enter(element, forced, parent, at) => (element, forced, parent, at),
             };
             let id = element.opaque_id();
             let hint = map.pending.remove(&id).unwrap_or_default();
@@ -2411,7 +2489,7 @@ impl Stylist {
                 let hints = element.presentational_hints();
                 let is_root = parent.is_none();
                 let context =
-                    MatchingContext::with_bloom(self.quirks_mode, &bloom).remembering(&memo);
+                    MatchingContext::with_bloom(self.quirks_mode, bloom).remembering(memo);
                 if let Some(shadow) = self.shadow_inputs(&element) {
                     // Shadow trees, hosts with `:host` rules, slotted elements and parts:
                     // rules come from several trees, so these styles are not shared.
@@ -2470,16 +2548,19 @@ impl Stylist {
                     map.styles.insert(id, styles);
                     map.restyled.push(id);
                     stack.push(Frame::Exit(element.clone()));
-                    push_hashes(&mut bloom, &element, true);
+                    push_hashes(bloom, &element, true);
                     let mut children = Vec::new();
                     element.style_children(&mut children);
-                    for child in children.into_iter().rev() {
-                        if hint.intersects(RestyleHint::CHILDREN) {
-                            let entry = map.pending.entry(child.opaque_id()).or_default();
-                            *entry = entry.union(RestyleHint::SELF);
-                        }
-                        stack.push(Frame::Enter(child, children_forced, Some(id)));
+                    if hint.intersects(RestyleHint::CHILDREN) {
+                        map.note_children(&children);
                     }
+                    let below = Below {
+                        children,
+                        forced: children_forced,
+                        parent: id,
+                        at,
+                    };
+                    below.enter(&mut stack, split.as_deref_mut(), bloom, map);
                     continue;
                 }
                 let known = with_host.map_or_else(
@@ -2559,7 +2640,7 @@ impl Stylist {
                         let inputs = of.as_ref()?;
                         let with_host = with_host.is_none();
                         let had = map.styles.get(&id)?;
-                        self.carried(had, &matched, with_host, inputs, &mut differences)
+                        self.carried(had, &matched, with_host, inputs, differences)
                     })
                     .flatten();
                 let mut primary = if let Some(style) = cached.or(with_the_host) {
@@ -2704,7 +2785,7 @@ impl Stylist {
                 stats.skipped += 1;
             }
             stack.push(Frame::Exit(element.clone()));
-            push_hashes(&mut bloom, &element, true);
+            push_hashes(bloom, &element, true);
             let mut children = Vec::new();
             // Children nothing forces: only those that may need it.
             let dirty_only = children_forced == Forced::No
@@ -2714,13 +2795,16 @@ impl Stylist {
                 children.clear();
                 element.style_children(&mut children);
             }
-            for child in children.into_iter().rev() {
-                if hint.intersects(RestyleHint::CHILDREN) {
-                    let entry = map.pending.entry(child.opaque_id()).or_default();
-                    *entry = entry.union(RestyleHint::SELF);
-                }
-                stack.push(Frame::Enter(child, children_forced, Some(id)));
+            if hint.intersects(RestyleHint::CHILDREN) {
+                map.note_children(&children);
             }
+            let below = Below {
+                children,
+                forced: children_forced,
+                parent: id,
+                at,
+            };
+            below.enter(&mut stack, split.as_deref_mut(), bloom, map);
         }
         stats
     }

@@ -1,7 +1,7 @@
 //! Selector lists parsed lately, by their text: scripts call `matches` and `querySelector` with
 //! the same few strings over and over, and parsing one costs more than matching it.
 
-use std::cell::RefCell;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use bmux_css::selectors::SelectorList;
 
@@ -20,10 +20,21 @@ const LONGEST: usize = 4096;
 type Entry = Option<(Box<str>, Option<SelectorList>)>;
 
 /// See the module documentation. Empty (and without an allocation) until its first text.
-#[derive(Debug, Clone, Default)]
-pub struct SelectorCache(RefCell<Vec<Entry>>);
+/// (Only one thread queries at a time; the lock lets others read the document meanwhile.)
+#[derive(Debug, Default)]
+pub struct SelectorCache(Mutex<Vec<Entry>>);
+
+impl Clone for SelectorCache {
+    fn clone(&self) -> Self {
+        Self(Mutex::new(self.entries().clone()))
+    }
+}
 
 impl SelectorCache {
+    fn entries(&self) -> MutexGuard<'_, Vec<Entry>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// What [`Dom::parse_selector_list`] returns for `text`.
     ///
     /// # Errors
@@ -33,7 +44,7 @@ impl SelectorCache {
         if text.len() > LONGEST {
             return Dom::parse_selector_list(text);
         }
-        let mut entries = self.0.borrow_mut();
+        let mut entries = self.entries();
         if entries.is_empty() {
             entries.resize(PLACES, None);
         }
@@ -49,6 +60,7 @@ impl SelectorCache {
             set[0] = Some((text.into(), Dom::parse_selector_list(text).ok()));
         }
         let list = set[0].as_ref().and_then(|(_, list)| list.clone());
+        drop(entries);
         list.ok_or(DomError::Syntax)
     }
 }
@@ -86,8 +98,8 @@ mod tests {
                 assert_eq!(cache.parse(text), want, "{text} in round {round}");
             }
         }
-        assert_eq!(cache.0.borrow().len(), PLACES);
-        assert!(cache.0.borrow().iter().all(Option::is_some));
+        assert_eq!(cache.entries().len(), PLACES);
+        assert!(cache.entries().iter().all(Option::is_some));
     }
 
     #[test]
@@ -100,7 +112,7 @@ mod tests {
             cache.parse(&same.next().unwrap()).unwrap();
             cache.parse("p").unwrap();
         }
-        let entries = cache.0.borrow();
+        let entries = cache.entries().clone();
         let kept: Vec<&str> = entries[set..set + WAYS]
             .iter()
             .flatten()
@@ -115,7 +127,7 @@ mod tests {
         let cache = SelectorCache::default();
         let long = vec!["div"; LONGEST].join(",");
         assert_eq!(cache.parse(&long), Dom::parse_selector_list(&long));
-        assert!(cache.0.borrow().is_empty());
+        assert!(cache.entries().is_empty());
         assert_eq!(cache.parse(""), Err(DomError::Syntax));
     }
 }
