@@ -351,8 +351,9 @@ run(async () => {
   while (!isFree) {
     server = await serve((message, send) => send(reply(message, [], 0x8380)));
     isFree = await new Promise((done) => {
-      long.once("error", () => done(false));
-      long.listen(server.address().port, "127.0.0.1", () => done(true));
+      const listens = () => done(true);
+      long.once("error", () => { long.off("listening", listens); done(false); });
+      long.listen(server.address().port, "127.0.0.1", listens);
     });
   }
   const found = await new Promise((done) => resolver([server]).resolveTxt("long.com", (error, all) => done(all)));
