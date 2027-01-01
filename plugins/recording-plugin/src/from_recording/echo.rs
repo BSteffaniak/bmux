@@ -46,8 +46,8 @@ struct Line {
     /// What the pane showed since the line was begun, without styles.
     output: String,
     end: End,
-    /// Others were still to be shown when it ended, so the first line of output
-    /// after it need not be its own.
+    /// The pane had something else to show when it ended, so the first line of
+    /// output after it need not be its own.
     ahead: bool,
     /// The fields that were shown.
     shown: BTreeSet<usize>,
@@ -62,11 +62,14 @@ pub(super) struct Echo {
 impl Echo {
     /// `data` was typed. `near_cursor` gives what the pane showed at its cursor, as
     /// far back as a text of some length may begin, and `next_id` a line's number.
-    /// Its program may have the `whole_screen`. Returns the lines `data` is a part of.
+    /// Its program may have the `whole_screen`, or be `busy` with what came before: a
+    /// shell that still starts shows its prompt first, which may have several lines.
+    /// Returns the lines `data` is a part of.
     pub(super) fn typed(
         &mut self,
         data: &[u8],
         whole_screen: bool,
+        busy: bool,
         near_cursor: impl Fn(usize) -> String,
         mut next_id: impl FnMut() -> usize,
     ) -> Vec<usize> {
@@ -87,7 +90,7 @@ impl Echo {
                     shown: BTreeSet::new(),
                 });
             }
-            let ahead = several || self.lines.len() > 1;
+            let ahead = busy || several || self.lines.len() > 1;
             let line = self.lines.last_mut().expect("it was just added");
             line.typed.extend_from_slice(part);
             ids.push(line.id);

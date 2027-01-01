@@ -622,6 +622,36 @@ fn a_password_gets_a_warning_that_does_not_say_it() {
     }
 }
 
+/// A shell shows what was typed ahead after its first prompt, which can have several
+/// lines, and a terminal can set itself up before. A password typed ahead is still told.
+#[test]
+fn what_is_typed_before_the_first_prompt_is_looked_for_after_it() {
+    for (set_up, shown, named) in [
+        ("", "echo hello\r\nhello\r\n", &[][..]),
+        ("\x1b[?25l\x1b[2J\x1b[H", "echo hello\r\nhello\r\n", &[]),
+        ("", "\r\n", &["send-keys keys='echo hello\\r'"]),
+    ] {
+        let mut recording = Recording::default().layout(0, one_pane());
+        if !set_up.is_empty() {
+            recording = recording.shown(10, A, set_up);
+        }
+        let conversion = recording
+            .typed(20, A, "echo hello\r")
+            .shown(300, A, "\r\nme@host ~/bmux\r\n$ ")
+            .shown(310, A, shown)
+            .shown(320, A, "\r\nme@host ~/bmux\r\n$ ")
+            .convert();
+        assert_eq!(named_lines(&conversion), named, "{}", conversion.playbook);
+        assert!(
+            conversion
+                .playbook
+                .contains("\nwait-for pattern='\\S'\nsend-keys"),
+            "{}",
+            conversion.playbook
+        );
+    }
+}
+
 /// A recording at a prompt for a password.
 fn asked_for_a_password() -> Recording {
     Recording::default()

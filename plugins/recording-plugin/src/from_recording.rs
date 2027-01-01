@@ -879,6 +879,11 @@ impl Converter {
         let Some(screen) = self.screens.get_mut(&pane_id) else {
             return Vec::new();
         };
+        let busy = screen.begun_before
+            || screen
+                .unanswered
+                .as_ref()
+                .is_some_and(|unanswered| unanswered.busy);
         screen.typed(data, now);
         let whole_screen = screen.stream.grid().mode() == bmux_terminal_grid::GridMode::Alternate;
         let mut echo = std::mem::take(&mut screen.echo);
@@ -886,6 +891,7 @@ impl Converter {
         let lines = echo.typed(
             data,
             whole_screen,
+            busy,
             |length| screen.near_cursor(length),
             || {
                 typed_lines.push(Vec::new());
@@ -986,7 +992,8 @@ impl Converter {
                 }
                 continue;
             }
-            let shortest = if std::mem::take(&mut screen.begun_before) {
+            // A terminal may set itself up before its program shows anything.
+            let shortest = if !lines.is_empty() && std::mem::take(&mut screen.begun_before) {
                 2
             } else {
                 1
