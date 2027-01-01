@@ -92,6 +92,13 @@ pub fn disable_raw_mode() -> io::Result<()> {
     Ok(())
 }
 
+/// Drop what was typed and not read yet.
+pub fn discard_input() -> io::Result<()> {
+    let tty = TtyFd::open()?;
+    // SAFETY: valid descriptor and queue selector.
+    check(unsafe { libc::tcflush(tty.raw_fd(), libc::TCIFLUSH) })
+}
+
 /// Let the terminal driver finish switching back to canonical input.
 ///
 /// BSD-derived kernels (including macOS) mark pending input for retyping

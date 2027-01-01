@@ -17,6 +17,13 @@ pub fn disable_raw_mode() -> io::Result<()> {
     set_raw_mode(false)
 }
 
+/// Does nothing: no simulated program reads the terminal after this one.
+// The same signature as the real implementations, which can fail.
+#[allow(clippy::unnecessary_wraps)]
+pub const fn discard_input() -> io::Result<()> {
+    Ok(())
+}
+
 fn set_raw_mode(raw: bool) -> io::Result<()> {
     if raw_mode_enabled() != raw {
         Terminal::open()?.set_raw(raw)?;

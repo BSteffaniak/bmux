@@ -58,7 +58,13 @@ impl Drive {
         session: &str,
         extra: &[(&str, &str)],
     ) {
-        let mut command = server.command(&["attach", session]);
+        self.start(server, &["attach", session], extra);
+    }
+
+    /// Run bmux with `args` in a 100x30 terminal, with exactly the environment of `server`'s
+    /// commands and `extra`.
+    pub fn start(&self, server: &super::support::ServerEnv, args: &[&str], extra: &[(&str, &str)]) {
+        let mut command = server.command(args);
         command.envs(extra.iter().copied());
         let text = |word: &std::ffi::OsStr| word.to_str().expect("utf-8").to_owned();
         // A killed test cannot run `drop`: the session ends with this process.
@@ -76,10 +82,26 @@ impl Drive {
             .get_envs()
             .filter_map(|(name, value)| Some((name, value?)));
         words.extend(set.map(|(name, value)| format!("{}={}", text(name), text(value))));
+        // Its process id, for a test that signals it.
+        let pid = self.root.join("pid");
+        let pid = pid.to_str().expect("utf-8").to_owned();
+        let script = "echo $$ > \"$0\"; exec \"$@\"";
+        words.extend(["/bin/sh", "-c", script, &pid].map(str::to_owned));
         words.push(text(command.get_program()));
         words.extend(command.get_args().map(text));
         let words = words.iter().map(String::as_str).collect::<Vec<_>>();
         self.ok(&words, "start the attach client");
+    }
+}
+
+impl Drive {
+    /// Send the client started by [`Self::start`] `signal`.
+    #[allow(dead_code)] // Each integration target compiles this module; not all send signals.
+    pub fn signal(&self, signal: i32) {
+        let pid = std::fs::read_to_string(self.root.join("pid")).expect("the client's process id");
+        let pid = pid.trim().parse().expect("a process id");
+        // SAFETY: the client runs, so the id is its own.
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0, "signal the client");
     }
 }
 

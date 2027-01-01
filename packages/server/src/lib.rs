@@ -3957,9 +3957,11 @@ async fn handle_connection(
     let writer_admission = Arc::clone(&admission);
     let (writer_done_tx, mut writer_done_rx) = oneshot::channel();
     let mut connection_shutdown = shutdown_tx.subscribe();
+    let mut writer_shutdown = shutdown_tx.subscribe();
     let writer_task = switchy_async::task::spawn(async move {
         // A cancelled handler must not release admission while its writer lives.
-        write_queued_frames(writer, control_rx, bulk_rx, Duration::from_secs(5)).await;
+        let stall = Duration::from_secs(5);
+        write_queued_frames(writer, control_rx, bulk_rx, stall, &mut writer_shutdown).await;
         drop(writer_admission);
         let _ = writer_done_tx.send(());
     });
@@ -4342,6 +4344,18 @@ async fn handle_connection(
     Ok(())
     }.await;
 
+    // The server is stopping. The client hears it here, before its connection ends, so that
+    // it does not start a server again. Without room in the queue it is not told: a client
+    // that does not read must not hold back the stop.
+    let stopping = *shutdown_tx.subscribe().borrow();
+    if stopping
+        && !lease_revoked
+        && event_push_task.is_some()
+        && let Some(frame) = encode_event_frame(&Event::ServerStopping, frame_codec.as_deref())
+    {
+        let _ = control_tx.try_send(frame);
+    }
+
     // Requests already running finish: they are never cancelled mid-effect.
     // A revoked stream lease is the exception; its requests must not continue.
     if lease_revoked {
@@ -4371,7 +4385,8 @@ async fn handle_connection(
     {
         writer_task.abort();
     }
-    finish_writer(writer_task, std::time::Duration::from_secs(5)).await;
+    // Once the server is stopping, the writer gives up by itself ([`STOPPING_STALL`]).
+    finish_writer(writer_task, Duration::from_secs(5)).await;
 
     state.connections.disconnected(client_id.0).await;
     {
@@ -4715,14 +4730,33 @@ impl RequestServer {
     }
 }
 
+/// How long after the server began to stop its clients may take to read what is queued for them:
+/// one that does not read must not hold back the stop. For all their frames together.
+const STOPPING_STALL: Duration = Duration::from_secs(1);
+
+/// Returns [`STOPPING_STALL`] after the server began to stop.
+async fn stopping_stall_over(shutdown: &mut watch::Receiver<bool>) {
+    while !*shutdown.borrow_and_update() {
+        if shutdown.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+    }
+    switchy_async::time::sleep(STOPPING_STALL).await;
+}
+
 /// Write queued frames until both queues close, or the peer reads nothing for `stall`. A slow
-/// peer that keeps reading is served, however long a frame takes.
+/// peer that keeps reading is served, however long a frame takes, until the server stops.
 async fn write_queued_frames(
     mut writer: bmux_ipc::transport::ErasedIpcStreamWriter,
     mut control_frames: mpsc::BoundedReceiver<Vec<u8>>,
     mut bulk_frames: mpsc::BoundedReceiver<Vec<u8>>,
     stall: Duration,
+    shutdown: &mut watch::Receiver<bool>,
 ) {
+    let stopping_stall = stopping_stall_over(shutdown);
+    switchy_async::pin!(stopping_stall);
+    // From then on a frame is written only if the peer takes it at once.
+    let mut stall_over = false;
     let mut control_open = true;
     let mut bulk_open = true;
     // Control frames go first, but a steady stream of them (replies to a
@@ -4759,6 +4793,11 @@ async fn write_queued_frames(
                     continue;
                 }
             }
+            // Here too, so that the time counts from the stop and not from the next frame.
+            () = &mut stopping_stall, if !stall_over => {
+                stall_over = true;
+                continue;
+            }
             }
         };
         if lane == "control" {
@@ -4768,7 +4807,21 @@ async fn write_queued_frames(
         }
         // Whatever fails may leave a partial frame on the wire. Close the transport
         // and discard both queues; never resume or retry this frame.
-        match writer.write_raw_frame_unless_stalled(&frame, stall).await {
+        let written = switchy_async::select! {
+            biased;
+            written = writer.write_raw_frame_unless_stalled(&frame, stall) => written,
+            () = async {
+                if stall_over {
+                    switchy_async::task::yield_now().await;
+                } else {
+                    stopping_stall.as_mut().await;
+                }
+            } => {
+                warn!("a client did not read while the server stops; closing connection");
+                break;
+            }
+        };
+        match written {
             Ok(()) => bmux_perf_telemetry::trace::mark("server.frame_written", |fields| {
                 fields.insert("lane".into(), lane.into());
                 fields.insert("bytes".into(), frame.len().into());
@@ -7437,7 +7490,15 @@ mod tests {
                 .unwrap();
         }
         let task = switchy_async::task::spawn(async move {
-            write_queued_frames(writer, control_rx, bulk_rx, Duration::from_millis(50)).await;
+            let (_running, mut shutdown) = watch::channel(false);
+            write_queued_frames(
+                writer,
+                control_rx,
+                bulk_rx,
+                Duration::from_millis(50),
+                &mut shutdown,
+            )
+            .await;
             drop(permit);
         });
         let _abort = AbortOnDrop(task.abort_handle());
@@ -7452,6 +7513,57 @@ mod tests {
             path.exists(),
             "generic listener drop preserves endpoint ownership"
         );
+        remove_private_socket(&path).unwrap(); // This isolated fixture owns the socket pathname.
+    }
+
+    /// Clients that do not read are cut off [`STOPPING_STALL`] after the server began to stop,
+    /// however many they are and however much waits for them, also when that is queued later.
+    #[cfg(all(unix, not(feature = "simulator")))]
+    #[switchy_async::test]
+    async fn nonreading_sockets_do_not_hold_back_the_stop() {
+        let path = private_socket_path();
+        let endpoint = IpcEndpoint::UnixSocket(path.clone());
+        let listener = LocalIpcListener::bind(&endpoint).unwrap();
+        let (stop, _) = watch::channel(false);
+        let mut clients = Vec::new();
+        for _ in 0..2 {
+            let peer = LocalIpcStream::connect(&endpoint).await.unwrap();
+            let stream: ErasedIpcStream = listener.accept().await.unwrap().into();
+            let (reader, writer) = stream.into_split();
+            let (control_tx, control_rx) = mpsc::channel(16);
+            let (bulk_tx, bulk_rx) = mpsc::channel(16);
+            let mut shutdown = stop.subscribe();
+            let task = switchy_async::task::spawn(async move {
+                let stall = Duration::from_mins(5);
+                write_queued_frames(writer, control_rx, bulk_rx, stall, &mut shutdown).await;
+            });
+            clients.push((peer, reader, control_tx, bulk_tx, task));
+        }
+        let fill = |queue: &mpsc::BoundedSender<Vec<u8>>| {
+            while queue
+                .try_send(vec![0; bmux_ipc::frame::MAX_FRAME_PAYLOAD_SIZE])
+                .is_ok()
+            {}
+        };
+        fill(&clients[0].2);
+        fill(&clients[0].3);
+        switchy_async::time::sleep(STOPPING_STALL + Duration::from_millis(200)).await;
+        assert!(!clients[0].2.is_closed(), "a running server keeps waiting");
+
+        let stopped = switchy_time::instant_now();
+        stop.send_replace(true);
+        // The second one's frames come late: that starts no new second for it.
+        switchy_async::time::sleep(STOPPING_STALL * 3 / 4).await;
+        fill(&clients[1].2);
+        for (.., task) in &mut clients {
+            task.await.unwrap();
+        }
+        let took = stopped.elapsed();
+        assert!(
+            took >= STOPPING_STALL && took < STOPPING_STALL * 7 / 4,
+            "cut off after {took:?}"
+        );
+        drop((clients, listener));
         remove_private_socket(&path).unwrap(); // This isolated fixture owns the socket pathname.
     }
 
@@ -7488,7 +7600,15 @@ mod tests {
         drop(bulk_tx);
 
         let writer_task = switchy_async::task::spawn(async move {
-            write_queued_frames(writer, control_rx, bulk_rx, Duration::from_secs(2)).await;
+            let (_running, mut shutdown) = watch::channel(false);
+            write_queued_frames(
+                writer,
+                control_rx,
+                bulk_rx,
+                Duration::from_secs(2),
+                &mut shutdown,
+            )
+            .await;
         });
         let mut received = Vec::new();
         for _ in 0..8 {
@@ -7550,7 +7670,15 @@ mod tests {
         drop(control_tx);
         drop(bulk_tx);
         let writer_task = switchy_async::task::spawn(async move {
-            write_queued_frames(writer, control_rx, bulk_rx, Duration::from_secs(2)).await;
+            let (_running, mut shutdown) = watch::channel(false);
+            write_queued_frames(
+                writer,
+                control_rx,
+                bulk_rx,
+                Duration::from_secs(2),
+                &mut shutdown,
+            )
+            .await;
         });
         let mut received = Vec::new();
         for _ in 0..control_count + 2 {

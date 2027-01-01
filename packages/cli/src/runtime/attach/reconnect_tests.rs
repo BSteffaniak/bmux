@@ -69,6 +69,7 @@ const fn policy() -> ReconnectPolicy {
         backoff: ReconnectBackoff::fixed(Duration::from_millis(100), Duration::from_millis(400)),
         first_delay: None,
         gone_confirmations: 2,
+        ends_when_stopped: None,
     }
 }
 
@@ -513,4 +514,59 @@ async fn the_first_attempt_waits_as_long_as_the_other_side_asked() {
     assert!(seen.iter().all(|attempt| attempt.server_stopped));
     assert_eq!(seen[1].backoff, Duration::from_millis(200));
     assert_eq!(seen[1].outage, Duration::from_millis(1_434));
+}
+
+/// A stop on purpose ends the attachment after its limit, with one attempt more just before;
+/// `stopped_at` is the attempt that finds it out (0: known before the first).
+async fn ends_after_a_stop(stopped_at: u32) {
+    let mut host = ScriptedHost::new([]);
+    let policy = ReconnectPolicy {
+        ends_when_stopped: Some(Duration::from_secs(1)),
+        ..policy()
+    };
+    let started = Instant::now();
+    let mut last = Duration::ZERO;
+    let end = reconnect_in_place(&mut host, &policy, stopped_at == 0, 0, |attempt| {
+        last = attempt.outage;
+        let error = bmux_error::err!("no server");
+        std::future::ready(Err::<(), _>(ReattachFailure::Retry(
+            if attempt.number >= stopped_at {
+                error.context(ServerStopped)
+            } else {
+                error
+            },
+        )))
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        end,
+        ReconnectEnd::Exit(AttachExitReason::ServerStopped)
+    ));
+    assert_eq!(started.elapsed(), Duration::from_secs(1));
+    assert_eq!(last, Duration::from_secs(1));
+    let banner = &host.shown.last().expect("a banner").1;
+    assert!(matches!(banner, ConnectionBanner::Stopped { .. }));
+}
+
+#[switchy_async::test(start_paused = true)]
+async fn a_server_stopped_on_purpose_ends_the_attachment_after_a_while() {
+    ends_after_a_stop(0).await;
+    ends_after_a_stop(2).await;
+}
+
+/// Without the limit (`bmux attach`) it waits, and a server that runs again gets it back either way.
+#[switchy_async::test(start_paused = true)]
+async fn a_stopped_server_that_runs_again_gets_its_attachment_back() {
+    for (limit, failures) in [(None, 30), (Some(Duration::from_secs(10)), 5)] {
+        let mut host = ScriptedHost::new([]);
+        let policy = ReconnectPolicy {
+            ends_when_stopped: limit,
+            ..policy()
+        };
+        let end = reconnect_in_place(&mut host, &policy, true, 0, failing_then_ok(failures))
+            .await
+            .unwrap();
+        assert!(matches!(end, ReconnectEnd::Reattached(at) if at == failures + 1));
+    }
 }

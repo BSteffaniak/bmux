@@ -30,6 +30,15 @@ pub fn disable_raw_mode() -> io::Result<()> {
     sys::disable_raw_mode()
 }
 
+/// Drop what was typed and not read yet.
+///
+/// # Errors
+///
+/// Returns any error from opening the terminal or discarding its input.
+pub fn discard_input() -> io::Result<()> {
+    sys::discard_input()
+}
+
 /// Whether raw mode is currently enabled.
 ///
 /// # Errors

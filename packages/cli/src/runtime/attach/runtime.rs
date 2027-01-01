@@ -202,6 +202,9 @@ pub trait AttachTerminal: Write {
 
     fn restore_after_attach_ui(&mut self) -> Result<()>;
 
+    /// Drop what was typed and not read yet, so that it does not reach the shell.
+    fn discard_input(&mut self) {}
+
     /// The attachment shows this session, and has handled every event it took.
     fn set_attached_session_id(&self, _session_id: Uuid) {}
 
@@ -363,6 +366,9 @@ trait AttachHost {
 
     fn restore_after_attach_ui(&mut self) -> Result<()>;
 
+    /// Drop what was typed and not read yet, so that it does not reach the shell.
+    fn discard_input(&mut self) {}
+
     /// The attachment shows this session, and has handled every event it took.
     fn set_attached_session_id(&self, _session_id: Uuid) {}
 
@@ -471,6 +477,9 @@ impl<T: AttachTerminal + ?Sized> AttachHost for TerminalAttachHost<'_, T> {
     }
     fn restore_after_attach_ui(&mut self) -> Result<()> {
         self.0.restore_after_attach_ui()
+    }
+    fn discard_input(&mut self) {
+        self.0.discard_input();
     }
     fn set_attached_session_id(&self, id: Uuid) {
         self.0.set_attached_session_id(id);
@@ -2614,6 +2623,12 @@ impl AttachTerminal for RealAttachTerminal {
             .context("failed writing attach output");
         let display = restore_terminal_after_attach_ui();
         modes.and(drained).and(display)
+    }
+
+    fn discard_input(&mut self) {
+        if let Err(error) = bmux_terminal::terminal::discard_input() {
+            switchy_log::warn!("what was typed last may reach the shell: {error}");
+        }
     }
 
     #[cfg(any(
@@ -8975,6 +8990,8 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     // compiler cannot prove this through the switchy_async::select! macro expansion.
     #[allow(unused_assignments)]
     let mut exit_reason = AttachExitReason::Detached;
+    // The attachment ended while its connection was lost.
+    let mut ended_in_outage = false;
 
     // Detect host terminal image capabilities (Sixel, Kitty graphics, iTerm2)
     // and store in view_state for the compositor.
@@ -11626,6 +11643,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         Ok(super::reconnect::ReconnectEnd::Reattached(reattached)) => reattached,
         Ok(super::reconnect::ReconnectEnd::Exit(reason)) => {
             exit_reason = reason;
+            ended_in_outage = true;
             break 'connection;
         }
         Err(error) => return Err(error),
@@ -11778,6 +11796,10 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         }
     }
     terminal.restore_after_attach_ui()?;
+    if ended_in_outage {
+        // Typed for a pane that nobody reads any more: not for the shell.
+        terminal.discard_input();
+    }
     if let Some(message) = attach_exit_message(exit_reason)
         && let Some(output) = terminal.output()
     {
@@ -16159,7 +16181,8 @@ pub const fn attach_exit_status_code(reason: AttachExitReason) -> u8 {
         AttachExitReason::Detached
         | AttachExitReason::Quit
         | AttachExitReason::StreamClosed
-        | AttachExitReason::SessionGone => 0,
+        | AttachExitReason::SessionGone
+        | AttachExitReason::ServerStopped => 0,
         AttachExitReason::ConnectionLost => 1,
     }
 }
@@ -16170,6 +16193,7 @@ pub const fn attach_exit_message(reason: AttachExitReason) -> Option<&'static st
         AttachExitReason::StreamClosed => Some("attach ended unexpectedly: server stream closed"),
         AttachExitReason::ConnectionLost => Some("attach ended: connection to server lost"),
         AttachExitReason::SessionGone => Some(super::connection_banner::GONE_MESSAGE),
+        AttachExitReason::ServerStopped => Some(super::connection_banner::STOPPED_MESSAGE),
     }
 }
 
