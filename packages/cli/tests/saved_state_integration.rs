@@ -11,6 +11,8 @@
 #[cfg(target_os = "macos")]
 #[path = "support/managed_image.rs"]
 mod managed_image;
+#[path = "support/saved_file.rs"]
+mod saved_file;
 #[allow(dead_code)] // Shared process/path fixture supports other integration targets too.
 mod support;
 
@@ -26,9 +28,9 @@ use bmux_pane_runtime_plugin_api::attach_runtime_commands::{
 use bmux_pane_runtime_plugin_api::{
     pane_runtime_commands::client as panes, pane_runtime_state::client as pane_state,
 };
-use bmux_snapshot_plugin_api::SNAPSHOT_FILE_NAME;
 use bmux_snapshot_plugin_api::envelope::CombinedSnapshotEnvelope;
 use bmux_tabs_plugin_api::tabs_status;
+use saved_file::{kept_file, put_back, snapshot_file};
 use serde_json::Value;
 use switchy_uuid::Uuid;
 
@@ -146,31 +148,6 @@ async fn pane_ids(client: &mut BmuxClient, session: Uuid) -> Vec<Uuid> {
         .into_iter()
         .map(|pane| pane.id)
         .collect()
-}
-
-fn snapshot_file(env: &support::ServerEnv) -> std::path::PathBuf {
-    env.data_dir.join("runtime").join(SNAPSHOT_FILE_NAME)
-}
-
-/// The saved file as it is now, for [`put_back`].
-fn kept_file(env: &support::ServerEnv) -> Vec<u8> {
-    std::fs::read(snapshot_file(env)).expect("a saved file")
-}
-
-/// Put back a file that has what was closed since: what is closed leaves the server's file in
-/// a moment, however long other changes wait.
-async fn put_back(env: &support::ServerEnv, kept: &[u8]) {
-    let deadline = Instant::now() + support::HANG_GUARD;
-    loop {
-        support::assert_success(&env.run(&["server", "save"]), "save what was closed");
-        std::fs::write(snapshot_file(env), kept).expect("put the file back");
-        // Longer than the server waits with something closed that it is told of late.
-        switchy_async::time::sleep(Duration::from_secs(1)).await;
-        if kept_file(env) == kept {
-            return;
-        }
-        assert!(Instant::now() < deadline, "the server keeps saving");
-    }
 }
 
 /// The section `id` of the saved file, if there is a whole one.

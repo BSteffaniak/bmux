@@ -740,6 +740,12 @@ nothing else to find what is there already (`examples/live-plugin` does this).
 Startup steps that take longer than 60 seconds do not keep it back; the plugins
 then get `events_missed` with a `count` of 0 once the steps are done.
 
+They get the same after a restore while the server runs, once for each. A bundled
+plugin that replaces state others may keep says so with the host's service
+`host-events-commands`, `state-replaced` (capability `bmux.events.manage`): the
+host tells every plugin that handles host events. An installed plugin may not
+call it.
+
 A starting host, and a stopping one, waits up to 5 seconds for the plugins to
 handle its event. A plugin that fails or takes longer is named in
 the log, and the host goes on.

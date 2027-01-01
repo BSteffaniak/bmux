@@ -2742,6 +2742,17 @@ fn is_kept_from_plugins(event: &ServerEvent) -> bool {
     ) || is_pane_output_plugin_event(event)
 }
 
+/// Wakes the delivery of host events, as state that plugins may keep was
+/// replaced as a whole. Several at once are one: what is read then has them all.
+#[derive(Clone, Default)]
+pub(super) struct StateReplaced(Arc<switchy_async::sync::Notify>);
+
+impl StateReplaced {
+    pub fn tell(&self) {
+        self.0.notify_one();
+    }
+}
+
 /// Queue what the server reports for the plugins that handle events. Never
 /// ends: the server's own run does. Begins after `server_started`, which every
 /// plugin so hears first.
@@ -2749,22 +2760,24 @@ pub(super) async fn deliver_host_events(
     live_plugins: LivePlugins,
     mut events: bmux_server::HostEvents,
     start: Start,
+    replaced: StateReplaced,
 ) {
-    if start.until_told().await == started::Told::Early {
-        // What the plugins read then may have been replaced since.
-        let live_plugins = live_plugins.clone();
-        let replaced = async {
+    let told = start.until_told().await;
+    let late_steps = async {
+        if told == started::Told::Early {
+            // What the plugins read then may have been replaced since.
             start.steps_done().await;
-            event_queue::queue_missed(&live_plugins.snapshot(), live_plugins.held_events(), 0);
-            std::future::pending::<()>().await;
-        };
-        switchy_async::select! {
-            () = replaced => {}
-            () = queue_host_events(&live_plugins, &mut events) => {}
+            replaced.tell();
         }
-    } else {
-        queue_host_events(&live_plugins, &mut events).await;
-    }
+    };
+    let read_again = async {
+        loop {
+            replaced.0.notified().await;
+            event_queue::queue_missed(&live_plugins.snapshot(), live_plugins.held_events(), 0);
+        }
+    };
+    let reported = queue_host_events(&live_plugins, &mut events);
+    let ((), (), ()) = switchy_async::join!(late_steps, read_again, reported);
 }
 
 async fn queue_host_events(live_plugins: &LivePlugins, events: &mut bmux_server::HostEvents) {
@@ -5724,7 +5737,7 @@ allow_hyphen_values=true
             context.provided_capabilities,
             vec!["example.provider.write".to_string()]
         );
-        assert_eq!(context.services.len(), 12);
+        assert_eq!(context.services.len(), 13);
         assert!(
             context
                 .services
@@ -5884,7 +5897,7 @@ allow_hyphen_values=true
                 "example.provider.write".to_string()
             ]
         );
-        assert_eq!(context.services.len(), 13);
+        assert_eq!(context.services.len(), 14);
         assert!(
             context
                 .services

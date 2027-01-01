@@ -12,6 +12,7 @@ plugin bmux.host version 1;
 
 capability PLUGINS_READ = bmux.plugins.read;
 capability PLUGINS_MANAGE = bmux.plugins.manage;
+capability EVENTS_MANAGE = bmux.events.manage;
 
 interface host-lifecycle-types {
     enum shutdown-phase {
@@ -204,6 +205,17 @@ interface host-plugins-commands {
     /// replace or stop it. `reload` replaces it even when nothing changed.
     /// An error means nothing was changed.
     command sync(plugin-id: string, reload: bool) -> host-plugins-types.change;
+}
+
+/// For a plugin that replaced state that other plugins may keep.
+@capability(EVENTS_MANAGE)
+@interface-version(1)
+@access(owner-local)
+interface host-events-commands {
+    /// Tell every plugin that handles the host's events to read again whatever
+    /// it keeps: it gets `events_missed` with a count of 0, soon after this
+    /// answers.
+    command state-replaced() -> unit;
 }
 
 /// The set of running plugins, published again after every change so that

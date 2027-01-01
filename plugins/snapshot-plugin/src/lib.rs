@@ -43,8 +43,10 @@ pub use bmux_snapshot_plugin_api::envelope::{CombinedSnapshotEnvelope, SectionV1
 pub use orchestrator::BmuxSnapshotOrchestrator;
 
 use bmux_plugin_sdk::ComponentRole;
+use bmux_plugin_sdk::PluginHostServices;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::host_points::extension_points::lifecycle_v1 as lifecycle;
+use bmux_plugin_sdk::host_points::host_events_commands;
 use bmux_plugin_sdk::host_points::host_lifecycle_types::ShutdownPhase;
 use bmux_plugin_sdk::prelude::*;
 use bmux_plugin_sdk::rt;
@@ -285,6 +287,20 @@ impl Plugin for SnapshotPlugin {
     }
 }
 
+/// Have the plugins that keep what a restore may have changed read it again. No
+/// event tells of each restored thing; that this is told fails no restore.
+async fn tell_others(host: Option<PluginHostServices>) {
+    let Some(host) = host else {
+        return;
+    };
+    let told = host_events_commands::v1::Client::remote(host)
+        .state_replaced()
+        .await;
+    if let Err(error) = told {
+        warn!(%error, "other plugins do not hear that state was restored");
+    }
+}
+
 /// Hold `admission` open while `work` runs: the participant restore (or
 /// quiesce) window of a host lifecycle step.
 async fn admitted<T>(admission: &Admission, work: impl std::future::Future<Output = T>) -> T {
@@ -455,21 +471,21 @@ impl snapshot_commands::v2::SnapshotCommands for SnapshotPlugin {
 
     async fn restore_apply(
         &self,
-        _cx: &Call,
+        cx: &Call,
     ) -> author::Result<Result<snapshot_types::SnapshotApplySummary, snapshot_types::SnapshotError>>
     {
-        Ok(self.apply_live(None).await)
+        Ok(self.apply_live(cx, None).await)
     }
 }
 
 impl snapshot_adopt_v1::v1::SnapshotAdoptV1 for SnapshotPlugin {
     async fn adopt(
         &self,
-        _cx: &Call,
+        cx: &Call,
         target: String,
     ) -> author::Result<Result<snapshot_types::SnapshotApplySummary, snapshot_types::SnapshotError>>
     {
-        Ok(self.apply_live(Some(target)).await)
+        Ok(self.apply_live(cx, Some(target)).await)
     }
 }
 
@@ -477,11 +493,12 @@ impl SnapshotPlugin {
     /// Add what this server saved, or another `target`, and is missing.
     async fn apply_live(
         &self,
+        cx: &Call,
         target: Option<String>,
     ) -> Result<snapshot_types::SnapshotApplySummary, snapshot_types::SnapshotError> {
         let orchestrator = self.require_orchestrator()?;
         let restored = orchestrator
-            .restore_to_the_end(RESTORE_LIMIT, target)
+            .restore_to_the_end(RESTORE_LIMIT, target, tell_others(cx.host().cloned()))
             .await
             .map_err(|err| error_response("restore_failed", &err))?;
         let (brought_back, left) = restored

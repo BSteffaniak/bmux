@@ -9,6 +9,12 @@
 mod drive;
 #[path = "support/packaging.rs"]
 mod packaging;
+#[cfg(feature = "bundled-plugin-snapshot")]
+#[path = "support/saved_file.rs"]
+mod saved_file;
+#[cfg(feature = "bundled-plugin-snapshot")]
+#[path = "support/snapshot.rs"]
+mod snapshot;
 #[allow(dead_code)] // Reuse isolated paths and binary selection only.
 mod support;
 
@@ -17,8 +23,8 @@ use bmux_ipc::InvokeServiceKind;
 use bmux_plugin_sdk::host_points::host_plugin_problems::PluginProblem;
 use bmux_plugin_sdk::host_points::host_plugins_types::{Change, RunningPlugin};
 use bmux_plugin_sdk::host_points::{
-    host_plugin_problems, host_plugin_settings, host_plugins_commands, host_plugins_events,
-    host_plugins_state,
+    host_events_commands, host_plugin_problems, host_plugin_settings, host_plugins_commands,
+    host_plugins_events, host_plugins_state,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -677,6 +683,118 @@ async fn restored_at_the_start(sessions: usize) {
     })
     .await
     .unwrap_or_else(|_| panic!("not read again: {:?}", said(&fixture.server)));
+    drop(client);
+    fixture.server.finish();
+}
+
+/// Plugins read again what a restore brought back while the server runs, once
+/// for each restore. One that is refused, or has no file to restore from,
+/// changed nothing.
+#[cfg(feature = "bundled-plugin-snapshot")]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plugin_reads_again_what_a_running_server_restored() {
+    use bmux_sessions_plugin_api::{sessions_commands, sessions_state::SessionSelector};
+    let mut fixture = Fixture::new("live-plugin-restored");
+    let listening = package("listening", &fixture.editions);
+    fixture.with_quiet_shells();
+    let config = fixture.server.config_dir.join("bmux.toml");
+    let quiet = std::fs::read_to_string(&config).expect("config");
+    // Nothing is saved but when the test asks for it.
+    fixture.server.write_config(&format!(
+        "{quiet}[plugins.settings.\"bmux.snapshot\"]\ndebounce-ms = 600000\n"
+    ));
+    fixture.install(&listening);
+    fixture.server.start();
+    let mut client = fixture.connect("live-plugin-test").await;
+    let times = |line: &str| {
+        let said = said(&fixture.server);
+        said.iter().filter(|said| *said == line).count()
+    };
+    let _ = fixture.server.run(&["server", "restore", "--yes"]);
+    create_sessions(&mut client, 3).await;
+    until_known(&fixture.server, 3).await;
+    assert_eq!(times("missed 0"), 0);
+    support::assert_success(&fixture.server.run(&["server", "save"]), "save");
+    let kept = saved_file::kept_file(&fixture.server);
+    let created = times("heard bmux.core/session_created");
+
+    let end = async |client: &mut BmuxClient, name: &str| {
+        let selector = SessionSelector {
+            id: None,
+            name: Some(name.to_owned()),
+        };
+        sessions_commands::client::kill_session(client, selector, true)
+            .await
+            .expect("answer")
+            .expect("end a session");
+    };
+    for (damaged, there) in [(false, 3), (true, 1)] {
+        end(&mut client, "s1").await;
+        end(&mut client, "s2").await;
+        until_known(&fixture.server, 1).await;
+        // What ended has left the saved file.
+        saved_file::put_back(&fixture.server, &kept).await;
+        if damaged {
+            snapshot::damage(&saved_file::snapshot_file(&fixture.server), "s2");
+        }
+        let restored = fixture.server.run(&["server", "restore", "--yes"]);
+        assert_eq!(restored.status.success(), !damaged, "{restored:?}");
+        until_known(&fixture.server, there).await;
+        assert_eq!(times("missed 0"), 1);
+    }
+    // They are not new.
+    assert_eq!(times("heard bmux.core/session_created"), created);
+
+    support::assert_success(&fixture.server.run(&["session", "new", "later"]), "create");
+    until_known(&fixture.server, 2).await;
+    // One that starts afterwards knows what is there, and is told nothing of it.
+    assert_eq!(sync(&mut client, true).await, Change::Replaced);
+    switchy_async::time::timeout(support::HANG_GUARD, async {
+        while times("heard bmux.core/server_started") < 2 {
+            switchy_async::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the new instance hears of the start");
+    until_known(&fixture.server, 2).await;
+    assert_eq!(times("missed 0"), 1);
+    drop(client);
+    fixture.server.finish();
+}
+
+/// An installed plugin may not make all others read again.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_owner_and_what_the_host_was_built_with_tell_that_state_was_replaced() {
+    let mut fixture = Fixture::new("live-plugin-replaced");
+    let listening = package("listening", &fixture.editions);
+    fixture.with_quiet_shells();
+    fixture.install(&listening);
+    fixture.server.start();
+    let mut client = fixture.connect("live-plugin-test").await;
+    until_known(&fixture.server, 0).await;
+    let refused = invoke::<_, ()>(
+        &mut client,
+        (
+            "example.live.use",
+            InvokeServiceKind::Command,
+            "live-commands/v1",
+            "tell-others",
+        ),
+        &(),
+    )
+    .await;
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|error| format!("{error:?}").contains("may not tell")),
+        "{refused:?}"
+    );
+    host_events_commands::client::state_replaced(&mut client)
+        .await
+        .expect("the owner may");
+    until_said(&fixture.server, "missed 0").await;
+    let said = said(&fixture.server);
+    assert_eq!(said.iter().filter(|line| *line == "missed 0").count(), 1);
     drop(client);
     fixture.server.finish();
 }

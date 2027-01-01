@@ -28,6 +28,9 @@ interface live-commands {
     /// answer what that did. It refuses: only a plugin it was built with may
     /// ask that.
     command change-plugins(plugin-id: string) -> string;
+    /// Ask the host to have every plugin read again what it keeps. It refuses:
+    /// only a plugin it was built with may.
+    command tell-others() -> unit;
 }
 
 /// The count, retained for clients that attach later.
@@ -47,6 +50,7 @@ world live {
     provide capability example.live.input;
     require capability bmux.plugins.manage;
     require sessions.sessions-state;
+    require capability bmux.events.manage;
     publish "example.live/live-events" state forward;
 }
 
