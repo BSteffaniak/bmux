@@ -3,6 +3,9 @@ use bmux_test_support::wait::HANG_GUARD;
 use std::time::Duration;
 
 fn scopes() -> (InstanceScope, ActivationScope, InvocationScope) {
+    // Steps of a simulated clock are of a length of their own in each run, up to days.
+    #[cfg(feature = "simulator")]
+    switchy_time::simulator::set_step_multiplier(1);
     let instance = InstanceScope::new(PluginRuntimeScopeId::new());
     instance.set_label("example.holders").unwrap();
     let activation = instance
@@ -175,13 +178,13 @@ async fn drain_deadline_aborts_and_names_stuck_task() {
 #[test]
 fn concurrent_admit_drop_and_queries_do_not_deadlock() {
     let (instance, activation, invocation) = scopes();
-    let (done, finished) = std::sync::mpsc::channel();
+    let (done, finished) = switchy_thread::sync::mpsc::channel();
     let mut workers = Vec::new();
     for worker in 0..8 {
         let invocation = invocation.clone();
         let activation = activation.clone();
         let done = done.clone();
-        workers.push(std::thread::spawn(move || {
+        workers.push(switchy_thread::thread::spawn(move || {
             for round in 0..2_000 {
                 let guard = if worker % 2 == 0 {
                     invocation.try_admit().unwrap()

@@ -186,6 +186,9 @@ async fn timers_fire_reset_and_map_their_deadlines() {
         .checked_sub(Duration::from_secs(3600))
         .unwrap_or(start);
     let mut expired = executor.timer(past);
+    // A simulated timer asks for a second poll first.
+    #[cfg(feature = "simulator")]
+    let _ = expired.poll_elapsed(&mut std::task::Context::from_waker(waker));
     assert!(
         expired
             .poll_elapsed(&mut std::task::Context::from_waker(waker))

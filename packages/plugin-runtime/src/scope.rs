@@ -14,7 +14,7 @@ use crate::run_shared::{RunShared, Shared};
 use std::{any::Any, collections::BTreeMap, future::Future, panic::Location, time::Duration};
 use switchy_async::sync::watch;
 use switchy_thread::sync::{
-    Arc, Mutex, MutexGuard, Weak,
+    Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -848,21 +848,24 @@ impl ScopeChanges {
     }
 
     /// Block the current thread until the next change or `deadline`, driven
-    /// by the change notification's waker (the thread parks; nothing polls on
+    /// by the change notification's waker (the thread waits; nothing polls on
     /// a timer). Returns whether a change was observed. For synchronous host
     /// paths that cannot await.
-    // simulation-safe: compared with `switchy_time`'s clock only
+    // simulation-safe: of `switchy_time`'s clock only
     pub fn wait_blocking_until(&mut self, deadline: std::time::Instant) -> bool {
-        struct Unpark(std::thread::Thread);
-        impl std::task::Wake for Unpark {
+        #[derive(Default)]
+        struct Woken(Mutex<bool>, Condvar);
+        impl std::task::Wake for Woken {
             fn wake(self: Arc<Self>) {
-                self.0.unpark();
+                self.wake_by_ref();
             }
             fn wake_by_ref(self: &Arc<Self>) {
-                self.0.unpark();
+                *self.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+                self.1.notify_one();
             }
         }
-        let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
+        let woken = Arc::new(Woken::default());
+        let waker = std::task::Waker::from(Arc::clone(&woken));
         let mut context = std::task::Context::from_waker(&waker);
         let mut changed = std::pin::pin!(self.0.changed());
         loop {
@@ -873,8 +876,16 @@ impl ScopeChanges {
             if now >= deadline {
                 return false;
             }
-            // Unparked by the waker; spurious unparks just re-check.
-            std::thread::park_timeout(deadline - now);
+            // A wait that ends early just re-checks.
+            let mut seen = woken.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if !*seen {
+                seen = woken
+                    .1
+                    .wait_timeout(seen, deadline - now)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+            *seen = false;
         }
     }
 }

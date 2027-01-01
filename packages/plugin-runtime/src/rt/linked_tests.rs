@@ -3,6 +3,7 @@
 //! through the exact dynamic boundary in process.
 use super::guest::Client;
 use super::host::PlugRtHost;
+#[cfg(not(feature = "simulator"))]
 use super::io::HostIo;
 use super::linked::{self, HandleSet, JoinSet};
 use crate::background::BackgroundTasks;
@@ -11,6 +12,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+#[cfg(not(feature = "simulator"))]
 use switchy_async::io::{AsyncReadExt, AsyncWriteExt};
 
 struct DropFlag(Arc<AtomicBool>);
@@ -20,6 +22,8 @@ impl Drop for DropFlag {
     }
 }
 
+// Not in simulator builds: these are the operating system's sockets.
+#[cfg(not(feature = "simulator"))]
 #[switchy_async::test]
 async fn linked_sockets_are_the_images_own_without_a_host_io_grant() {
     // A host library binds and connects with no plugin scope at all, and a

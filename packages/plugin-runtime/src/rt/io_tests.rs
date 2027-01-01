@@ -4,14 +4,19 @@
 use super::guest::Client;
 use super::host::PlugRtHost;
 use super::io::{HostIo, HostIoSet};
-use super::net::{TcpListener, TcpStream, UdpSocket};
+use super::net::UdpSocket;
+#[cfg(not(feature = "simulator"))]
+use super::net::{TcpListener, TcpStream};
+#[cfg(not(feature = "simulator"))]
 use super::process::Command;
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "simulator")))]
 use super::process::{HostIoRoute, Stdio};
 use crate::background::BackgroundTasks;
+#[cfg(not(feature = "simulator"))]
 use bmux_test_support::wait::HANG_GUARD;
+use std::io;
+#[cfg(not(feature = "simulator"))]
 use std::{
-    io,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -38,13 +43,15 @@ fn dynamic(shim: bool) -> (&'static PlugRtHost, &'static Client) {
 
 /// A socket path for one test, in the temporary directory however long its path is:
 /// `rt::net` reaches a path past the platform's socket address limit through its alias.
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "simulator")))]
 fn socket_path(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("prt-{}-{name}.sock", std::process::id()))
 }
 
 // ---- Bundled ----------------------------------------------------------------
 
+// Not in simulator builds: these are the operating system's sockets.
+#[cfg(not(feature = "simulator"))]
 #[switchy_async::test]
 async fn bundled_tcp_round_trips_and_undeclared_io_is_refused() {
     // No scope, or a scope without the grant: refused before any socket.
@@ -82,7 +89,8 @@ async fn bundled_tcp_round_trips_and_undeclared_io_is_refused() {
 
 // The process contract is written against POSIX tools (`sh`, `sleep`, `pwd`,
 // `true`) and a `/` working directory, as its dynamic twin below is.
-#[cfg(unix)]
+// Not in simulator builds: these are real programs.
+#[cfg(all(unix, not(feature = "simulator")))]
 #[switchy_async::test]
 async fn bundled_processes_pipe_wait_and_kill() {
     let tasks = BackgroundTasks::new().with_host_io(all());
@@ -92,6 +100,7 @@ async fn bundled_processes_pipe_wait_and_kill() {
 
 // ---- Dynamic boundary -------------------------------------------------------
 
+#[cfg(not(feature = "simulator"))]
 async fn dynamic_tcp(shim: bool) {
     let (host, client) = dynamic(shim);
     let tasks = BackgroundTasks::new().with_host_io(all());
@@ -161,16 +170,22 @@ async fn dynamic_tcp(shim: bool) {
     tasks.shutdown(HANG_GUARD).await.unwrap();
 }
 
+// Not in simulator builds: these are the operating system's sockets.
+#[cfg(not(feature = "simulator"))]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dynamic_tcp_round_trips_with_host_wakers() {
     dynamic_tcp(false).await;
 }
 
+// Not in simulator builds: these are the operating system's sockets.
+#[cfg(not(feature = "simulator"))]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dynamic_tcp_round_trips_through_the_waker_shim() {
     dynamic_tcp(true).await;
 }
 
+// Not in simulator builds: these are the operating system's sockets.
+#[cfg(not(feature = "simulator"))]
 #[switchy_async::test]
 async fn dynamic_opens_are_refused_without_the_declared_grant() {
     let (host, client) = dynamic(true);
@@ -203,7 +218,8 @@ async fn dynamic_opens_are_refused_without_the_declared_grant() {
     host.unbind_scope(43);
 }
 
-#[cfg(unix)]
+// Not in simulator builds: these are the operating system's sockets.
+#[cfg(all(unix, not(feature = "simulator")))]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unix_sockets_round_trip_bundled_and_through_the_boundary() {
     async fn exchange(
@@ -323,7 +339,7 @@ async fn udp_sockets_exchange_datagrams_bundled_and_through_the_boundary() {
 
 /// A signal to a child's own group reaches what the child left behind, and so
 /// does dropping a kill-on-drop child.
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "simulator")))]
 async fn group_contract(spawn: &impl Fn(&mut Command) -> io::Result<super::process::Child>) {
     use super::process::Signal;
 
@@ -399,7 +415,7 @@ async fn group_contract(spawn: &impl Fn(&mut Command) -> io::Result<super::proce
 
 /// Spawn, pipe, wait, try_wait, kill and capture output, either through the
 /// facade (bundled, `None`) or an explicit host route.
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "simulator")))]
 async fn process_contract(route: Option<HostIoRoute>) {
     let spawn = |command: &mut Command| match route {
         Some(route) => route.spawn(command),
@@ -474,7 +490,8 @@ async fn process_contract(route: Option<HostIoRoute>) {
     );
 }
 
-#[cfg(unix)]
+// Not in simulator builds: these are real programs.
+#[cfg(all(unix, not(feature = "simulator")))]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dynamic_processes_pipe_wait_and_kill_through_the_boundary() {
     for shim in [false, true] {
@@ -499,13 +516,14 @@ async fn dynamic_processes_pipe_wait_and_kill_through_the_boundary() {
 }
 
 /// This process's effective user id, read from a file it just created.
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "simulator")))]
 fn own_uid(path: &std::path::Path) -> u32 {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(path).unwrap().uid()
 }
 
-#[cfg(unix)]
+// Not in simulator builds: these are the operating system's sockets.
+#[cfg(all(unix, not(feature = "simulator")))]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unix_peer_credentials_are_reported_bundled_and_through_the_boundary() {
     let path = socket_path("peer-bundled");
@@ -536,7 +554,7 @@ async fn unix_peer_credentials_are_reported_bundled_and_through_the_boundary() {
 
 /// Deliver `signal` (a `kill` name such as `HUP` or `TERM`) to this
 /// process; its listeners were installed first, so it is not stopped.
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "simulator")))]
 fn signal_self(signal: &str) {
     let status = std::process::Command::new("kill")
         .args([&format!("-{signal}"), &std::process::id().to_string()])
@@ -545,7 +563,8 @@ fn signal_self(signal: &str) {
     assert!(status.success());
 }
 
-#[cfg(unix)]
+// Not in simulator builds: these are real signals to this process.
+#[cfg(all(unix, not(feature = "simulator")))]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn signals_are_delivered_bundled_and_through_the_boundary() {
     use super::signal::{Signal, SignalKind};
@@ -599,7 +618,8 @@ async fn signals_are_delivered_bundled_and_through_the_boundary() {
     }
 }
 
-#[cfg(unix)]
+// Not in simulator builds: these are real signals to this process.
+#[cfg(all(unix, not(feature = "simulator")))]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn signal_listeners_are_declared_host_io_and_woken_not_repolled() {
     use super::signal::{Signal, SignalKind};

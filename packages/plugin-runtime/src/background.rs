@@ -626,17 +626,21 @@ mod tests {
 
     #[switchy_async::test]
     async fn panics_and_capacity_are_explicit() {
-        let tasks = BackgroundTasks::new();
-        tasks
-            .spawn("panic", |_| async { panic!("broken worker") })
-            .unwrap();
-        assert!(
+        // A simulated runtime does not catch a task's panic: it ends the run.
+        #[cfg(not(feature = "simulator"))]
+        {
+            let tasks = BackgroundTasks::new();
             tasks
-                .shutdown(Duration::from_secs(1))
-                .await
-                .unwrap_err()
-                .contains("panic")
-        );
+                .spawn("panic", |_| async { panic!("broken worker") })
+                .unwrap();
+            assert!(
+                tasks
+                    .shutdown(Duration::from_secs(1))
+                    .await
+                    .unwrap_err()
+                    .contains("panic")
+            );
+        }
         let tasks = BackgroundTasks::new();
         for _ in 0..32 {
             tasks

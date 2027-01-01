@@ -174,14 +174,14 @@ fn activation_change_wait_is_woken_by_the_transition_not_a_timer() {
         .unwrap();
     // Nothing changes: the wait reports no change once its deadline passes.
     let mut idle = activation.changes();
-    let soon = std::time::Instant::now() + std::time::Duration::from_millis(20);
+    let soon = switchy_time::instant_now() + std::time::Duration::from_millis(20);
     assert!(!idle.wait_blocking_until(soon));
     // Subscribe, then let another thread complete the activation. The wait
     // returns on that notification, long before its generous deadline.
     let mut changes = activation.changes();
     let marker = activation.clone();
-    let (ready, go) = std::sync::mpsc::channel::<()>();
-    let completer = std::thread::spawn(move || {
+    let (ready, go) = switchy_thread::sync::mpsc::channel::<()>();
+    let completer = switchy_thread::thread::spawn(move || {
         go.recv().unwrap();
         marker.mark_active().unwrap();
     });
@@ -189,7 +189,7 @@ fn activation_change_wait_is_woken_by_the_transition_not_a_timer() {
     // `true` means the notification, not the deadline, ended the wait.
     assert!(
         changes
-            .wait_blocking_until(std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD)
+            .wait_blocking_until(switchy_time::instant_now() + bmux_test_support::wait::HANG_GUARD)
     );
     completer.join().unwrap();
     assert_eq!(activation.state().unwrap(), LifecycleState::Active);

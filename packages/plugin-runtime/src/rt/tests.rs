@@ -150,9 +150,13 @@ async fn bundled_teardown_aborts_raw_tasks_and_closes_admission() {
 async fn bundled_panics_are_contained_and_blocking_jobs_are_owned() {
     let tasks = BackgroundTasks::new();
     let _scope = tasks.enter();
-    let panicked = super::spawn(async { panic!("plugin bug") });
-    assert!(panicked.await.unwrap_err().is_panic());
-    let (release, gate) = std::sync::mpsc::channel::<()>();
+    // A simulated runtime does not catch a task's panic: it ends the run.
+    #[cfg(not(feature = "simulator"))]
+    {
+        let panicked = super::spawn(async { panic!("plugin bug") });
+        assert!(panicked.await.unwrap_err().is_panic());
+    }
+    let (release, gate) = switchy_thread::sync::mpsc::channel::<()>();
     let job = super::spawn_blocking_named("io", move || gate.recv().is_ok());
     assert_eq!(tasks.blocking_names(), vec!["io".to_string()]);
     release.send(()).unwrap();
@@ -179,13 +183,20 @@ async fn dynamic_spawn_timer_and_wake(shim: bool) {
     });
     let handle = client.spawn(7, "waiter", future);
     switchy_async::time::sleep(Duration::from_millis(40)).await;
-    let idle = polls.load(Ordering::SeqCst);
-    assert!(
-        idle <= 2,
-        "timer and idle wait are wake driven: {idle} polls"
-    );
+    // A simulated timer is polled again at each step of its clock.
+    #[cfg(feature = "simulator")]
+    drop(polls);
+    #[cfg(not(feature = "simulator"))]
+    {
+        let idle = polls.load(Ordering::SeqCst);
+        assert!(
+            idle <= 2,
+            "timer and idle wait are wake driven: {idle} polls"
+        );
+    }
     sender.send(41).unwrap();
     assert_eq!(handle.await.unwrap(), 42);
+    #[cfg(not(feature = "simulator"))]
     assert!(polls.load(Ordering::SeqCst) <= 3);
     tasks.shutdown(HANG_GUARD).await.unwrap();
     host.unbind_scope(7);
@@ -1098,7 +1109,9 @@ async fn dynamic_panicked_futures_are_dropped_in_place() {
 
 /// Serves `feed`: hands its event sender to the test, so a host thread can
 /// push into it, and stays open until the plugin cancels.
+#[cfg(not(feature = "simulator"))]
 struct FeedScope(std::sync::Mutex<Option<std::sync::mpsc::Sender<super::services::StreamEvents>>>);
+#[cfg(not(feature = "simulator"))]
 impl super::services::ScopeServices for FeedScope {
     fn provides(&self, name: &str) -> bool {
         name == "feed"
@@ -1117,6 +1130,9 @@ impl super::services::ScopeServices for FeedScope {
 /// A host thread pushing into a stream whose consumer holds no credit waits
 /// until the plugin takes a frame, drops nothing, and is released with an
 /// error when the plugin ends the stream.
+//
+// Not in simulator builds: a blocked push parks a real thread.
+#[cfg(not(feature = "simulator"))]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn blocking_pushes_wait_for_credit_and_end_with_the_stream() {
     use super::services::{StreamItem, StreamRefused};

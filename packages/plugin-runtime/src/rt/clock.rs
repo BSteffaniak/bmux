@@ -22,7 +22,7 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex, OnceLock, PoisonError,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     task::{Context, Poll, Waker},
@@ -30,6 +30,8 @@ use std::{
 };
 
 use switchy_async::time::Instant;
+
+use crate::run_shared::RunShared;
 
 /// Live virtual clocks in the process: while zero, nothing looks one up.
 // simulation-safe: a run never creates a virtual clock, so it reads a zero that never changes
@@ -55,9 +57,8 @@ pub(crate) fn current() -> Option<VirtualClock> {
 /// The host clock's origin: host timer deadlines and `now_ns` readings
 /// cross the table as nanoseconds since it.
 pub(crate) fn epoch() -> Instant {
-    // simulation-safe: read only by dynamic plugins' host tables and virtual clocks, which no run has
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    *EPOCH.get_or_init(Instant::now)
+    static EPOCH: RunShared<Instant> = RunShared::new(Instant::now);
+    EPOCH.with(|epoch| *epoch)
 }
 
 /// Nanoseconds of `at` since [`epoch`] (saturating).

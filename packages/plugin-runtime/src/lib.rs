@@ -243,10 +243,11 @@ mod tests {
     };
     use std::num::NonZeroUsize;
     use std::sync::{
-        Arc, Barrier,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     };
-    use std::thread;
+    use switchy_thread::sync::{Condvar, Mutex};
+    use switchy_thread::thread;
 
     #[test]
     fn service_override_beats_plugin_default() {
@@ -262,7 +263,7 @@ mod tests {
         let gate = ConcurrencyGate::new(PluginConcurrencyConfig::Exclusive);
         let active = Arc::new(AtomicUsize::new(0));
         let max_active = Arc::new(AtomicUsize::new(0));
-        let barrier = Arc::new(Barrier::new(4));
+        let barrier = Arc::new((Mutex::new(0), Condvar::new()));
         let mut handles = Vec::new();
         for _ in 0..4 {
             let gate = gate.clone();
@@ -270,7 +271,14 @@ mod tests {
             let max_active = max_active.clone();
             let barrier = barrier.clone();
             handles.push(thread::spawn(move || {
-                barrier.wait();
+                let (arrived, all) = &*barrier;
+                let mut count = arrived.lock().unwrap();
+                *count += 1;
+                all.notify_all();
+                while *count < 4 {
+                    count = all.wait(count).unwrap();
+                }
+                drop(count);
                 let _permit = gate.acquire().expect("permit should acquire");
                 let current = active.fetch_add(1, Ordering::SeqCst) + 1;
                 max_active.fetch_max(current, Ordering::SeqCst);

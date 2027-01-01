@@ -155,6 +155,13 @@ mod heartbeat_tests {
     /// while the other timers stay exact.
     #[switchy_async::test]
     async fn missed_beats_are_not_made_up_for_and_other_timers_stay_exact() {
+        // A simulated clock moves for threads its scheduler knows, and by up to days at each
+        // step unless told otherwise.
+        #[cfg(feature = "simulator")]
+        {
+            let _ = switchy_thread::simulator::scheduler();
+            switchy_time::simulator::set_step_multiplier(1);
+        }
         let period = ms(40);
         let mut heartbeat = heartbeat(period, ms(8));
         let began = Instant::now();
