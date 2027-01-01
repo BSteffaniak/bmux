@@ -169,6 +169,8 @@ world snapshot {
     require optional capability bmux.tab_bar.notify;
     // Show that nothing is saved, for as long as it is so.
     require optional capability bmux.tab_bar.status.write;
+    // Have other plugins read again what a restore changed while they run.
+    require optional capability bmux.events.manage;
     require plugin bmux.clients ">=0.0.1-alpha.0";
     require plugin bmux.contexts ">=0.0.1-alpha.0";
     require plugin bmux.sessions ">=0.0.1-alpha.0";

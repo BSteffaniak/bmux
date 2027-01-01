@@ -476,6 +476,7 @@ fn server_start_future_size_diagnostic() {
                     &bmux_plugin_runtime::startup::StartupRegistry::default(),
                 )
                 .expect("a start"),
+                super::plugin_runtime::StateReplaced::default(),
             )
         })
     );
@@ -849,6 +850,8 @@ async fn run_server_start_inner(
         plugin_host.problems(),
         plugin_host.refusals(),
     )?;
+    let state_replaced = super::plugin_runtime::StateReplaced::default();
+    super::plugin_kernel::register_host_events(&server, &live_plugins, &state_replaced)?;
     register_express_interactive_service_routes(&server)?;
     let host_events = super::plugin_runtime::plugin_host_events(&server, &live_plugins);
     let left_out = Box::pin(activate_loaded_plugins(
@@ -1001,7 +1004,12 @@ async fn run_server_start_inner(
     };
     let (plugins_stopping_tx, mut plugin_changes_shutdown_rx) =
         switchy_async::sync::watch::channel(false);
-    let host_events = deliver_host_events(live_plugins.clone(), host_events, start.clone());
+    let host_events = deliver_host_events(
+        live_plugins.clone(),
+        host_events,
+        start.clone(),
+        state_replaced,
+    );
     switchy_async::pin!(host_events);
     // Changes since the configuration was read are found, too.
     let config_watch = super::config_watch::watch(config_files)

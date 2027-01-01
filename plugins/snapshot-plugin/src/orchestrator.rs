@@ -193,6 +193,8 @@ pub struct BmuxSnapshotOrchestrator {
     // no writer may observe host teardown state or reopen persistence.
     finalized: switchy_async::sync::Mutex<bool>,
     debounce: Mutex<Option<Debounce>>,
+    /// Whether participants were asked to restore since this was last taken.
+    restoring_began: AtomicBool,
     /// Flush window of the debounce loop; `None` runs no loop.
     debounce_ms: Option<u64>,
 }
@@ -213,6 +215,7 @@ impl BmuxSnapshotOrchestrator {
             durable_directory: Arc::new(AtomicBool::new(false)),
             finalized: switchy_async::sync::Mutex::new(false),
             debounce: Mutex::new(None),
+            restoring_began: AtomicBool::new(false),
             debounce_ms: None,
             status: Mutex::new(Status {
                 writes_allowed,
@@ -914,6 +917,7 @@ impl BmuxSnapshotOrchestrator {
         mut envelope: CombinedSnapshotEnvelope,
     ) -> SnapshotOrchestratorResult<Applied> {
         let participants = self.participants().await?;
+        self.restoring_began.store(true, Ordering::SeqCst);
         let section_count = envelope.sections.len();
         // One session's record that cannot be read does not cost the others.
         let mut failures = remove_unreadable_sessions(&mut envelope.sections);
@@ -1219,12 +1223,16 @@ impl BmuxSnapshotOrchestrator {
     /// hangs is, `limit` after they left, as it keeps every save waiting, the
     /// final one too.
     ///
+    /// `changed` runs before this answers, unless nothing was restored: also
+    /// after a restore that left something out or was abandoned.
+    ///
     /// # Errors
     /// As [`Self::restore_apply`], or the restore was abandoned.
     pub async fn restore_to_the_end(
         self: &Arc<Self>,
         limit: std::time::Duration,
         target: Option<String>,
+        changed: impl Future<Output = ()> + Send + 'static,
     ) -> SnapshotOrchestratorResult<LiveRestore> {
         let (asking, left) = switchy_async::sync::oneshot::channel::<()>();
         let orchestrator = Arc::clone(self);
@@ -1233,14 +1241,19 @@ impl BmuxSnapshotOrchestrator {
                 let _ = left.await;
                 bmux_plugin_sdk::rt::time::sleep(limit).await;
             };
-            switchy_async::select! {
+            let _ = orchestrator.restoring_began.swap(false, Ordering::SeqCst);
+            let restored = switchy_async::select! {
                 restored = orchestrator.apply_live(target) => restored,
                 () = hangs => {
                     warn!("{UNFINISHED} within {limit:?} after whoever asked for it left");
                     orchestrator.record_saving(None);
                     Err(SnapshotOrchestratorError::Other(UNFINISHED.into()))
                 }
+            };
+            if orchestrator.restoring_began.swap(false, Ordering::SeqCst) {
+                changed.await;
             }
+            restored
         });
         let restored = restoring
             .await
@@ -2865,7 +2878,8 @@ mod tests {
     #[cfg(not(feature = "simulator"))]
     #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_restore_ends_though_whoever_asked_for_it_leaves() {
-        for hangs in [false, true] {
+        // It restores everything, fails at it after it began, or hangs.
+        for (hangs, succeeds) in [(false, true), (false, false), (true, false)] {
             let tmp = switchy_fs::tempdir().unwrap();
             let path = tmp.path().join(DEFAULT_SNAPSHOT_FILENAME);
             let (entered_tx, entered_rx) = std::sync::mpsc::channel();
@@ -2905,8 +2919,12 @@ mod tests {
             orchestrator.save_now().await.unwrap();
 
             let restoring = Arc::clone(&orchestrator);
+            let (tell, told) = switchy_async::sync::oneshot::channel();
             let asking = switchy_async::task::spawn(async move {
-                restoring.restore_to_the_end(limit, None).await
+                let changed = async move {
+                    let _ = tell.send(());
+                };
+                restoring.restore_to_the_end(limit, None, changed).await
             });
             switchy_async::task::spawn_blocking(move || {
                 entered_rx.recv_timeout(bmux_test_support::wait::HANG_GUARD)
@@ -2919,8 +2937,13 @@ mod tests {
             let left = switchy_async::time::timeout(std::time::Duration::from_secs(10), asking);
             assert!(left.await.expect("it leaves").is_err());
             if !hangs {
-                release.send(true).unwrap();
+                release.send(succeeds).unwrap();
             }
+            // Other plugins read again, also what one that failed or hangs changed.
+            switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, told)
+                .await
+                .expect("other plugins do not hear of it")
+                .unwrap();
             // Only once the restore is over.
             let lock = switchy_async::time::timeout(
                 bmux_test_support::wait::HANG_GUARD,
@@ -3334,7 +3357,18 @@ mod tests {
             orchestrator_of(&path, &running(&[1])).with_managed_catalog(Some(catalog("a")));
         orchestrator.restore_if_present().await.unwrap();
         assert!(orchestrator.apply_live(Some("c".repeat(64))).await.is_err());
+        // Nothing for other plugins to read again yet.
+        assert!(
+            !orchestrator
+                .restoring_began
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
         let restored = orchestrator.apply_live(Some("b".repeat(64))).await.unwrap();
+        assert!(
+            orchestrator
+                .restoring_began
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
         // The sessions' section; the fake plugin that gets it starts nothing.
         assert_eq!(restored.summary.restored_plugins, 1);
         let left = format!("session {}", switchy_uuid::Uuid::from_u128(1));

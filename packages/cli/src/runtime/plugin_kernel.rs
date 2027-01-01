@@ -2237,6 +2237,7 @@ pub(super) fn core_provided_capabilities() -> Vec<HostScope> {
         "bmux.logs.write",
         "bmux.plugins.read",
         "bmux.plugins.manage",
+        "bmux.events.manage",
         "bmux.clients.read",
         "bmux.contexts.read",
         "bmux.contexts.write",
@@ -2260,9 +2261,16 @@ pub(super) fn core_provided_capabilities() -> Vec<HostScope> {
 
 pub(super) fn core_service_descriptors() -> Vec<RegisteredService> {
     use bmux_plugin_sdk::host_points::{
-        host_plugin_problems, host_plugin_settings, host_plugins_commands, host_plugins_state,
+        host_events_commands, host_plugin_problems, host_plugin_settings, host_plugins_commands,
+        host_plugins_state,
     };
     vec![
+        RegisteredService {
+            capability: HostScope::new("bmux.events.manage").expect("capability should parse"),
+            kind: ServiceKind::Command,
+            interface_id: host_events_commands::INTERFACE_ID_STR.to_string(),
+            provider: bmux_plugin_sdk::ProviderId::Host,
+        },
         RegisteredService {
             capability: HostScope::new("bmux.plugins.read").expect("capability should parse"),
             kind: ServiceKind::Query,
@@ -2571,10 +2579,7 @@ pub(super) fn register_plugin_changes(
             // The owner's own clients may ask, and so may what the host
             // program was built with. An installed plugin may not change
             // which plugins run.
-            let allowed = context.caller_plugin_id().is_none_or(|caller| {
-                live.get(caller)
-                    .is_some_and(|plugin| plugin.registered.bundled_static)
-            });
+            let allowed = !asked_by_installed_plugin(&context, &live);
             let changes = changes.clone();
             async move {
                 bmux_error::ensure!(
@@ -2582,6 +2587,52 @@ pub(super) fn register_plugin_changes(
                     "an installed plugin may not change which plugins run"
                 );
                 changes.sync(request.plugin_id, request.reload).await
+            }
+        },
+    )
+}
+
+/// Whether a plugin asks that the host program was not built with. Its server
+/// does not run one it does not know.
+fn asked_by_installed_plugin(
+    context: &ServiceInvokeContext,
+    live: &super::plugin_runtime::LivePlugins,
+) -> bool {
+    context.caller_plugin_id().is_some_and(|caller| {
+        live.get(caller)
+            .is_none_or(|plugin| !plugin.registered.bundled_static)
+    })
+}
+
+/// Serve `host-events`: what a plugin has the host tell the others.
+pub(super) fn register_host_events(
+    server: &BmuxServer,
+    live_plugins: &super::plugin_runtime::LivePlugins,
+    replaced: &super::plugin_runtime::StateReplaced,
+) -> Result<()> {
+    use bmux_plugin_sdk::host_points::host_events_commands;
+
+    let (live, replaced) = (live_plugins.clone(), replaced.clone());
+    register_host_service(
+        server,
+        "bmux.events.manage",
+        InvokeServiceKind::Command,
+        host_events_commands::INTERFACE_ID_STR,
+        host_events_commands::OP_STATE_REPLACED.as_str(),
+        host_events_commands::SERVICE_CONTRACT,
+        move |context: ServiceInvokeContext, ()| {
+            // It makes every plugin work, so the same may ask as for a change
+            // of which run.
+            let allowed = !asked_by_installed_plugin(&context, &live);
+            if allowed {
+                replaced.tell();
+            }
+            async move {
+                bmux_error::ensure!(
+                    allowed,
+                    "an installed plugin may not tell the others to read again"
+                );
+                Ok(())
             }
         },
     )
