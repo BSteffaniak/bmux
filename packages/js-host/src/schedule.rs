@@ -136,6 +136,7 @@ fn set_timer(rt: &mut Runtime, state: &Rc<State>, args: &[Value], repeat: bool) 
             this: Some(object.clone()),
             args: rooted(rt, args, 2),
             context,
+            ids: state.works.ids.next(),
         },
         delay: delay(ms),
         repeat,
@@ -156,7 +157,9 @@ fn set_immediate(rt: &mut Runtime, state: &Rc<State>, args: &[Value]) -> JsResul
         &shapes.immediate,
         [("_argv", given), ("_onImmediate", function.value())],
     )?;
+    let ids = state.works.ids.next();
     let id = state.timers.borrow_mut().set_immediate(Callback {
+        ids,
         function,
         this: Some(object.clone()),
         args: rooted(rt, args, 1),
@@ -257,6 +260,7 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
             this: Some(rt.root_table().root(at(args, 0))),
             args: rooted(rt, &given, 0),
             context: Context::of(rt, at(args, 6)),
+            ids: own.works.ids.next(),
         };
         let held = matches!(args.get(5), Some(Value::Bool(true)));
         own.timers.borrow_mut().set_again(

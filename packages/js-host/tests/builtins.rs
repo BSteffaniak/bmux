@@ -291,7 +291,7 @@ fn warnings_go_to_standard_error() {
     assert_eq!(warned.out, "");
     let (_, text) = warned.err.split_once(") ").unwrap();
     assert_eq!(text, "[C1] Warning: careful\nBecause.\n");
-    assert!(warned.err.starts_with("(bmux js:"), "{}", warned.err);
+    assert!(warned.err.starts_with("(node:"), "{}", warned.err);
 }
 
 #[test]

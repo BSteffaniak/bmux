@@ -13,6 +13,7 @@ use switchy_url::Url;
 use super::text;
 use crate::access::Need;
 use crate::commonjs::quoted;
+use crate::context::Numbers;
 use crate::host::State;
 use crate::machine::{self, Failure};
 use crate::modules::{denied, exception};
@@ -26,6 +27,10 @@ fn list(rt: &mut Runtime, values: Vec<Value>) -> Value {
 #[allow(clippy::cast_precision_loss)] // Sizes and times are far below 2^53.
 const fn number(value: u64) -> Value {
     Value::Number(value as f64)
+}
+
+fn async_ids(rt: &mut Runtime, numbers: Numbers) -> Value {
+    list(rt, vec![number(numbers.own), number(numbers.trigger)])
 }
 
 fn optional(rt: &mut Runtime, text: Option<&str>) -> Value {
@@ -56,6 +61,32 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         let console = own.global_console.borrow();
         Ok(console.as_ref().map(Rooted::value).unwrap_or_default())
     });
+    // Numbers for `async_hooks`, as `[own, trigger]`: those of what runs, of something new, and to
+    // be those of what runs.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "asyncIds", 0, move |rt, _, _| {
+        Ok(async_ids(rt, own.works.ids.now()))
+    });
+    let own = Rc::clone(state);
+    rt.define_function(natives, "nextAsyncIds", 0, move |rt, _, _| {
+        Ok(async_ids(rt, own.works.ids.next()))
+    });
+    let own = Rc::clone(state);
+    rt.define_function(natives, "enterAsyncIds", 2, move |_, _, args| {
+        let number = |at: usize| match args.get(at) {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // It saturates.
+            Some(Value::Number(number)) => *number as u64,
+            _ => 0,
+        };
+        own.works.ids.enter(Numbers {
+            own: number(0),
+            trigger: number(1),
+        });
+        Ok(Value::Undefined)
+    });
+    let is_node = Value::Bool(state.threads.like.reads_node_options);
+    let key = rt.key("isNode");
+    let _ = rt.create_data_property(natives, key, is_node);
     for (name, value) in [
         ("version", env!("CARGO_PKG_VERSION")),
         ("unicode", bmux_js::UNICODE_VERSION),

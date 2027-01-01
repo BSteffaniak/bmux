@@ -7024,6 +7024,7 @@ version = "0.0.1-alpha.5"
 dependencies = [
  "bmux_test_tmp",
  "rustix 1.1.6",
+ "rustls 0.23.46",
  "serde",
  "serde_json",
  "sha1 0.11.0",

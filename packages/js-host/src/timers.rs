@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use bmux_js::host::Rooted;
 
-use crate::context::Context;
+use crate::context::{Context, Numbers};
 
 /// The longest delay a timer takes; longer ones fire at once, as in browsers and Node.
 const MAX_DELAY_MS: f64 = 2_147_483_647.0;
@@ -17,6 +17,7 @@ pub struct Callback {
     pub this: Option<Rooted>,
     pub args: Vec<Rooted>,
     pub context: Context,
+    pub ids: Numbers,
 }
 
 /// A callback to call after a delay, once or again and again.

@@ -111,10 +111,9 @@ What else differs from Node:
 
 **`async_hooks`**
 
-- `AsyncLocalStorage` works as in Node, but what runs has no ids:
-  `executionAsyncId()`, `triggerAsyncId()` and `executionAsyncResource()`
-  throw, as does `enable` of a hook. `AsyncResource` numbers only its own
-  objects. `asyncWrapProviders` is `undefined`.
+- `AsyncLocalStorage` works as in Node. What runs has ids as there, but not the same numbers: Node
+  also numbers what only it knows of. Microtasks have 0, as in Node without hooks. `enable` of a hook
+  and `executionAsyncResource()` throw. `asyncWrapProviders` is `undefined`.
 - When an exception ends the program, listeners of `exit` run in no store; in
   Node in that of the exception.
 

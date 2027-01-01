@@ -270,6 +270,7 @@
     process.nextTick(() => process.emit("warning", warning));
   });
   if (process.env.NODE_NO_WARNINGS !== "1" && !process.noProcessWarnings) {
+    let isHintShown = false;
     process.on("warning", (warning) => {
       if (!(warning instanceof Error)) return;
       const deprecation = warning.name === "DeprecationWarning";
@@ -278,7 +279,15 @@
       const text = traced && warning.stack ? warning.stack : `${warning.name}: ${warning.message}`;
       const code = warning.code ? `[${warning.code}] ` : "";
       const detail = typeof warning.detail === "string" ? `\n${warning.detail}` : "";
-      process.stderr.write(`(bmux js:${process.pid}) ${code}${text}${detail}\n`);
+      let hint = "";
+      // `bmux js` itself does not have these options.
+      if (natives.isNode && !traced && !isHintShown) {
+        const option = deprecation ? "--trace-deprecation" : "--trace-warnings";
+        hint = `\n(Use \`node ${option} ...\` to show where the warning was created)`;
+        isHintShown = true;
+      }
+      // Programs look for Node's name here.
+      process.stderr.write(`(node:${process.pid}) ${code}${text}${detail}${hint}\n`);
     });
   }
 

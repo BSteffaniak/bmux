@@ -1,9 +1,11 @@
 //! Fetches archives. A trait, so that tests decide what the network does.
 
 use std::io::Read;
+use std::sync::Arc;
 use std::time::Duration;
 
-use switchy_http::blocking::Client;
+use rustls::{ClientConfig, RootCertStore};
+use switchy_http::blocking::{Client, platform_tls};
 use switchy_url::Url;
 
 use crate::error::{Error, Result, wrong};
@@ -38,21 +40,47 @@ pub trait Network: Send + Sync {
 }
 
 /// HTTP over the system's network.
-pub struct Http(Client);
+pub struct Http {
+    client: Client,
+    /// Why there is no https, if so. An address without it needs no certificates.
+    insecure: Option<String>,
+}
+
+/// Trusts nobody.
+fn no_trust() -> std::result::Result<ClientConfig, rustls::Error> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(RootCertStore::empty())
+        .with_no_client_auth();
+    Ok(config)
+}
 
 impl Http {
     /// # Errors
     ///
-    /// * The system's certificates cannot be used.
+    /// * The settings for a proxy cannot be used. (That there are no certificates is only an error
+    ///   for an address that needs them.)
     pub fn new() -> Result<Self> {
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(600))
-            .redirect_limit(0)
-            .user_agent(concat!("bmux-js/", env!("CARGO_PKG_VERSION")))
-            .build();
+        let builder = || {
+            Client::builder()
+                .connect_timeout(Duration::from_secs(15))
+                .timeout(Duration::from_secs(600))
+                .redirect_limit(0)
+                .user_agent(concat!("bmux-js/", env!("CARGO_PKG_VERSION")))
+        };
+        let (client, insecure) = match platform_tls() {
+            Ok(config) => (builder().tls_config(Arc::new(config)).build(), None),
+            Err(error) => match no_trust() {
+                Ok(config) => (
+                    builder().tls_config(Arc::new(config)).build(),
+                    Some(error.to_string()),
+                ),
+                Err(error) => return wrong(format!("Cannot use the network: {error}")),
+            },
+        };
         client
-            .map(Self)
+            .map(|client| Self { client, insecure })
             .or_else(|error| wrong(format!("Cannot use the network: {error}")))
     }
 }
@@ -63,7 +91,12 @@ impl Network for Http {
         address: &Url,
         authorization: Option<&str>,
     ) -> std::result::Result<Answer, String> {
-        let mut request = self.0.get(address.as_str());
+        if let Some(why) = &self.insecure
+            && address.scheme() != "http"
+        {
+            return Err(why.clone());
+        }
+        let mut request = self.client.get(address.as_str());
         if let Some(value) = authorization {
             request = request.header("Authorization", value);
         }

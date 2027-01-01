@@ -18,7 +18,7 @@ use crate::access::Access;
 use crate::builtins::Builtins;
 use crate::commonjs::{self, Imported};
 use crate::console::{self, Console};
-use crate::context::Context;
+use crate::context::{Context, MAIN, Numbers};
 use crate::coverage::Counting;
 use crate::held::Held;
 use crate::inspect::{InspectOptions, Shows, escape_controls, inspect};
@@ -765,6 +765,7 @@ impl Host {
     /// Evaluates a script. The inner error says why it is none.
     fn eval(&mut self, code: &Rc<Code>, name: &str) -> Result<Result<Value, SyntaxError>, Stop> {
         self.state.compile_next(name, code);
+        self.state.works.ids.enter(MAIN);
         self.guarded(|rt, _| match rt.eval_script(code.javascript(), name) {
             Err(JsError::Syntax(error)) => Ok(Err(error)),
             result => result.map(Ok),
@@ -775,6 +776,7 @@ impl Host {
     fn run_commonjs(&mut self, code: &Rc<Code>, path: &str) -> Result<Option<SyntaxError>, Stop> {
         self.state.compile_next(path, code);
         self.state.counting.marks(path, code.has_mark());
+        self.state.works.ids.enter(MAIN);
         self.guarded(|rt, state| {
             let function = match commonjs::compile(rt, code, path) {
                 Err(JsError::Syntax(error)) => return Ok(Some(error)),
@@ -903,6 +905,7 @@ impl Host {
             || result.map_err(|error| self.stop(error)),
             |code| Err(Stop::Exit(code)),
         );
+        self.state.works.ids.leave();
         // A handler of an error still ran in the async context that the turn ended in.
         self.rt.set_async_context(&Value::Undefined);
         result
@@ -1122,7 +1125,8 @@ impl Host {
         let args: Vec<Value> = callback.args.iter().map(Rooted::value).collect();
         let this = callback.this.as_ref().map(Rooted::value);
         let this = this.unwrap_or_default();
-        self.guarded(|rt, _| {
+        self.guarded(|rt, state| {
+            state.works.ids.enter(callback.ids);
             callback.context.enter(rt);
             rt.call_function(&callback.function.value(), &this, &args)
         })
@@ -1581,7 +1585,7 @@ fn install_prelude(rt: &mut Runtime, state: &Rc<State>) -> Option<Rooted> {
         });
         let timers = Rc::clone(state);
         rt.define_function(natives, "setBackgroundTimer", 2, move |rt, _, args| {
-            let callback = callback(rt, args, 2)?;
+            let callback = callback(rt, timers.works.ids.next(), args, 2)?;
             let ms = rt.to_number(&args.get(1).cloned().unwrap_or_default())?;
             let timer = Timer {
                 callback,
@@ -1647,14 +1651,14 @@ pub fn define_clock(rt: &mut Runtime, state: &Rc<State>, object: Gc) {
 pub fn define_next_tick(rt: &mut Runtime, state: &Rc<State>, object: Gc) {
     let state = Rc::clone(state);
     rt.define_function(object, "nextTick", 1, move |rt, _, args| {
-        let callback = callback(rt, args, 1)?;
+        let callback = callback(rt, state.works.ids.next(), args, 1)?;
         state.ticks.borrow_mut().push_back(callback);
         Ok(Value::Undefined)
     });
 }
 
 /// The function argument of a scheduling global.
-fn callback(rt: &mut Runtime, args: &[Value], from: usize) -> JsResult<Callback> {
+fn callback(rt: &mut Runtime, ids: Numbers, args: &[Value], from: usize) -> JsResult<Callback> {
     let function = args.first().cloned().unwrap_or_default();
     if !rt.is_callable(&function) {
         let shown = inspect(rt, None, &function, &InspectOptions::default())?;
@@ -1674,6 +1678,7 @@ fn callback(rt: &mut Runtime, args: &[Value], from: usize) -> JsResult<Callback>
             .map(|a| roots.root(a.clone()))
             .collect(),
         context: Context::now(rt),
+        ids,
     })
 }
 
@@ -1697,7 +1702,7 @@ fn install_timers(rt: &mut Runtime, state: &Rc<State>) {
     });
     let run = rt.root_table().root(run);
     rt.define_function(global, "queueMicrotask", 1, move |rt, _, args| {
-        let callback = callback(rt, args, 1)?;
+        let callback = callback(rt, Numbers::default(), args, 1)?;
         rt.enqueue_callback(run.value(), vec![callback.function.value()]);
         Ok(Value::Undefined)
     });
