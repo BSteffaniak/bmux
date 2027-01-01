@@ -1954,7 +1954,7 @@ mod tests {
     #[cfg(feature = "kitty")]
     #[test]
     fn render_cancellable_precancel_does_not_advance_actual_image_state() {
-        use std::sync::atomic::AtomicBool;
+        use switchy_thread::sync::atomic::AtomicBool;
         let mut compositor = TuiImageCompositor::new();
         let mut scene = ImageScene::default();
         scene.reconcile(&[ImageContribution::Present(placement(
@@ -1991,7 +1991,7 @@ mod tests {
     #[cfg(feature = "kitty")]
     #[test]
     fn actual_render_cancellation_after_output_begins_does_not_commit_sources() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use switchy_thread::sync::atomic::{AtomicBool, Ordering};
         struct CancelOnWrite(std::sync::Arc<AtomicBool>);
         impl std::io::Write for CancelOnWrite {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {

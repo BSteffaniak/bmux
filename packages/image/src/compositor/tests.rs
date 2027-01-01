@@ -304,7 +304,7 @@ fn cancellable_raster_protocols_match_existing_actual_output() {
         );
         let mut candidate = KittyHostState::default();
         candidate.set_cancellation(Some(std::sync::Arc::new(
-            std::sync::atomic::AtomicBool::new(false),
+            switchy_thread::sync::atomic::AtomicBool::new(false),
         )));
         let actual = frame(&mut candidate, &[source.clone()], &[], &caps);
         assert_eq!(actual, direct, "PNG passthrough / Sixel scaled wire parity");
