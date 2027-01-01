@@ -3641,7 +3641,20 @@ mod tests {
             .map(|entry| entry.unwrap().path())
             .chain([dir.to_path_buf()]);
         for path in paths {
-            fs::File::open(path).unwrap().set_modified(old).unwrap();
+            let mut options = fs::OpenOptions::new();
+            options.read(true);
+            // Windows changes times only through a handle opened for it, and opens a
+            // directory only when asked to.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt as _;
+                const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+                const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+                options
+                    .access_mode(FILE_WRITE_ATTRIBUTES)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            }
+            options.open(path).unwrap().set_modified(old).unwrap();
         }
     }
 
@@ -4840,6 +4853,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "Windows moves no directory whose files are open")]
     fn rolling_cut_reports_missing_active_dir_and_clears_stale_active_state() {
         let root = temp_dir();
         let rolling_root = root.join(".rolling");

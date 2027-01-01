@@ -458,6 +458,10 @@ mod tests {
     use types::{PlaybookConfig, PluginConfig, SandboxEnvMode};
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "managed sources need directory handles, which are only on Unix"
+    )]
     fn resources_are_approved_frozen_and_resolved_relative_to_declaring_include() {
         let dir = switchy_fs::tempdir().unwrap();
         // Resources resolve to canonical paths (a temporary directory may sit behind a symlink,
@@ -545,6 +549,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "managed sources need directory handles, which are only on Unix"
+    )]
     fn resource_limits_and_script_aliases_are_rejected() {
         let root = switchy_fs::tempdir().unwrap();
         let source = root.path().join("main.dsl");
@@ -578,6 +586,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "managed sources need directory handles, which are only on Unix"
+    )]
     fn approved_closure_rejects_changed_include_and_keeps_verified_bytes() {
         let root = switchy_fs::tempdir().unwrap();
         let main = root.path().join("main.dsl");
@@ -605,6 +617,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "managed sources need directory handles, which are only on Unix"
+    )]
     fn source_snapshot_pins_includes_and_rejects_escape() {
         let root = switchy_fs::tempdir().unwrap();
         let source = root.path().join("deck");

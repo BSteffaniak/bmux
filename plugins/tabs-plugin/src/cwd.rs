@@ -198,6 +198,9 @@ mod tests {
     use super::*;
     use bmux_plugin::ServiceCaller;
 
+    /// What an absolute path starts with on this host.
+    const ROOT: &str = if cfg!(windows) { "C:/" } else { "/" };
+
     fn no_selection_query() -> std::future::Ready<Result<switchy_uuid::Uuid, String>> {
         panic!("headless runtime fallback needs no selection query")
     }
@@ -252,12 +255,11 @@ mod tests {
     #[test]
     fn explicit_directory_rejects_invalid_paths_without_local_existence_check() {
         assert!(DirectoryPolicy::explicit_path("relative".into()).is_err());
-        assert!(DirectoryPolicy::explicit_path("/invalid\0path".into()).is_err());
+        assert!(DirectoryPolicy::explicit_path(format!("{ROOT}invalid\0path")).is_err());
+        let path = format!("{ROOT}execution-only/path");
         assert_eq!(
-            DirectoryPolicy::explicit_path("/execution-only/path".into()).unwrap(),
-            DirectoryPolicy::Path {
-                path: "/execution-only/path".into()
-            }
+            DirectoryPolicy::explicit_path(path.clone()).unwrap(),
+            DirectoryPolicy::Path { path }
         );
     }
 
@@ -385,10 +387,10 @@ mod tests {
 
     #[test]
     fn pane_and_tab_policies_are_independent() {
-        let settings = parse(
+        let settings = parse(&format!(
             "[cwd.new_pane]\nsource = 'source-pane'\nfallback = 'home'\n\
-             [cwd.new_tab]\nsource = 'path'\npath = '/work/project'",
-        )
+             [cwd.new_tab]\nsource = 'path'\npath = '{ROOT}work/project'"
+        ))
         .unwrap();
         assert_eq!(
             settings.new_pane,
@@ -399,7 +401,7 @@ mod tests {
         assert_eq!(
             settings.new_tab,
             DirectoryPolicy::Path {
-                path: "/work/project".into()
+                path: format!("{ROOT}work/project")
             }
         );
     }
@@ -440,6 +442,11 @@ mod tests {
 
     #[test]
     fn path_existence_is_not_checked_on_the_config_reading_host() {
-        assert!(parse("[cwd.new_tab]\nsource = 'path'\npath = '/execution-host-only'").is_ok());
+        assert!(
+            parse(&format!(
+                "[cwd.new_tab]\nsource = 'path'\npath = '{ROOT}execution-host-only'"
+            ))
+            .is_ok()
+        );
     }
 }

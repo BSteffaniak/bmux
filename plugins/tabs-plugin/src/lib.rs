@@ -7770,9 +7770,13 @@ mod tests {
     #[switchy_async::test]
     async fn served_new_tab_directory_requires_spawn_service_without_legacy_fallback() {
         let router = install_context_test_router(false, false);
+        // An absolute path on this host.
+        let root = if cfg!(windows) { "C:/" } else { "/" };
         let plugin = TabsPlugin::default().with_settings(Some(
-            bmux_toml::from_str("[cwd.new_tab]\nsource = 'path'\npath = '/execution/project'\n")
-                .unwrap(),
+            bmux_toml::from_str(&format!(
+                "[cwd.new_tab]\nsource = 'path'\npath = '{root}execution/project'\n"
+            ))
+            .unwrap(),
         ));
         let context = service_test_context(
             Some(&router),

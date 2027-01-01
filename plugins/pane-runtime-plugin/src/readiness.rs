@@ -233,6 +233,7 @@ pub(crate) fn check_admission(host: &crate::runtime::PaneRuntimeHost) -> bmux_er
 mod tests {
     use super::*;
     #[test]
+    #[cfg_attr(windows, ignore = "Windows identifies an executable by what its launcher attests")]
     fn executable_identity_is_lazy_cached_and_failure_is_explicit() {
         let mut file = switchy_fs::sync::tempfile().unwrap();
         std::io::Write::write_all(&mut file, b"abc").unwrap();
@@ -263,6 +264,7 @@ mod tests {
         assert!(unavailable.digest.get().unwrap().is_err());
     }
     #[test]
+    #[cfg_attr(windows, ignore = "Windows identifies an executable by what its launcher attests")]
     fn cold_identity_hashes_pinned_artifact_and_survives_path_replacement() {
         let root = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let path = root.path().join("activation-executable");

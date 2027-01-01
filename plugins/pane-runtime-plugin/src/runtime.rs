@@ -29744,8 +29744,14 @@ exit 7"#
         let selection = config.lines().nth(1).unwrap();
         assert!(selection.contains("((version).minor >= 104)"));
         let (job, foreground) = selection.split_once(" else ").unwrap();
-        assert!(job.ends_with(r#"{ "/a b/it's \"x\"\\y/nushell/bmux-callback-job.nu" }"#));
-        assert!(foreground.ends_with(r#"\\y/nushell/bmux-callback-foreground.nu" })"#));
+        // What the host puts between the share directory and the file, escaped.
+        let separator = if cfg!(windows) { r"\\" } else { "/" };
+        assert!(job.ends_with(&format!(
+            r#"{{ "/a b/it's \"x\"\\y{separator}nushell/bmux-callback-job.nu" }}"#
+        )));
+        assert!(foreground.ends_with(&format!(
+            r#"\\y{separator}nushell/bmux-callback-foreground.nu" }})"#
+        )));
         // An earlier Nushell reports an error for commands it does not know.
         assert!(!shell_integration_nested_nu_foreground_callback().contains("job"));
         assert!(!config.contains("(job "));
