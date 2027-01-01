@@ -1,0 +1,135 @@
+names [ [ 'generateKey', 'generateKey', 3 ], [ 'generateKeySync', 'generateKeySync', 2 ], [ 'generateKeyPair', 'generateKeyPair', 3 ], [ 'generateKeyPairSync', 'generateKeyPairSync', 2 ] ]
+pair [ 'rsa', { modulusLength: 1024 } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'rsa', { modulusLength: 1024, publicExponent: 65537n } ], [ 'private', 'rsa', { modulusLength: 1024, publicExponent: 65537n } ], [ true, true, true ] ]
+pair [ 'rsa', { modulusLength: 1031 } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'rsa', { modulusLength: 1031, publicExponent: 65537n } ], [ 'private', 'rsa', { modulusLength: 1031, publicExponent: 65537n } ], [ true, true, true ] ]
+pair [ 'rsa', { modulusLength: 2048 } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'rsa', { modulusLength: 2048, publicExponent: 65537n } ], [ 'private', 'rsa', { modulusLength: 2048, publicExponent: 65537n } ], [ true, true, true ] ]
+pair [ 'rsa', { modulusLength: 100 } ] ! Error undefined error:1C8000AB:Provider routines::key size too small
+pair [ 'rsa', { modulusLength: 511 } ] ! Error undefined error:1C8000AB:Provider routines::key size too small
+pair [ 'rsa', { modulusLength: 0 } ] ! Error undefined error:1C8000AB:Provider routines::key size too small
+pair [ 'rsa', { modulusLength: -1 } ] ! RangeError ERR_OUT_OF_RANGE The value of "options.modulusLength" is out of range. It must be >= 0 && <= 4294967295. Received -1
+pair [ 'rsa', { modulusLength: 1.5 } ] ! RangeError ERR_OUT_OF_RANGE The value of "options.modulusLength" is out of range. It must be an integer. Received 1.5
+pair [ 'rsa', { modulusLength: 'a' } ] ! TypeError ERR_INVALID_ARG_TYPE The "options.modulusLength" property must be of type number. Received type string ('a')
+pair [ 'rsa', { modulusLength: undefined } ] ! TypeError ERR_INVALID_ARG_TYPE The "options.modulusLength" property must be of type number. Received undefined
+pair [ 'rsa', { modulusLength: 4294967296 } ] ! RangeError ERR_OUT_OF_RANGE The value of "options.modulusLength" is out of range. It must be >= 0 && <= 4294967295. Received 4294967296
+pair [ 'rsa', { modulusLength: 1024, publicExponent: 3 } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'rsa', { modulusLength: 1024, publicExponent: 3n } ], [ 'private', 'rsa', { modulusLength: 1024, publicExponent: 3n } ], [ true, true, true ] ]
+pair [ 'rsa', { modulusLength: 1024, publicExponent: 17 } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'rsa', { modulusLength: 1024, publicExponent: 17n } ], [ 'private', 'rsa', { modulusLength: 1024, publicExponent: 17n } ], [ true, true, true ] ]
+pair [ 'rsa', { modulusLength: 1024, publicExponent: 65537 } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'rsa', { modulusLength: 1024, publicExponent: 65537n } ], [ 'private', 'rsa', { modulusLength: 1024, publicExponent: 65537n } ], [ true, true, true ] ]
+pair [ 'rsa', { modulusLength: 1024, publicExponent: 4294967295 } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'rsa', { modulusLength: 1024, publicExponent: 4294967295n } ], [ 'private', 'rsa', { modulusLength: 1024, publicExponent: 4294967295n } ], [ true, true, true ] ]
+pair [ 'rsa', { modulusLength: 1024, publicExponent: 4 } ] ! Error undefined error:020000B2:rsa routines::pub exponent out of range
+pair [ 'rsa', { modulusLength: 1024, publicExponent: 1 } ] ! Error undefined error:020000B2:rsa routines::pub exponent out of range
+pair [ 'rsa', { modulusLength: 1024, publicExponent: -1 } ] ! RangeError ERR_OUT_OF_RANGE The value of "options.publicExponent" is out of range. It must be >= 0 && <= 4294967295. Received -1
+pair [ 'rsa', { modulusLength: 1024, publicExponent: 'a' } ] ! TypeError ERR_INVALID_ARG_TYPE The "options.publicExponent" property must be of type number. Received type string ('a')
+pair [ 'rsa', { modulusLength: 1024, publicExponent: null } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'rsa', { modulusLength: 1024, publicExponent: 65537n } ], [ 'private', 'rsa', { modulusLength: 1024, publicExponent: 65537n } ], [ true, true, true ] ]
+pair [ 'rsa' ] ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received undefined
+pair [ 'ec', { namedCurve: 'P-256' } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ec', { namedCurve: 'prime256v1' } ], [ 'private', 'ec', { namedCurve: 'prime256v1' } ], [ true, true, true ] ]
+pair [ 'ec', { namedCurve: 'P-384' } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ec', { namedCurve: 'secp384r1' } ], [ 'private', 'ec', { namedCurve: 'secp384r1' } ], [ true, true, true ] ]
+pair [ 'ec', { namedCurve: 'P-521' } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ec', { namedCurve: 'secp521r1' } ], [ 'private', 'ec', { namedCurve: 'secp521r1' } ], [ true, true, true ] ]
+pair [ 'ec', { namedCurve: 'prime256v1' } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ec', { namedCurve: 'prime256v1' } ], [ 'private', 'ec', { namedCurve: 'prime256v1' } ], [ true, true, true ] ]
+pair [ 'ec', { namedCurve: 'secp384r1' } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ec', { namedCurve: 'secp384r1' } ], [ 'private', 'ec', { namedCurve: 'secp384r1' } ], [ true, true, true ] ]
+pair [ 'ec', { namedCurve: 'secp521r1' } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ec', { namedCurve: 'secp521r1' } ], [ 'private', 'ec', { namedCurve: 'secp521r1' } ], [ true, true, true ] ]
+pair [ 'ec', { namedCurve: 'x' } ] ! TypeError ERR_CRYPTO_INVALID_CURVE Invalid EC curve name
+pair [ 'ec', { namedCurve: '' } ] ! TypeError ERR_CRYPTO_INVALID_CURVE Invalid EC curve name
+pair [ 'ec', { namedCurve: undefined } ] ! TypeError ERR_INVALID_ARG_TYPE The "options.namedCurve" property must be of type string. Received undefined
+pair [ 'ec', { namedCurve: 1 } ] ! TypeError ERR_INVALID_ARG_TYPE The "options.namedCurve" property must be of type string. Received type number (1)
+pair [ 'ec', { namedCurve: 'toString' } ] ! TypeError ERR_CRYPTO_INVALID_CURVE Invalid EC curve name
+pair [ 'ec', { namedCurve: 'P-256', paramEncoding: 'named' } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ec', { namedCurve: 'prime256v1' } ], [ 'private', 'ec', { namedCurve: 'prime256v1' } ], [ true, true, true ] ]
+pair [ 'ec', { namedCurve: 'P-256', paramEncoding: 'x' } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.paramEncoding' is invalid. Received 'x'
+pair [ 'ec', { namedCurve: 'P-256', paramEncoding: null } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ec', { namedCurve: 'prime256v1' } ], [ 'private', 'ec', { namedCurve: 'prime256v1' } ], [ true, true, true ] ]
+pair [ 'ec', { namedCurve: 'P-256', paramEncoding: 1 } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.paramEncoding' is invalid. Received 1
+pair [ 'ec' ] ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received undefined
+pair [ 'ed25519' ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ed25519', {} ], [ 'private', 'ed25519', {} ], [ true, true, true ] ]
+pair [ 'ed25519', {} ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ed25519', {} ], [ 'private', 'ed25519', {} ], [ true, true, true ] ]
+pair [ 'x', {} ] ! TypeError ERR_INVALID_ARG_VALUE The argument 'type' must be a supported key type. Received 'x'
+pair [ '', {} ] ! TypeError ERR_INVALID_ARG_VALUE The argument 'type' must be a supported key type. Received ''
+pair [ 1, {} ] ! TypeError ERR_INVALID_ARG_TYPE The "type" argument must be of type string. Received type number (1)
+pair [ undefined, {} ] ! TypeError ERR_INVALID_ARG_TYPE The "type" argument must be of type string. Received undefined
+pair [ 'RSA', {} ] ! TypeError ERR_INVALID_ARG_VALUE The argument 'type' must be a supported key type. Received 'RSA'
+pair [ 'rsa', { modulusLength: 1024, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'der' } } ] [ [ 'publicKey', 'privateKey' ], '-----BEGIN PUBLIC KEY-----', 'bytes', undefined ]
+pair [ 'rsa', { modulusLength: 1024, publicKeyEncoding: { type: 'spki', format: 'pem' } } ] [ [ 'publicKey', 'privateKey' ], '-----BEGIN PUBLIC KEY-----', [ 'private', 'rsa', { modulusLength: 1024, publicExponent: 65537n } ], undefined ]
+pair [ 'rsa', { modulusLength: 1024, privateKeyEncoding: { type: 'pkcs8', format: 'der' } } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'rsa', { modulusLength: 1024, publicExponent: 65537n } ], 'bytes', undefined ]
+pair [ 'rsa', { modulusLength: 1024, publicKeyEncoding: { format: 'jwk' }, privateKeyEncoding: { format: 'jwk' } } ] [ [ 'publicKey', 'privateKey' ], [ 'RSA', undefined, 'e,kty,n' ], [ 'RSA', undefined, 'd,dp,dq,e,kty,n,p,q,qi' ], undefined ]
+pair [ 'rsa', { modulusLength: 1024, publicKeyEncoding: { type: 'pkcs1', format: 'pem' } } ] [ [ 'publicKey', 'privateKey' ], '-----BEGIN RSA PUBLIC KEY-----', [ 'private', 'rsa', { modulusLength: 1024, publicExponent: 65537n } ], undefined ]
+pair [ 'rsa', { modulusLength: 1024, privateKeyEncoding: { type: 'pkcs1', format: 'pem' } } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'rsa', { modulusLength: 1024, publicExponent: 65537n } ], '-----BEGIN RSA PRIVATE KEY-----', undefined ]
+pair [ 'rsa', { modulusLength: 1024, privateKeyEncoding: { type: 'sec1', format: 'pem' } } ] ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 can only be used for EC keys.
+pair [ 'rsa', { modulusLength: 1024, privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: 'secret' } } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'rsa', { modulusLength: 1024, publicExponent: 65537n } ], '-----BEGIN ENCRYPTED PRIVATE KEY-----', undefined ]
+pair [ 'rsa', { modulusLength: 1024, publicKeyEncoding: { type: 'x', format: 'pem' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.publicKeyEncoding.type' is invalid. Received 'x'
+pair [ 'rsa', { modulusLength: 1024, privateKeyEncoding: { type: 'spki', format: 'pem' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.privateKeyEncoding.type' is invalid. Received 'spki'
+pair [ 'rsa', { modulusLength: 1024, publicKeyEncoding: { type: 'spki' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.publicKeyEncoding.format' is invalid. Received undefined
+pair [ 'rsa', { modulusLength: 1024, publicKeyEncoding: { type: 'spki', format: 'x' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.publicKeyEncoding.format' is invalid. Received 'x'
+pair [ 'rsa', { modulusLength: 1024, publicKeyEncoding: 1 } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.publicKeyEncoding' is invalid. Received 1
+pair [ 'rsa', { modulusLength: 1024, privateKeyEncoding: 'a' } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.privateKeyEncoding' is invalid. Received 'a'
+pair [ 'rsa', { modulusLength: 1024, privateKeyEncoding: null } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'rsa', { modulusLength: 1024, publicExponent: 65537n } ], [ 'private', 'rsa', { modulusLength: 1024, publicExponent: 65537n } ], [ true, true, true ] ]
+pair [ 'rsa', { modulusLength: 1024, privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.privateKeyEncoding.passphrase' is invalid. Received undefined
+pair [ 'rsa', { modulusLength: 1024, privateKeyEncoding: { type: 'pkcs8', format: 'pem', passphrase: 'a' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.privateKeyEncoding.cipher' is invalid. Received undefined
+pair [ 'ec', { namedCurve: 'P-256', publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'der' } } ] [ [ 'publicKey', 'privateKey' ], '-----BEGIN PUBLIC KEY-----', 'bytes', undefined ]
+pair [ 'ec', { namedCurve: 'P-256', publicKeyEncoding: { type: 'spki', format: 'pem' } } ] [ [ 'publicKey', 'privateKey' ], '-----BEGIN PUBLIC KEY-----', [ 'private', 'ec', { namedCurve: 'prime256v1' } ], undefined ]
+pair [ 'ec', { namedCurve: 'P-256', privateKeyEncoding: { type: 'pkcs8', format: 'der' } } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ec', { namedCurve: 'prime256v1' } ], 'bytes', undefined ]
+pair [ 'ec', { namedCurve: 'P-256', publicKeyEncoding: { format: 'jwk' }, privateKeyEncoding: { format: 'jwk' } } ] [ [ 'publicKey', 'privateKey' ], [ 'EC', 'P-256', 'crv,kty,x,y' ], [ 'EC', 'P-256', 'crv,d,kty,x,y' ], undefined ]
+pair [ 'ec', { namedCurve: 'P-256', publicKeyEncoding: { type: 'pkcs1', format: 'pem' } } ] ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.
+pair [ 'ec', { namedCurve: 'P-256', privateKeyEncoding: { type: 'pkcs1', format: 'pem' } } ] ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.
+pair [ 'ec', { namedCurve: 'P-256', privateKeyEncoding: { type: 'sec1', format: 'pem' } } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ec', { namedCurve: 'prime256v1' } ], '-----BEGIN EC PRIVATE KEY-----', undefined ]
+pair [ 'ec', { namedCurve: 'P-256', privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: 'secret' } } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ec', { namedCurve: 'prime256v1' } ], '-----BEGIN ENCRYPTED PRIVATE KEY-----', undefined ]
+pair [ 'ec', { namedCurve: 'P-256', publicKeyEncoding: { type: 'x', format: 'pem' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.publicKeyEncoding.type' is invalid. Received 'x'
+pair [ 'ec', { namedCurve: 'P-256', privateKeyEncoding: { type: 'spki', format: 'pem' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.privateKeyEncoding.type' is invalid. Received 'spki'
+pair [ 'ec', { namedCurve: 'P-256', publicKeyEncoding: { type: 'spki' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.publicKeyEncoding.format' is invalid. Received undefined
+pair [ 'ec', { namedCurve: 'P-256', publicKeyEncoding: { type: 'spki', format: 'x' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.publicKeyEncoding.format' is invalid. Received 'x'
+pair [ 'ec', { namedCurve: 'P-256', publicKeyEncoding: 1 } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.publicKeyEncoding' is invalid. Received 1
+pair [ 'ec', { namedCurve: 'P-256', privateKeyEncoding: 'a' } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.privateKeyEncoding' is invalid. Received 'a'
+pair [ 'ec', { namedCurve: 'P-256', privateKeyEncoding: null } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ec', { namedCurve: 'prime256v1' } ], [ 'private', 'ec', { namedCurve: 'prime256v1' } ], [ true, true, true ] ]
+pair [ 'ec', { namedCurve: 'P-256', privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.privateKeyEncoding.passphrase' is invalid. Received undefined
+pair [ 'ec', { namedCurve: 'P-256', privateKeyEncoding: { type: 'pkcs8', format: 'pem', passphrase: 'a' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.privateKeyEncoding.cipher' is invalid. Received undefined
+pair [ 'ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'der' } } ] [ [ 'publicKey', 'privateKey' ], '-----BEGIN PUBLIC KEY-----', 'bytes', undefined ]
+pair [ 'ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' } } ] [ [ 'publicKey', 'privateKey' ], '-----BEGIN PUBLIC KEY-----', [ 'private', 'ed25519', {} ], undefined ]
+pair [ 'ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'der' } } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ed25519', {} ], 'bytes', undefined ]
+pair [ 'ed25519', { publicKeyEncoding: { format: 'jwk' }, privateKeyEncoding: { format: 'jwk' } } ] [ [ 'publicKey', 'privateKey' ], [ 'OKP', 'Ed25519', 'crv,kty,x' ], [ 'OKP', 'Ed25519', 'crv,d,kty,x' ], undefined ]
+pair [ 'ed25519', { publicKeyEncoding: { type: 'pkcs1', format: 'pem' } } ] ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.
+pair [ 'ed25519', { privateKeyEncoding: { type: 'pkcs1', format: 'pem' } } ] ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.
+pair [ 'ed25519', { privateKeyEncoding: { type: 'sec1', format: 'pem' } } ] ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 can only be used for EC keys.
+pair [ 'ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: 'secret' } } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ed25519', {} ], '-----BEGIN ENCRYPTED PRIVATE KEY-----', undefined ]
+pair [ 'ed25519', { publicKeyEncoding: { type: 'x', format: 'pem' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.publicKeyEncoding.type' is invalid. Received 'x'
+pair [ 'ed25519', { privateKeyEncoding: { type: 'spki', format: 'pem' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.privateKeyEncoding.type' is invalid. Received 'spki'
+pair [ 'ed25519', { publicKeyEncoding: { type: 'spki' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.publicKeyEncoding.format' is invalid. Received undefined
+pair [ 'ed25519', { publicKeyEncoding: { type: 'spki', format: 'x' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.publicKeyEncoding.format' is invalid. Received 'x'
+pair [ 'ed25519', { publicKeyEncoding: 1 } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.publicKeyEncoding' is invalid. Received 1
+pair [ 'ed25519', { privateKeyEncoding: 'a' } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.privateKeyEncoding' is invalid. Received 'a'
+pair [ 'ed25519', { privateKeyEncoding: null } ] [ [ 'publicKey', 'privateKey' ], [ 'public', 'ed25519', {} ], [ 'private', 'ed25519', {} ], [ true, true, true ] ]
+pair [ 'ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.privateKeyEncoding.passphrase' is invalid. Received undefined
+pair [ 'ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem', passphrase: 'a' } } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.privateKeyEncoding.cipher' is invalid. Received undefined
+a password [ true, true ]
+never the same 20
+key [ 'aes', { length: 128 } ] [ SecretKeyObject {}, 'secret', 16, false ]
+key [ 'aes', { length: 192 } ] [ SecretKeyObject {}, 'secret', 24, false ]
+key [ 'aes', { length: 256 } ] [ SecretKeyObject {}, 'secret', 32, false ]
+key [ 'aes', { length: 7 } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.length' must be one of: 128, 192, 256. Received 7
+key [ 'aes', {} ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.length' must be one of: 128, 192, 256. Received undefined
+key [ 'aes' ] ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received undefined
+key [ 'aes', { length: '128' } ] ! TypeError ERR_INVALID_ARG_VALUE The property 'options.length' must be one of: 128, 192, 256. Received '128'
+key [ 'hmac', { length: 8 } ] [ SecretKeyObject {}, 'secret', 1, false ]
+key [ 'hmac', { length: 65 } ] [ SecretKeyObject {}, 'secret', 8, false ]
+key [ 'hmac', { length: 7 } ] ! RangeError ERR_OUT_OF_RANGE The value of "options.length" is out of range. It must be >= 8 && <= 2147483647. Received 7
+key [ 'hmac', { length: 2147483648 } ] ! RangeError ERR_OUT_OF_RANGE The value of "options.length" is out of range. It must be >= 8 && <= 2147483647. Received 2147483648
+key [ 'hmac', { length: 64.5 } ] ! RangeError ERR_OUT_OF_RANGE The value of "options.length" is out of range. It must be an integer. Received 64.5
+key [ 'hmac', {} ] ! TypeError ERR_INVALID_ARG_TYPE The "options.length" property must be of type number. Received undefined
+key [ 'x', { length: 128 } ] ! TypeError ERR_INVALID_ARG_VALUE The argument 'type' must be a supported key type. Received 'x'
+key [ 1 ] ! TypeError ERR_INVALID_ARG_TYPE The "type" argument must be of type string. Received type number (1)
+no callback ! TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined
+no callback ! TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined
+no callback ! TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined
+wrong at once ! TypeError ERR_INVALID_ARG_TYPE The "options.modulusLength" property must be of type number. Received undefined
+wrong at once ! TypeError ERR_INVALID_ARG_VALUE The property 'options.length' must be one of: 128, 192, 256. Received 1
+later undefined
+later rsa false null [ 'public', 'rsa', { modulusLength: 1024, publicExponent: 65537n } ] [ 'private', 'rsa', { modulusLength: 1024, publicExponent: 65537n } ]
+later undefined
+later rsa false error:020000B2:rsa routines::pub exponent out of range undefined undefined
+later undefined
+later rsa false error:1C8000AB:Provider routines::key size too small undefined undefined
+later undefined
+later ec false null -----BEGIN PUBLIC KEY----- [ 'private', 'ec', { namedCurve: 'secp521r1' } ]
+later undefined
+later ed25519 false null [ 'public', 'ed25519', {} ] [ 'private', 'ed25519', {} ]
+later undefined
+later ed25519 false null [ 'public', 'ed25519', {} ] [ 'private', 'ed25519', {} ]
+promise [ 'publicKey', 'privateKey' ] [ true, true, true ]
+promise ! error:1C8000AB:Provider routines::key size too small
+promise ! ERR_INVALID_ARG_TYPE
+promise 8
+without options null [ 'public', 'ed25519', {} ]

@@ -5,12 +5,15 @@ use std::rc::Rc;
 
 use bmux_js::{JsResult, Runtime, Value};
 use bmux_wipe::WipeOnDrop;
+use chacha20::ChaCha20Rng;
+use chacha20::rand_core::SeedableRng as _;
 
-use super::crypto::{bytes, hash_of, secret};
+use super::crypto::{bytes, hash_of, secret, size};
 use super::files::Define;
 use crate::host::State;
 use crate::keys::signing::{Manner, Padding, Salt};
-use crate::keys::{Fault, Form, Key, Lock, Random, Secret};
+use crate::keys::{Fault, Form, Key, Lock, New, Random, Secret};
+use crate::machine::tasks::Task;
 
 fn fault(fault: Fault) -> Value {
     Value::from(fault as u32)
@@ -59,9 +62,33 @@ fn manner(args: &[Value], at: usize) -> Manner {
 }
 
 pub fn define(define: &mut Define<'_>) {
+    define_making(define);
     define_reading(define);
     define_writing(define);
     define_signing(define);
+}
+
+fn define_making(define: &mut Define<'_>) {
+    // `(kind, curve, bits, exponent)`
+    define.add_long("makeKey", |rt, state, args| {
+        let (bits, exponent) = (size(args, 2), size(args, 3));
+        let exponent = u32::try_from(exponent).unwrap_or_default();
+        let new = New::of(&text(rt, args, 0), &text(rt, args, 1), bits, exponent);
+        // There is no system on the other thread: what it gives here is the start of a stream
+        // that nobody can know without it.
+        let mut seed = WipeOnDrop::new([0; 32]);
+        let seeded = state.machine.fill_random(&mut *seed);
+        let task = Task::computing(move || {
+            seeded?;
+            let mut random = ChaCha20Rng::from_seed(*seed);
+            Ok(new
+                .ok_or(Fault::Unsupported)
+                .and_then(|new| new.make(&mut random)))
+        });
+        Ok((bits.max(1), task, |rt: &mut Runtime, state: &State, key| {
+            Ok(held(rt, state, key))
+        }))
+    });
 }
 
 fn define_reading(define: &mut Define<'_>) {

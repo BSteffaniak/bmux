@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use bmux_js::{Runtime, Value};
 
-use super::crypto::{bytes, secret};
+use super::crypto::{bytes, secret, size};
 use super::files::Define;
 use super::keys::text;
 use crate::ciphers::{Ciphering, Kind, Mode, Wrong, is_tag_size};
@@ -23,14 +23,6 @@ fn flag(args: &[Value], at: usize) -> bool {
 
 fn list(rt: &mut Runtime, values: Vec<Value>) -> Value {
     Value::Object(rt.new_array(values))
-}
-
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // It saturates.
-fn size(args: &[Value], at: usize) -> usize {
-    match args.get(at) {
-        Some(Value::Number(size)) => *size as usize,
-        _ => 0,
-    }
 }
 
 pub fn define(define: &mut Define<'_>) {

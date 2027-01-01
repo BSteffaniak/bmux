@@ -10,6 +10,7 @@ use std::io;
 
 use bmux_wipe::WipeOnDrop;
 use ed25519_dalek::SigningKey;
+use p256::elliptic_curve::Generate;
 use p256::elliptic_curve::sec1::ToSec1Point as _;
 use pkcs8::der::asn1::{AnyRef, OctetStringRef, UintRef};
 use pkcs8::der::{Decode as _, Encode as _};
@@ -62,6 +63,12 @@ pub enum Fault {
     LongSalt,
     /// The system has no random bytes.
     NoRandom,
+    /// None is made that small.
+    SmallModulus,
+    /// None is made that large.
+    LargeModulus,
+    /// None is made with that exponent.
+    OtherExponent,
 }
 
 type Result<T> = std::result::Result<T, Fault>;
@@ -132,7 +139,7 @@ macro_rules! map_curve {
     };
 }
 
-type Curve = Curves<(), (), ()>;
+pub type Curve = Curves<(), (), ()>;
 type EcPrivate = Curves<p256::SecretKey, p384::SecretKey, p521::SecretKey>;
 type EcPublic = Curves<p256::PublicKey, p384::PublicKey, p521::PublicKey>;
 
@@ -687,6 +694,65 @@ impl Public {
             bits,
             exponent,
         }
+    }
+}
+
+/// A key to be made.
+pub enum New {
+    Rsa { bits: usize, exponent: u32 },
+    Curve(Curve),
+    Ed25519,
+}
+
+impl New {
+    /// By the name of the kind, and what is said about it.
+    pub fn of(kind: &str, curve: &str, bits: usize, exponent: u32) -> Option<Self> {
+        match kind {
+            "rsa" => Some(Self::Rsa { bits, exponent }),
+            "ec" => Curve::of(curve).map(Self::Curve),
+            "ed25519" => Some(Self::Ed25519),
+            _ => None,
+        }
+    }
+
+    /// It takes seconds for large ones of RSA.
+    pub fn make(self, random: &mut impl TryCryptoRng) -> Result<Key> {
+        let no_random = |_| Fault::NoRandom;
+        Ok(Key::Private(match self {
+            Self::Rsa { bits, exponent } => {
+                if bits < rsa::PublicKey::MIN_SIZE {
+                    return Err(Fault::SmallModulus);
+                }
+                if bits > *RSA_SIZES.end() {
+                    return Err(Fault::LargeModulus);
+                }
+                // With an even one there is none, and the search would not end.
+                if exponent < 3 || exponent % 2 == 0 {
+                    return Err(Fault::OtherExponent);
+                }
+                let key = rsa::PrivateKey::new_with_exp(random, bits, exponent.into());
+                Private::Rsa(Box::new(key.map_err(|error| match error {
+                    rsa::Error::Rng => Fault::NoRandom,
+                    _ => Fault::Unsupported,
+                })?))
+            }
+            Self::Curve(curve) => Private::Ec(match curve {
+                Curves::P256(()) => {
+                    Curves::P256(Generate::try_generate_from_rng(random).map_err(no_random)?)
+                }
+                Curves::P384(()) => {
+                    Curves::P384(Generate::try_generate_from_rng(random).map_err(no_random)?)
+                }
+                Curves::P521(()) => {
+                    Curves::P521(Generate::try_generate_from_rng(random).map_err(no_random)?)
+                }
+            }),
+            Self::Ed25519 => {
+                let mut bytes = WipeOnDrop::new([0; 32]);
+                random.try_fill_bytes(&mut *bytes).map_err(no_random)?;
+                Private::Ed25519(Box::new(SigningKey::from_bytes(&bytes)))
+            }
+        }))
     }
 }
 

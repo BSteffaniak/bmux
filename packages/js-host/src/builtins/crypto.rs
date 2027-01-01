@@ -40,7 +40,7 @@ fn small(args: &[Value], at: usize) -> u32 {
     u32::try_from(whole(args, at)).unwrap_or(u32::MAX)
 }
 
-fn size(args: &[Value], at: usize) -> usize {
+pub fn size(args: &[Value], at: usize) -> usize {
     usize::try_from(whole(args, at)).unwrap_or(usize::MAX)
 }
 
@@ -159,7 +159,7 @@ fn no_memory(rt: &mut Runtime) -> Throw {
 /// What takes long on purpose.
 fn define_keys(define: &mut Define<'_>) {
     // `(hash, password, salt, rounds, size)`
-    define.add_long("pbkdf2", |rt, args| {
+    define.add_long("pbkdf2", |rt, _, args| {
         let (password, salt) = (secret(rt, args, 1)?, bytes(rt, args, 2)?);
         let (rounds, size) = (small(args, 3), size(args, 4));
         let weight = size.saturating_add(password.len() + salt.len());
@@ -170,7 +170,7 @@ fn define_keys(define: &mut Define<'_>) {
         )
     });
     // `(hash, key, salt, info, size)`
-    define.add_long("hkdf", |rt, args| {
+    define.add_long("hkdf", |rt, _, args| {
         let (key, salt) = (secret(rt, args, 1)?, bytes(rt, args, 2)?);
         let (info, size) = (bytes(rt, args, 3)?, size(args, 4));
         let weight = size.saturating_add(key.len() + salt.len() + info.len());
@@ -181,7 +181,7 @@ fn define_keys(define: &mut Define<'_>) {
         )
     });
     // `(password, salt, size, N, r, p)`
-    define.add_long("scrypt", |rt, args| {
+    define.add_long("scrypt", |rt, _, args| {
         let (password, salt) = (secret(rt, args, 0)?, bytes(rt, args, 1)?);
         let (size, cost) = (size(args, 2), scrypt_cost(args, 3));
         let memory = usize::try_from(cost.memory()).unwrap_or(usize::MAX);

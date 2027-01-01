@@ -260,14 +260,14 @@ impl Define<'_> {
     pub fn add_long<T: Send + 'static, F>(
         &mut self,
         name: &str,
-        prepare: impl Fn(&mut Runtime, &[Value]) -> JsResult<(usize, Task<T>, F)> + 'static,
+        prepare: impl Fn(&mut Runtime, &State, &[Value]) -> JsResult<(usize, Task<T>, F)> + 'static,
     ) where
         F: FnOnce(&mut Runtime, &State, T) -> JsResult<Value> + 'static,
     {
         let prepare = Rc::new(prepare);
         let same = Rc::clone(&prepare);
         self.now(name, move |rt, state, args| {
-            let (_, task, finish) = same(rt, args)?;
+            let (_, task, finish) = same(rt, state, args)?;
             let mut running = task.aside();
             let result = loop {
                 match running.wait(WAIT) {
@@ -278,8 +278,8 @@ impl Define<'_> {
             };
             done(rt, state, result, finish)
         });
-        self.later_holding(name, move |rt, _, args| {
-            let (weight, task, finish) = prepare(rt, args)?;
+        self.later_holding(name, move |rt, state, args| {
+            let (weight, task, finish) = prepare(rt, state, args)?;
             let start = Start::holding(weight, Kind::Computing, move |_| task);
             Ok((Ok(start), finish))
         });

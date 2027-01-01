@@ -2,14 +2,14 @@
 // programs never need this, so `crypto` asks for it when somebody does.
 (function (natives, require) {
   "use strict";
-  const { fail, invalidType, invalidValue, wantFunction, wantObject, wantString } = require("internal/errors");
+  const { fail, invalidType, invalidValue, wantFunction, wantInteger, wantObject, wantOneOf, wantString } = require("internal/errors");
   const { Buffer } = require("buffer");
   const host = natives.crypto();
   const { isView } = ArrayBuffer;
   const { defineProperty, setPrototypeOf } = Object;
 
   // What `crypto` has and this needs.
-  return function ({ KeyObject, by, bytesOf, invalidSecret, own, written, tell, BYTES, DATA }) {
+  return function ({ KeyObject, by, bytesOf, invalidSecret, own, written, tell, createSecretKey, BYTES, DATA }) {
     const ANY = ["string", ...BYTES], KEYS = [...ANY, "KeyObject", "CryptoKey"];
 
     // ---------- Errors ----------
@@ -43,6 +43,9 @@
       () => openssl("02000070", "rsa routines", "digest too big for rsa key", ["error:1C880004:Provider routines::RSA lib"]),
       () => openssl("0200006E", "rsa routines", "data too large for key size", ["error:1C880004:Provider routines::RSA lib"]),
       () => new Error("The system has no random bytes"),
+      () => new Error("error:1C8000AB:Provider routines::key size too small"),
+      () => new Error("error:020000AB:rsa routines::modulus too large"),
+      () => new Error("error:020000B2:rsa routines::pub exponent out of range"),
     ];
     // These two name the library in the code.
     const CODES = { 4: "ERR_OSSL_PEM_BAD_PASSWORD_READ", 8: "ERR_OSSL_RSA_DIGEST_TOO_BIG_FOR_RSA_KEY", 9: "ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE" };
@@ -78,12 +81,12 @@
       toCryptoKey(algorithm, extractable, usages) { throw fail(Error, "ERR_METHOD_NOT_IMPLEMENTED", "KeyObject.toCryptoKey() is not available in bmux js"); }
     }
     const ONLY = { pkcs1: ["rsa", "RSA"], sec1: ["ec", "EC"] };
-    // The form, and what it is encrypted with.
-    function formOf(key, options, types) {
+    // The form that `options`, which are called `at`, ask for a key of this kind.
+    function formOf(kind, options, types, at) {
       const { format, type } = options;
-      if (format !== "pem" && format !== "der" && format !== "jwk") throw invalidValue("options.format", format);
-      if (format !== "jwk" && !types.includes(type)) throw invalidValue("options.type", type);
-      if (Object.hasOwn(ONLY, type ?? "") && format !== "jwk" && key.asymmetricKeyType !== ONLY[type][0]) {
+      if (format !== "pem" && format !== "der" && format !== "jwk") throw invalidValue(`${at}.format`, format);
+      if (format !== "jwk" && !types.includes(type)) throw invalidValue(`${at}.type`, type);
+      if (Object.hasOwn(ONLY, type ?? "") && format !== "jwk" && kind !== ONLY[type][0]) {
         throw incompatible(type, `can only be used for ${ONLY[type][1]} keys`);
       }
       return { format, type };
@@ -116,23 +119,31 @@
       const text = made(host.writeKey(handleOf(key), type, format === "pem", cipher, passphrase));
       return format === "pem" ? text : own(text);
     }
+    // Both check `options` and give what writes such a key, for which there need be none yet.
+    function writingPublic(kind, options, at) {
+      const form = formOf(kind, options, ["spki", "pkcs1"], at);
+      return (key) => (form.format === "jwk" ? jwkOf(key) : write(key, form));
+    }
+    function writingPrivate(kind, options, at) {
+      const form = formOf(kind, options, ["pkcs8", "pkcs1", "sec1"], at), { format, type } = form;
+      const { cipher, passphrase, encoding } = options;
+      if (cipher === undefined && passphrase === undefined) return (key) => (format === "jwk" ? jwkOf(key) : write(key, form));
+      if (format === "jwk" || (format === "der" && type !== "pkcs8")) throw incompatible(format === "jwk" ? "jwk" : type, "does not support encryption");
+      if (typeof cipher !== "string") throw invalidValue(`${at}.cipher`, cipher);
+      if (typeof passphrase !== "string" && !isView(passphrase) && !(passphrase instanceof ArrayBuffer)) throw invalidPassword(`${at}.passphrase`, passphrase);
+      const password = bytesOf(passphrase, `${at}.passphrase`, ANY, encoding);
+      return (key) => write(key, form, cipher, password);
+    }
     class PublicKeyObject extends AsymmetricKeyObject {
       export(options) {
         wantObject(options, "options");
-        const form = formOf(this, options, ["spki", "pkcs1"]);
-        return form.format === "jwk" ? jwkOf(this) : write(this, form);
+        return writingPublic(this.asymmetricKeyType, options, "options")(this);
       }
     }
     class PrivateKeyObject extends AsymmetricKeyObject {
       export(options) {
         wantObject(options, "options");
-        const form = formOf(this, options, ["pkcs8", "pkcs1", "sec1"]), { format, type } = form;
-        const { cipher, passphrase, encoding } = options;
-        if (cipher === undefined && passphrase === undefined) return format === "jwk" ? jwkOf(this) : write(this, form);
-        if (format === "jwk" || (format === "der" && type !== "pkcs8")) throw incompatible(format === "jwk" ? "jwk" : type, "does not support encryption");
-        if (typeof cipher !== "string") throw invalidValue("options.cipher", cipher);
-        if (typeof passphrase !== "string" && !isView(passphrase) && !(passphrase instanceof ArrayBuffer)) throw invalidPassword("options.passphrase", passphrase);
-        return write(this, form, cipher, bytesOf(passphrase, "options.passphrase", ANY, encoding));
+        return writingPrivate(this.asymmetricKeyType, options, "options")(this);
       }
     }
 
@@ -215,6 +226,81 @@
       if (given === undefined) return new PublicKeyObject("public", read(key, false, true));
       if (given.type !== "private") throw wrongKind(given.type, "private");
       return new PublicKeyObject("public", host.publicKeyOf(handleOf(given)));
+    }
+
+    // ---------- New keys ----------
+
+    const KNOWN = ["rsa-pss", "dsa", "dh", "x25519", "x448", "ed448"];
+    // Checks everything, and gives what the host has to make and how the two are given.
+    function planOf(type, options) {
+      wantString(type, "type");
+      if (KNOWN.includes(type)) throw fail(Error, "ERR_METHOD_NOT_IMPLEMENTED", `Keys of the type '${type}' are not available in bmux js`);
+      if (type !== "rsa" && type !== "ec" && type !== "ed25519") throw invalidValue("type", type, "must be a supported key type");
+      if (options !== undefined || type !== "ed25519") wantObject(options, "options");
+      const writings = ["public", "private"].map((half) => {
+        const name = `${half}KeyEncoding`, at = `options.${name}`, encoding = options?.[name];
+        if (encoding === undefined || encoding === null) return undefined;
+        if (typeof encoding !== "object") throw invalidValue(at, encoding);
+        return (half === "public" ? writingPublic : writingPrivate)(type, encoding, at);
+      });
+      let curve = "", bits = 0, exponent = 0;
+      if (type === "rsa") {
+        ({ modulusLength: bits, publicExponent: exponent } = options);
+        wantInteger(bits, "options.modulusLength", 0, 2 ** 32 - 1);
+        if (exponent === undefined || exponent === null) exponent = 65537;
+        else wantInteger(exponent, "options.publicExponent", 0, 2 ** 32 - 1);
+      } else if (type === "ec") {
+        const { namedCurve, paramEncoding } = options;
+        wantString(namedCurve, "options.namedCurve");
+        if (paramEncoding !== undefined && paramEncoding !== null && paramEncoding !== "named" && paramEncoding !== "explicit") throw invalidValue("options.paramEncoding", paramEncoding);
+        if (paramEncoding === "explicit") throw fail(Error, "ERR_METHOD_NOT_IMPLEMENTED", "Keys that describe their curve are not available in bmux js");
+        curve = Object.hasOwn(CURVES, namedCurve) ? CURVES[namedCurve] : namedCurve;
+        if (!Object.values(CURVES).includes(curve)) throw fail(TypeError, "ERR_CRYPTO_INVALID_CURVE", "Invalid EC curve name");
+      }
+      const finish = (handle) => {
+        const keys = [new PublicKeyObject("public", host.publicKeyOf(made(handle))), new PrivateKeyObject("private", handle)];
+        return keys.map((key, i) => (writings[i] === undefined ? key : writings[i](key)));
+      };
+      return { args: [type, curve, bits, exponent], finish };
+    }
+    function generateKeyPairSync(type, options) {
+      const { args, finish } = planOf(type, options);
+      const [publicKey, privateKey] = finish(host.makeKey(...args));
+      return { publicKey, privateKey };
+    }
+    function generateKeyPair(type, options, callback) {
+      if (typeof options === "function") [options, callback] = [undefined, options];
+      wantFunction(callback, "callback");
+      const { args, finish } = planOf(type, options);
+      host.later.makeKey((error, handle) => {
+        let keys;
+        try {
+          if (error !== undefined) throw error;
+          keys = finish(handle);
+        } catch (e) {
+          callback(e);
+          return;
+        }
+        callback(null, ...keys);
+      }, ...args);
+    }
+    function generateKeySync(type, options) {
+      wantString(type, "type");
+      wantObject(options, "options");
+      const { length } = options;
+      if (type === "aes") wantOneOf(length, "options.length", [128, 192, 256]);
+      else if (type === "hmac") wantInteger(length, "options.length", 8, 2 ** 31 - 1);
+      else throw invalidValue("type", type, "must be a supported key type");
+      const bytes = new Uint8Array(Math.floor(length / 8));
+      host.random(bytes, 0, bytes.length);
+      const key = createSecretKey(bytes);
+      bytes.fill(0);
+      return key;
+    }
+    function generateKey(type, options, callback) {
+      if (typeof options === "function") [options, callback] = [undefined, options];
+      wantFunction(callback, "callback");
+      tell(callback, null, generateKeySync(type, options));
     }
 
     // ---------- Signatures ----------
@@ -359,6 +445,6 @@
       signature = bytesOf(signature, "signature", ANY);
       return once(algorithm, data, read(key, false, true), manner, signature, callback);
     }
-    return { createPrivateKey, createPublicKey, signOneShot, verifyOneShot, Sign, Verify };
+    return { createPrivateKey, createPublicKey, generateKey, generateKeySync, generateKeyPair, generateKeyPairSync, signOneShot, verifyOneShot, Sign, Verify };
   };
 })

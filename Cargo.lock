@@ -6979,6 +6979,7 @@ dependencies = [
  "bmux_wipe",
  "brotli",
  "cbc 0.2.1",
+ "chacha20 0.10.2",
  "ctr 0.10.1",
  "des",
  "digest 0.11.3",
@@ -9808,6 +9809,7 @@ dependencies = [
  "cipher 0.5.2",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
+ "zeroize",
 ]
 
 [[package]]
