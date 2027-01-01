@@ -5,9 +5,10 @@
 #![cfg(all(feature = "native", any(feature = "bmux_js", feature = "quickjs")))]
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 use bmux_html::HtmlEngine;
-use bmux_html::models::{LayoutSnapshot, PagePolicy, Rgba, TextRun, Viewport};
+use bmux_html::models::{LayoutSnapshot, PagePolicy, ResourceLimits, Rgba, TextRun, Viewport};
 
 const CARD: &str = r#"<!DOCTYPE html>
 <html><head><style>
@@ -295,8 +296,7 @@ fn elements_follow_the_names_that_what_they_are_in_had() {
 
 /// Whatever comes and goes of stylesheets and shadow trees, in whichever order, elements have
 /// the styles of a document that was styled once when all of it was there.
-#[test]
-fn styles_do_not_depend_on_when_shadow_trees_and_sheets_came() {
+fn styles_do_not_depend_on_when_things_came(seeds: RangeInclusive<u32>) {
     const PAGE: &str = r#"<!DOCTYPE html><html><head><style>
       p { color: rgb(1, 1, 1) } .on p { padding-top: 2px } i { color: rgb(9, 9, 9) }
       </style></head><body><div id="main"></div><script>
@@ -408,12 +408,20 @@ fn styles_do_not_depend_on_when_shadow_trees_and_sheets_came() {
         return styles();
       };
       </script></body></html>"#;
-    for seed in 1..=40 {
+    // (The time passes for it also while others have the processor.)
+    let policy = PagePolicy {
+        limits: ResourceLimits {
+            script_turn_ms: 300_000,
+            ..ResourceLimits::default()
+        },
+        ..PagePolicy::default()
+    };
+    for seed in seeds {
         let hosts = seed % 2 == 0;
         for steps in [4, 8, 15, 30, 60] {
             let [often, once] = [true, false].map(|looks| {
                 let document = HtmlEngine::native()
-                    .load(PAGE, None, PagePolicy::default())
+                    .load(PAGE, None, policy.clone())
                     .unwrap();
                 let _ = document.layout(Viewport::new(60, 30));
                 document
@@ -427,4 +435,22 @@ fn styles_do_not_depend_on_when_shadow_trees_and_sheets_came() {
             assert!(steps < 60 || once.contains("x-box") == hosts, "{once}");
         }
     }
+}
+
+// (In parts, which run at the same time: all of it takes a minute.)
+macro_rules! styles_do_not_depend_on_when {
+    ($($name:ident = $seeds:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            styles_do_not_depend_on_when_things_came($seeds);
+        }
+    )*};
+}
+
+styles_do_not_depend_on_when! {
+    styles_do_not_depend_on_when_shadow_trees_and_sheets_came_1 = 1..=8;
+    styles_do_not_depend_on_when_shadow_trees_and_sheets_came_2 = 9..=16;
+    styles_do_not_depend_on_when_shadow_trees_and_sheets_came_3 = 17..=24;
+    styles_do_not_depend_on_when_shadow_trees_and_sheets_came_4 = 25..=32;
+    styles_do_not_depend_on_when_shadow_trees_and_sheets_came_5 = 33..=40;
 }
