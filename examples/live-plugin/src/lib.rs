@@ -47,6 +47,7 @@ use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations
 use bmux_plugin_ui::{Effects, Element, Mount, MountedUi, PluginUi, ViewCx};
 use declaration::commands::{EDITION as EDITION_COMMAND, EditionArgs};
 use declaration::provides::{live_commands, live_events, live_state};
+use std::io::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -107,6 +108,13 @@ impl Panel {
     }
 }
 
+/// Say `what` this edition does where the server's errors go, in one piece: its log goes there too,
+/// and may write in between.
+fn say(what: &str) {
+    let line = format!("live: {EDITION} {what}\n");
+    let _ = std::io::stderr().write_all(line.as_bytes());
+}
+
 #[derive(Default)]
 pub struct Live {
     value: AtomicU64,
@@ -122,7 +130,7 @@ impl Live {
 
     #[allow(clippy::unused_async)] // As handlers are written.
     async fn heard(&self, event: PluginEvent) -> author::Result<()> {
-        eprintln!("live: {EDITION} heard {}", event.kind);
+        say(&format!("heard {}", event.kind));
         Ok(())
     }
 
@@ -148,7 +156,7 @@ impl PresentationContributor for Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
-        eprintln!("live: {EDITION} is gone");
+        say("is gone");
     }
 }
 
