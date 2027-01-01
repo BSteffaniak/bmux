@@ -319,6 +319,8 @@ pub struct Styles {
     /// Whether any author sheet may depend on the viewport size (media or container
     /// queries, viewport units, imports).
     viewport_dependent: bool,
+    /// What the stylist's device was last made for (or needs not be: no sheet depends on it).
+    device_of: Option<(crate::models::Viewport, bmux_css::media::MediaType)>,
     /// Prepared styles by element id bits.
     pub nodes: StyleSlots,
     /// Generated content text by layout key.
@@ -507,6 +509,7 @@ impl Styles {
             version: None,
             scoped_parsed: BTreeMap::new(),
             viewport_dependent: false,
+            device_of: None,
             prepared: None,
             counter_readers: std::collections::BTreeSet::new(),
             nodes: StyleSlots::default(),
@@ -753,15 +756,19 @@ impl Styles {
         let mut sheets_changed = false;
         // A new viewport size or colour scheme only matters to sheets that query it (and to
         // `media` attributes while the sheets are first collected).
-        let device = device(viewport, self.media);
-        let current = self.stylist.device();
-        let size_only = current.media_type == device.media_type
-            && (current.prefers_color_scheme == device.prefers_color_scheme)
-            && (current.default_font_size - device.default_font_size).abs() < f64::EPSILON;
-        if (!size_only || self.viewport_dependent || self.version.is_none())
-            && self.stylist.set_device(device.clone())
-        {
-            self.restyle_everything();
+        let is_new = self.device_of != Some((viewport, self.media)) || self.version.is_none();
+        if is_new {
+            self.device_of = Some((viewport, self.media));
+            let device = device(viewport, self.media);
+            let current = self.stylist.device();
+            let size_only = current.media_type == device.media_type
+                && (current.prefers_color_scheme == device.prefers_color_scheme)
+                && (current.default_font_size - device.default_font_size).abs() < f64::EPSILON;
+            if (!size_only || self.viewport_dependent || self.version.is_none())
+                && self.stylist.set_device(device)
+            {
+                self.restyle_everything();
+            }
         }
         if self.cell != Some(viewport.cell_px) {
             self.cell = Some(viewport.cell_px);
@@ -776,7 +783,8 @@ impl Styles {
         if self.has_arrivals(assets) {
             self.version = None;
         }
-        if self.version != Some((dom.sheet_version(), adopted.1)) {
+        let is_collected = self.version == Some((dom.sheet_version(), adopted.1));
+        if !is_collected {
             self.version = Some((dom.sheet_version(), adopted.1));
             sheets_changed |= self.collect_sheets(dom, assets, ahead);
             // (With those of shadow trees, rules are not cheap to add to.)
@@ -786,7 +794,10 @@ impl Styles {
             }
         }
         // Sheets that just turned out to query the viewport see the current one.
-        if self.viewport_dependent && self.stylist.set_device(device) {
+        if (is_new || !is_collected)
+            && self.viewport_dependent
+            && self.stylist.set_device(device(viewport, self.media))
+        {
             self.restyle_everything();
         }
         if sheets_changed {
@@ -2372,6 +2383,9 @@ pub fn serialize_property(
 /// Colours of the host-foreground sentinel (through `currentcolor`) as the initial
 /// `CanvasText`.
 fn without_host_foreground(text: String) -> String {
+    if !text.contains("rgb") {
+        return text;
+    }
     let [r, g, b] = HOST_FOREGROUND;
     let opaque = format!("rgb({r}, {g}, {b})");
     let translucent = format!("rgba({r}, {g}, {b}, ");

@@ -2736,6 +2736,20 @@ impl StyleEngine for NativePage {
         self.styles.property(&style, property, None)
     }
 
+    fn properties_before_layout(&mut self, node: NodeId, properties: &[&str]) -> Vec<String> {
+        let id = self.id(node);
+        self.restyle(self.viewport);
+        let style = id.and_then(|id| self.styles.cascaded(&self.native.dom, id).cloned());
+        let value = |property: &&str| {
+            let style = style.as_ref()?;
+            self.styles.property(style, property, None)
+        };
+        properties
+            .iter()
+            .map(|property| value(property).unwrap_or_default())
+            .collect()
+    }
+
     fn matches_media(&self, query: &str, viewport: Viewport) -> Option<bool> {
         Some(self.styles.matches_media(query, viewport))
     }

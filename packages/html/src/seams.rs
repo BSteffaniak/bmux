@@ -460,6 +460,18 @@ pub trait StyleEngine: Dom {
         self.computed_property(node, property)
     }
 
+    /// [`Self::property_before_layout`] of each of `properties` (empty for `None`), which can
+    /// take less time than asking for one after the other.
+    fn properties_before_layout(&mut self, node: NodeId, properties: &[&str]) -> Vec<String> {
+        properties
+            .iter()
+            .map(|property| {
+                self.property_before_layout(node, property)
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
     /// [`Self::computed_property`] with sizes and margins as in the layout that is shown, for
     /// those who read a page after it was laid out: it makes no other layout, as those for
     /// scripts can be. That one is made for cells: text takes whole ones, and margins around

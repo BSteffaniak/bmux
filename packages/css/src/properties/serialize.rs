@@ -44,6 +44,12 @@ pub fn number(value: f32) -> String {
     if !value.is_finite() || value == 0.0 {
         return "0".into();
     }
+    // (Most are whole.)
+    if value.abs() < 1_000_000.0 && value.fract() == 0.0 {
+        #[allow(clippy::cast_possible_truncation)]
+        // It is whole, and in range.
+        return (value as i32).to_string();
+    }
     let value = f64::from(value);
     // Digits before the decimal point (at least one), so six significant digits leave
     // `6 - digits` decimals.
@@ -1130,5 +1136,7 @@ mod tests {
         assert_eq!(number(30.000_002), "30");
         assert_eq!(number(1.0 / 3.0), "0.333333");
         assert_eq!(number(0.000_125), "0.000125");
+        assert_eq!(number(999_999.0), "999999");
+        assert_eq!(number(-16.0), "-16");
     }
 }
