@@ -9,7 +9,8 @@ participant plugins.
   in either packaging mode.
 - `SavedState` — the lock a participant plugin keeps its state in: every
   write that changes the part a snapshot contains is reported.
-  `changes_report!` makes the report (`snapshot-changes-v1`).
+  `changes_report!` makes the report (`snapshot-changes-v1`), `removals_report!` that of
+  something the user closed, which is saved in a moment (`snapshot-removals-v1`).
 - `SnapshotDirtyFlag` — whether and when saved state changed; the snapshot
   plugin marks it when a participant reports a change and saves once the
   changes settle, or after ten debounce windows when they do not. A save takes

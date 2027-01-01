@@ -115,6 +115,17 @@ interface snapshot-changes-v1 {
     command mark-dirty() -> unit;
 }
 
+// A participant reports that something it saves was removed, as a tab the user
+// closed. It is saved in a moment: it would come back if the server were
+// killed before. An interface of its own, as another command would change the
+// identity of `snapshot-changes-v1`, which plugins built before call; a
+// participant falls back to that where this is missing.
+@capability(SNAPSHOT_CHANGES_V1)
+@access(owner-local)
+interface snapshot-removals-v1 {
+    command mark-removed() -> unit;
+}
+
 /// A plugin whose state the snapshot plugin saves and restores, in either
 /// packaging mode. The snapshot plugin owns this point: it reads every
 /// contribution, saves each listed participant's payload as one section of
@@ -150,6 +161,7 @@ world snapshot {
     provide snapshot-commands;
     provide snapshot-adopt-v1;
     provide snapshot-changes-v1;
+    provide snapshot-removals-v1;
 
     provide feature bmux.snapshot;
     // Tell the person who attaches what was not restored.

@@ -634,9 +634,14 @@ impl ContextsPlugin {
         let state: Arc<SavedState<ContextState>> = Arc::new(host.map_or_else(
             || SavedState::new(ContextState::default()),
             |host| {
-                let changes =
-                    bmux_snapshot_runtime::changes_report!("contexts-snapshot-changes", host);
+                let changes = bmux_snapshot_runtime::changes_report!(
+                    "contexts-snapshot-changes",
+                    host.clone()
+                );
+                let removals =
+                    bmux_snapshot_runtime::removals_report!("contexts-snapshot-removals", host);
                 SavedState::reporting(ContextState::default(), move || changes.signal())
+                    .reporting_removals(move || removals.signal())
             },
         ));
         *slot_mut(&self.events)? = ContextEvents::new(

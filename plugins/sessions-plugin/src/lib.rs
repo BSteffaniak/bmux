@@ -376,9 +376,14 @@ impl SessionsPlugin {
         let state: Arc<SavedState<SessionManager>> = Arc::new(host.map_or_else(
             || SavedState::new(SessionManager::new()),
             |host| {
-                let changes =
-                    bmux_snapshot_runtime::changes_report!("sessions-snapshot-changes", host);
+                let changes = bmux_snapshot_runtime::changes_report!(
+                    "sessions-snapshot-changes",
+                    host.clone()
+                );
+                let removals =
+                    bmux_snapshot_runtime::removals_report!("sessions-snapshot-removals", host);
                 SavedState::reporting(SessionManager::new(), move || changes.signal())
+                    .reporting_removals(move || removals.signal())
             },
         ));
         *write(&self.manager)? = Some(Arc::clone(&state));

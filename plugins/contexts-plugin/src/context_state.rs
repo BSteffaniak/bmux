@@ -57,6 +57,13 @@ impl bmux_snapshot_runtime::Saved for ContextState {
             mru_contexts: self.mru_contexts.clone(),
         }
     }
+
+    fn removed(before: &ContextStateSnapshot, after: &ContextStateSnapshot) -> bool {
+        before
+            .contexts
+            .keys()
+            .any(|id| !after.contexts.contains_key(id))
+    }
 }
 
 impl ContextState {

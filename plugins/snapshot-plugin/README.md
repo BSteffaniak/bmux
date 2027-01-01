@@ -8,7 +8,9 @@ a dynamic library) into one combined envelope at
 `<data dir>/runtime/bmux-snapshot-v1.json`, replaced atomically. Participants
 report changes with `snapshot-changes-v1` `mark-dirty`; the plugin saves
 once a change settles for its debounce window, or after ten windows if changes
-never pause. A change during a save, and one whose save failed, is saved by the
+never pause. What was closed they report with `snapshot-removals-v1`
+`mark-removed`: it is saved after 50 ms, or half a second after the last such
+save. A change during a save, and one whose save failed, is saved by the
 next. A save that changes nothing leaves the file as it is. It restores the saved file
 in its host lifecycle startup step, before the host reports ready, and saves
 the final snapshot in its persist-phase shutdown step. What it cannot restore

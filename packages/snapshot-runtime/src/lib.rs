@@ -30,11 +30,21 @@ pub use saved_state::{Poisoned, Saved, SavedState, SavedStateGuard};
 /// How many debounce windows a change waits at most while others follow it.
 const MAX_WINDOWS: u32 = 10;
 
+/// How long a removal waits at most. What was closed comes back, its command running
+/// again, if the server is killed before that is saved; what one close removes in several
+/// plugins is one save.
+const REMOVAL_WINDOW: Duration = Duration::from_millis(50);
+
+/// The least time between two saves for removals: many closes in a row are a few saves.
+const REMOVAL_PAUSE: Duration = Duration::from_millis(500);
+
 /// When the changes not saved yet were marked.
 #[derive(Debug, Clone, Copy)]
 struct Marks {
     first: Instant,
     last: Instant,
+    /// The first removal among them.
+    removed: Option<Instant>,
 }
 
 /// The mark that saved state changed since it was last collected.
@@ -48,8 +58,12 @@ struct Marks {
 #[derive(Debug, Default)]
 pub struct SnapshotDirtyFlag {
     marks: Mutex<Option<Marks>>,
+    /// When a save last took a removal.
+    removal_taken: Mutex<Option<Instant>>,
     /// Wakes [`Self::settled`] and [`Self::woken`].
     wake: Notify,
+    /// Ends a wait of [`Self::settled`] that began before a removal.
+    removal: Notify,
 }
 
 impl SnapshotDirtyFlag {
@@ -59,7 +73,9 @@ impl SnapshotDirtyFlag {
     pub fn new() -> Self {
         Self {
             marks: Mutex::new(None),
+            removal_taken: Mutex::new(None),
             wake: Notify::new(),
+            removal: Notify::new(),
         }
     }
 
@@ -67,15 +83,39 @@ impl SnapshotDirtyFlag {
         self.marks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn removal_taken(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.removal_taken
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Mark state as dirty, now.
     pub fn mark_dirty(&self) {
+        self.mark(false);
+    }
+
+    /// Mark that something saved was removed, now: due without the debounce.
+    pub fn mark_removed(&self) {
+        self.mark(true);
+    }
+
+    fn mark(&self, removed: bool) {
         let now = Instant::now();
-        self.marks()
-            .get_or_insert(Marks {
+        {
+            let mut marks = self.marks();
+            let marks = marks.get_or_insert(Marks {
                 first: now,
                 last: now,
-            })
-            .last = now;
+                removed: None,
+            });
+            marks.last = now;
+            if removed {
+                marks.removed.get_or_insert(now);
+            }
+        }
+        if removed {
+            self.removal.notify_one();
+        }
         self.wake();
     }
 
@@ -96,7 +136,12 @@ impl SnapshotDirtyFlag {
         loop {
             match self.due_in(debounce) {
                 Some(Duration::ZERO) => return,
-                Some(left) => sleep(left).await,
+                Some(left) => {
+                    switchy_async::select! {
+                        () = sleep(left) => {}
+                        () = self.removal.notified() => {}
+                    }
+                }
                 None => self.woken().await,
             }
         }
@@ -110,7 +155,7 @@ impl SnapshotDirtyFlag {
 
     /// Whether the marked changes are to be saved now: none followed for
     /// `debounce`, or the first has waited for ten times that, so that
-    /// changes that never pause are saved too.
+    /// changes that never pause are saved too. A removal waits for a moment only.
     #[must_use]
     pub fn is_due(&self, debounce: Duration) -> bool {
         self.due_in(debounce) == Some(Duration::ZERO)
@@ -119,11 +164,17 @@ impl SnapshotDirtyFlag {
     /// How long until the marked changes are due; `None` while there are none.
     fn due_in(&self, debounce: Duration) -> Option<Duration> {
         self.marks().map(|marks| {
-            debounce.saturating_sub(marks.last.elapsed()).min(
+            let settled = debounce.saturating_sub(marks.last.elapsed()).min(
                 debounce
                     .saturating_mul(MAX_WINDOWS)
                     .saturating_sub(marks.first.elapsed()),
-            )
+            );
+            marks.removed.map_or(settled, |removed| {
+                let pause = self.removal_taken().map_or(Duration::ZERO, |taken| {
+                    REMOVAL_PAUSE.saturating_sub(taken.elapsed())
+                });
+                settled.min(REMOVAL_WINDOW.saturating_sub(removed.elapsed()).max(pause))
+            })
         })
     }
 
@@ -133,9 +184,13 @@ impl SnapshotDirtyFlag {
     /// be saved.
     #[must_use = "dropping it marks the flag again"]
     pub fn take(&self) -> Collecting<'_> {
+        let marks = self.marks().take();
+        if marks.is_some_and(|marks| marks.removed.is_some()) {
+            *self.removal_taken() = Some(Instant::now());
+        }
         Collecting {
             flag: self,
-            was_dirty: self.marks().take().is_some(),
+            was_dirty: marks.is_some(),
         }
     }
 }
@@ -221,6 +276,51 @@ mod tests {
         assert!(flag.is_due(Duration::ZERO));
         // Looking does not take it.
         assert!(flag.is_dirty());
+    }
+
+    #[switchy_async::test]
+    async fn a_removal_does_not_wait_for_the_changes_around_it() {
+        let hour = Duration::from_hours(1);
+        let flag = switchy_thread::sync::Arc::new(SnapshotDirtyFlag::new());
+        flag.mark_dirty();
+        let marking = switchy_thread::sync::Arc::clone(&flag);
+        let removal = switchy_async::task::spawn(async move {
+            // The wait for the first change has begun.
+            sleep(Duration::from_millis(20)).await;
+            marking.mark_removed();
+            marking.mark_dirty();
+        });
+        switchy_async::time::timeout(Duration::from_mins(1), flag.settled(hour))
+            .await
+            .unwrap();
+        removal.await.unwrap();
+        flag.take().done();
+        flag.mark_dirty();
+        assert!(!flag.is_due(hour), "the removal was saved");
+    }
+
+    /// A script that closes tab after tab: a few saves, not one for each.
+    #[switchy_async::test]
+    async fn removals_in_a_row_share_saves() {
+        let hour = Duration::from_hours(1);
+        let flag = SnapshotDirtyFlag::new();
+        let started = Instant::now();
+        let mut saves = 0;
+        for _ in 0..40 {
+            flag.mark_removed();
+            if flag.is_due(hour) {
+                flag.take().done();
+                saves += 1;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        let most = 1 + started.elapsed().as_millis() / REMOVAL_PAUSE.as_millis();
+        assert!(saves >= 1 && saves <= most, "{saves} saves, at most {most}");
+        // The last ones are not forgotten.
+        flag.mark_removed();
+        switchy_async::time::timeout(Duration::from_mins(1), flag.settled(hour))
+            .await
+            .unwrap();
     }
 
     #[test]

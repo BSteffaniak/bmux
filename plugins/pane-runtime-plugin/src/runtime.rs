@@ -288,6 +288,8 @@ pub(crate) struct PaneRuntimeHost {
     keep_commands: Arc<std::sync::OnceLock<KeepCommands>>,
     /// This activation's report of saved-state changes to the snapshot plugin.
     snapshot_changes: Arc<std::sync::OnceLock<bmux_plugin::coalesced_report::CoalescedReport>>,
+    /// As `snapshot_changes`, for closed panes.
+    snapshot_removals: Arc<std::sync::OnceLock<bmux_plugin::coalesced_report::CoalescedReport>>,
     /// How many panes have moved between sessions, counted under the manager's lock.
     panes_moved: Arc<AtomicU64>,
 }
@@ -360,6 +362,7 @@ impl PaneRuntimeHost {
             snapshot_freeze: Arc::default(),
             keep_commands: Arc::default(),
             snapshot_changes: Arc::default(),
+            snapshot_removals: Arc::default(),
             panes_moved: Arc::default(),
         }
     }
@@ -509,12 +512,22 @@ impl PaneRuntimeHost {
     }
 
     /// Report changes of saved pane state to the snapshot plugin through
-    /// `changes` (set once, at activation).
+    /// `changes`, and closed panes through `removals` (set once, at activation).
     pub(crate) fn report_snapshot_changes(
         &self,
         changes: bmux_plugin::coalesced_report::CoalescedReport,
+        removals: bmux_plugin::coalesced_report::CoalescedReport,
     ) {
         let _ = self.snapshot_changes.set(changes);
+        let _ = self.snapshot_removals.set(removals);
+    }
+
+    /// Panes were closed: have that saved without delay, or they would come back, their
+    /// commands running again, if the server were killed meanwhile.
+    pub(crate) fn mark_snapshot_removed(&self) {
+        if let Some(removals) = self.snapshot_removals.get() {
+            removals.signal();
+        }
     }
 
     /// Saved pane state changed: tell the snapshot plugin, when this
@@ -3863,8 +3876,7 @@ impl<F: ReaderFilters, I: ReaderImages> SequenceObserver for ReaderObserver<'_, 
     }
 
     fn string_end(&mut self, grid: &TerminalGrid, completed: bool, after: &mut Vec<u8>) {
-        self.images
-            .string_end(grid, completed, self.replies, after);
+        self.images.string_end(grid, completed, self.replies, after);
         self.moved.extend_from_slice(after);
     }
 
@@ -4357,8 +4369,7 @@ mod image_lifecycle_tests {
     fn images_are_shown_looking_back_over_a_long_history() {
         const LINES: usize = 10_000;
         const EVERY: usize = 1_000;
-        for text in ["a line of plain text", "注意: 行 ✅"]
-        {
+        for text in ["a line of plain text", "注意: 行 ✅"] {
             let mut tracker = PaneCursorTracker::new(24, 50);
             let mut protocol = TerminalProtocolEngine::new(ProtocolProfile::Bmux);
             let mut registry = bmux_image::ImageRegistry::default().with_viewport_height(24);
@@ -4405,12 +4416,18 @@ mod image_lifecycle_tests {
                 };
                 for line in (500..LINES - 100).step_by(EVERY) {
                     request.line_index = u32::try_from(line).unwrap();
-                    let shown = encode_anchored_image_window(&pin, &request)
-                        .unwrap_or_else(|error| panic!("{text} at {width}, line {line}: {error:?}"));
+                    let shown =
+                        encode_anchored_image_window(&pin, &request).unwrap_or_else(|error| {
+                            panic!("{text} at {width}, line {line}: {error:?}")
+                        });
                     let shown: Vec<bmux_attach_image_protocol::AttachPaneImage> =
                         serde_json::from_slice(&shown).unwrap();
                     let places = shown.iter().map(|it| (it.position_row, it.position_col));
-                    assert_eq!(places.collect::<Vec<_>>(), [(0, 0)], "{text} at {width}, {line}");
+                    assert_eq!(
+                        places.collect::<Vec<_>>(),
+                        [(0, 0)],
+                        "{text} at {width}, {line}"
+                    );
                 }
             }
         }
@@ -5589,7 +5606,9 @@ fn pane_xdg_data_dirs(
     // Unset and empty both mean the default.
     match inherited.filter(|dirs| !dirs.is_empty()) {
         Some(inherited) => {
-            dirs.extend(std::env::split_paths(&inherited).filter(|dir| !shell_files::is_nested_share(dir)));
+            dirs.extend(
+                std::env::split_paths(&inherited).filter(|dir| !shell_files::is_nested_share(dir)),
+            );
         }
         // The XDG default, spelled out: the list separator differs per platform.
         None => dirs.extend(["/usr/local/share", "/usr/share"].map(std::path::PathBuf::from)),
@@ -11428,7 +11447,7 @@ impl SessionRuntimeManager {
         // Auto-unzoom on layout mutation, even of a pane that then cannot be
         // closed: so the mark comes first. A snapshot reads the panes under the
         // manager's lock, held here until the change is whole.
-        host.mark_snapshot_dirty();
+        host.mark_snapshot_removed();
         if let Some(session) = self.runtimes.get_mut(&session_id) {
             session.zoomed_pane_id = None;
         }
@@ -12308,7 +12327,7 @@ impl SessionRuntimeManager {
             .remove(&session_id)
             .ok_or_else(|| bmux_error::err!("runtime not found for session {}", session_id.0))?;
         self.unregister_session_inputs(session_id, runtime.panes.keys().copied());
-        self.host.mark_snapshot_dirty();
+        self.host.mark_snapshot_removed();
 
         Ok(RemovedRuntime {
             session_id,
@@ -12319,7 +12338,7 @@ impl SessionRuntimeManager {
     fn remove_all_runtimes(&mut self) -> Vec<RemovedRuntime> {
         self.padding_previews.clear();
         let runtimes = std::mem::take(&mut self.runtimes);
-        self.host.mark_snapshot_dirty();
+        self.host.mark_snapshot_removed();
         if let Ok(mut index) = self.pane_input_index.write() {
             index.clear();
         }
@@ -14696,8 +14715,10 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
         client_id: ClientId,
         pane_id: Uuid,
         request: &bmux_pane_runtime_state::HistorySearchRequest,
-    ) -> Result<bmux_pane_runtime_state::HistorySearchStep, bmux_pane_runtime_state::HistoryFetchError>
-    {
+    ) -> Result<
+        bmux_pane_runtime_state::HistorySearchStep,
+        bmux_pane_runtime_state::HistoryFetchError,
+    > {
         use bmux_pane_runtime_state::{HistoryFetchError, HistorySearchStep};
         use bmux_terminal_grid::{GridMode, SearchNumbering, SearchStep, SearchText, TerminalGrid};
         if request.text.len() > SearchText::MAX_BYTES {
@@ -15182,7 +15203,9 @@ impl bmux_pane_runtime_state::SessionRuntimeManagerApi for ServerSessionRuntimeA
                 .with_lock_read_named("snapshot_session_runtime_for_persistence.resolve", |m| {
                     m.persistence_snapshot_parts(session_id)
                 })
-                .unwrap_or_else(|| Err(bmux_error::err!("session runtime manager lock poisoned")))?;
+                .unwrap_or_else(|| {
+                    Err(bmux_error::err!("session runtime manager lock poisoned"))
+                })?;
             sessions.extend(parts.map(|parts| (session_id, parts)));
         }
 
@@ -15896,11 +15919,7 @@ fn notify_pane_metadata_changed(
     .ok();
 }
 
-fn reap_exited_pane(
-    manager: &Arc<Mutex<SessionRuntimeManager>>,
-    home: &PaneHome,
-    pane_id: Uuid,
-) {
+fn reap_exited_pane(manager: &Arc<Mutex<SessionRuntimeManager>>, home: &PaneHome, pane_id: Uuid) {
     let Ok(host) = manager.lock().map(|manager| manager.host.clone()) else {
         return;
     };
@@ -15933,7 +15952,8 @@ fn reap_exited_pane(
         host.emit_attach_view_changed_for_layout(session_id);
     }
     crate::handlers::publish_focus_state_snapshot(host);
-    host.mark_snapshot_dirty();
+    // Its program is not to start again after a kill.
+    host.mark_snapshot_removed();
 }
 
 async fn process_pane_exit_events(
@@ -19249,9 +19269,10 @@ exit 7"#
         }
         let removed = Arc::new(Removed::default());
         let mut host = PaneRuntimeHost::detached();
-        host.attach_tokens = Some(bmux_attach_token_state::AttachTokenPort::local(
-            Arc::clone(&removed) as _,
-        ));
+        host.attach_tokens = Some(bmux_attach_token_state::AttachTokenPort::local(Arc::clone(
+            &removed,
+        )
+            as _));
         host.install_runtime(|handles| {
             handles.session = Some(bmux_pane_runtime_state::SessionRuntimeManagerHandle::noop());
         });
@@ -22035,7 +22056,11 @@ exit 7"#
         for (script, expected, leader_ends) in [
             ("sleep 31 | sleep 32", Some("sleep 32"), false),
             // As sudo does: a program that waits for the one it started.
-            ("timeout --foreground 60 sleep 33; :", Some("sleep 33"), false),
+            (
+                "timeout --foreground 60 sleep 33; :",
+                Some("sleep 33"),
+                false,
+            ),
             // A job of its own group is not in the shell's.
             ("set -m; sleep 34 & wait", None, false),
             ("sleep 35 & exit", Some("sleep 35"), true),
@@ -22060,7 +22085,10 @@ exit 7"#
                 std::fs::read_to_string(format!("/proc/{leader}/task/{leader}/children"))
                     .is_ok_and(|children| !children.trim().is_empty())
             };
-            let wanted = Some((expected.map(str::to_owned), Some(expected_directory.clone())));
+            let wanted = Some((
+                expected.map(str::to_owned),
+                Some(expected_directory.clone()),
+            ));
             let settle = |what: &str| {
                 let deadline = std::time::Instant::now() + bmux_test_support::wait::HANG_GUARD;
                 loop {
@@ -22123,7 +22151,12 @@ exit 7"#
             .collect::<Vec<_>>();
         assert_eq!(
             commands,
-            [Some("first".into()), None, Some("third".into()), Some("last".into())]
+            [
+                Some("first".into()),
+                None,
+                Some("third".into()),
+                Some("last".into())
+            ]
         );
         // An id that another process has now is not the pane's.
         let mut other = job("other");
@@ -25448,19 +25481,23 @@ exit 7"#
             let pane = crate::ids::new_uuid();
             let mut runtime = runtime_with_panes(&[pane]);
             runtime.attached_clients.insert(caller);
-            runtime.panes[&pane].image_registry.lock().unwrap().handle_event(
-                bmux_image::ImageEvent::SixelImage {
-                    data: vec![round; 10_000],
-                    position: bmux_image::ImagePosition { row: 0, col: 0 },
-                    pixel_size: bmux_image::ImagePixelSize {
-                        width: 8,
-                        height: 16,
+            runtime.panes[&pane]
+                .image_registry
+                .lock()
+                .unwrap()
+                .handle_event(
+                    bmux_image::ImageEvent::SixelImage {
+                        data: vec![round; 10_000],
+                        position: bmux_image::ImagePosition { row: 0, col: 0 },
+                        pixel_size: bmux_image::ImagePixelSize {
+                            width: 8,
+                            height: 16,
+                        },
+                        filtered_byte_offset: 0,
                     },
-                    filtered_byte_offset: 0,
-                },
-                8,
-                16,
-            );
+                    8,
+                    16,
+                );
             manager.lock().unwrap().runtimes.insert(session, runtime);
             let told = client::image_deltas(&mut dispatch, session.0, vec![pane], vec![0])
                 .await
@@ -26205,12 +26242,20 @@ exit 7"#
         assert!(steps.len() > 2, "{} steps", steps.len());
         let found: Vec<_> = steps.iter().flat_map(|step| &step.matches).collect();
         assert_eq!(found.len(), 60);
-        assert!(found.windows(2).all(|pair| pair[0].start.line > pair[1].start.line));
+        assert!(
+            found
+                .windows(2)
+                .all(|pair| pair[0].start.line > pair[1].start.line)
+        );
         let first = found[59];
         assert_eq!((first.start.line, first.start.column), (0, 5));
         assert_eq!((first.end.line, first.end.column), (0, 11));
         assert_eq!((steps[0].oldest_line, first.row), (0, 0));
-        assert!(steps.iter().all(|step| step.history_id == steps[0].history_id));
+        assert!(
+            steps
+                .iter()
+                .all(|step| step.history_id == steps[0].history_id)
+        );
         assert_ne!(steps[0].history_id, capture.capture_id);
 
         // The capture was made before that output, and never has it.
@@ -26227,8 +26272,15 @@ exit 7"#
             || {},
         )
         .await;
-        assert_eq!(steps.iter().map(|step| step.matches.len()).sum::<usize>(), 60);
-        assert!(steps.iter().all(|step| step.history_id == capture.capture_id));
+        assert_eq!(
+            steps.iter().map(|step| step.matches.len()).sum::<usize>(),
+            60
+        );
+        assert!(
+            steps
+                .iter()
+                .all(|step| step.history_id == capture.capture_id)
+        );
         let none = search_all(
             &mut dispatch,
             session,
@@ -26243,7 +26295,10 @@ exit 7"#
         // Neither a capture that is gone nor an endless text is searched.
         for (pin_id, text) in [
             (frozen.pin_id + 1, "needle".to_string()),
-            (frozen.pin_id, "x".repeat(bmux_terminal_grid::SearchText::MAX_BYTES + 1)),
+            (
+                frozen.pin_id,
+                "x".repeat(bmux_terminal_grid::SearchText::MAX_BYTES + 1),
+            ),
         ] {
             let capture = SearchCapture {
                 pin_id,
@@ -27779,8 +27834,10 @@ exit 7"#
                     )
                     .unwrap();
                 }
-                for (edge, sizes) in [("side", [(50, 189), (50, 190)]), ("bottom", [(49, 190), (50, 190)])]
-                {
+                for (edge, sizes) in [
+                    ("side", [(50, 189), (50, 190)]),
+                    ("bottom", [(49, 190), (50, 190)]),
+                ] {
                     let mut refused = 0;
                     let mut times = Vec::new();
                     for step in 0..20 {
@@ -28805,8 +28862,8 @@ exit 7"#
     /// A pane that is moved hears of its focus only if that changes, and so do the others.
     #[switchy_async::test]
     async fn a_move_tells_the_panes_whose_focus_it_changes() {
-        use bmux_pane_runtime_state::SessionRuntimeManagerApi as _;
         use super::pane_moves::{Destination, JoinPlace};
+        use bmux_pane_runtime_state::SessionRuntimeManagerApi as _;
         let (adapter, [tab, other], [first, ..], mut panes) = focus_fixture();
         for session in [tab, other] {
             adapter

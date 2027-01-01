@@ -23,7 +23,9 @@ use bmux_snapshot_plugin_api::snapshot_participant_types_v1::{
     ParticipantError, ParticipantSnapshot,
 };
 use bmux_snapshot_plugin_api::snapshot_types::SnapshotError;
-use bmux_snapshot_plugin_api::{snapshot_changes_v1, snapshot_commands, snapshot_state};
+use bmux_snapshot_plugin_api::{
+    snapshot_changes_v1, snapshot_commands, snapshot_removals_v1, snapshot_state,
+};
 use bmux_tab_bar_plugin_api::status_items;
 use bmux_tab_bar_plugin_api::status_items_list::Severity;
 use bmux_workspaces_plugin_api::workspaces_commands;
@@ -286,6 +288,26 @@ async fn debounced_save(mode: Mode) -> author::Result<()> {
     switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, saved)
         .await
         .map_err(|_| failed(mode, "never saved"))??;
+
+    // Something closed waits for a moment only, also behind a change that waits already.
+    changes.mark_dirty().await?;
+    window_runs().await?;
+    host.remote::<snapshot_removals_v1::v1::Client>()
+        .mark_removed()
+        .await?;
+    let before = last_write().await?;
+    // The time of a save is in milliseconds of the real clock.
+    switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
+    host.advance(std::time::Duration::from_millis(50))?;
+    let saved = async {
+        while last_write().await? == before {
+            switchy_async::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        Ok::<_, author::Error>(())
+    };
+    switchy_async::time::timeout(bmux_test_support::wait::HANG_GUARD, saved)
+        .await
+        .map_err(|_| failed(mode, "a removal waits as long as a change"))??;
     host.shutdown().await
 }
 

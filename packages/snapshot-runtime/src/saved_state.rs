@@ -14,6 +14,12 @@ pub trait Saved {
 
     /// The part a snapshot taken now would contain.
     fn saved(&self) -> Self::Part;
+
+    /// Whether something in `before` is gone from `after`: a user closed it, and it must not
+    /// come back, so this is reported apart from other changes.
+    fn removed(_before: &Self::Part, _after: &Self::Part) -> bool {
+        false
+    }
 }
 
 type Report = dyn Fn() + Send + Sync;
@@ -29,6 +35,8 @@ pub struct Poisoned;
 pub struct SavedState<T> {
     state: RwLock<T>,
     report: Option<Box<Report>>,
+    /// Told of removals, instead of `report`.
+    report_removal: Option<Box<Report>>,
 }
 
 impl<T> core::fmt::Debug for SavedState<T> {
@@ -47,6 +55,7 @@ impl<T: Saved> SavedState<T> {
         Self {
             state: RwLock::new(state),
             report: None,
+            report_removal: None,
         }
     }
 
@@ -57,7 +66,15 @@ impl<T: Saved> SavedState<T> {
         Self {
             state: RwLock::new(state),
             report: Some(Box::new(report)),
+            report_removal: None,
         }
+    }
+
+    /// Call `report` instead after a change that [removed](Saved::removed) something.
+    #[must_use]
+    pub fn reporting_removals(mut self, report: impl Fn() + Send + Sync + 'static) -> Self {
+        self.report_removal = Some(Box::new(report));
+        self
     }
 
     /// Read the state.
@@ -75,7 +92,10 @@ impl<T: Saved> SavedState<T> {
     /// The lock is poisoned.
     pub fn write(&self) -> Result<SavedStateGuard<'_, T>, Poisoned> {
         let state = self.state.write().map_err(|_| Poisoned)?;
-        let reports = self.report.as_deref().map(|report| (state.saved(), report));
+        let reports = self.report.as_deref().map(|report| {
+            let removal = self.report_removal.as_deref().unwrap_or(report);
+            (state.saved(), report, removal)
+        });
         Ok(SavedStateGuard {
             state: Some(state),
             reports,
@@ -87,8 +107,8 @@ impl<T: Saved> SavedState<T> {
 pub struct SavedStateGuard<'a, T: Saved> {
     /// Held until the guard is dropped.
     state: Option<RwLockWriteGuard<'a, T>>,
-    /// The saved part as it was, and whom to tell when it differs.
-    reports: Option<(T::Part, &'a Report)>,
+    /// The saved part as it was, and whom to tell when it differs, or lacks something.
+    reports: Option<(T::Part, &'a Report, &'a Report)>,
 }
 
 impl<T: Saved> Deref for SavedStateGuard<'_, T> {
@@ -110,10 +130,14 @@ impl<T: Saved> Drop for SavedStateGuard<'_, T> {
         let Some(state) = self.state.take() else {
             return;
         };
-        let report = self
-            .reports
-            .take()
-            .and_then(|(before, report)| (state.saved() != before).then_some(report));
+        let report = self.reports.take().and_then(|(before, report, removal)| {
+            let after = state.saved();
+            if T::removed(&before, &after) {
+                Some(removal)
+            } else {
+                (after != before).then_some(report)
+            }
+        });
         drop(state);
         if let Some(report) = report {
             report();
@@ -142,6 +166,29 @@ macro_rules! changes_report {
     }};
 }
 
+/// As [`changes_report!`], for what a user closed: it is saved without the wait for other
+/// changes, or it would come back if the server were killed meanwhile. A snapshot plugin
+/// that does not know of removals is told of a change.
+#[macro_export]
+macro_rules! removals_report {
+    ($name:expr, $services:expr) => {{
+        let services: ::bmux_plugin_sdk::PluginHostServices = $services;
+        ::bmux_plugin::coalesced_report::CoalescedReport::new($name, move || {
+            let removals = ::bmux_snapshot_plugin_api::snapshot_removals_v1::v1::Client::remote(
+                services.clone(),
+            );
+            let changes = ::bmux_snapshot_plugin_api::snapshot_changes_v1::v1::Client::remote(
+                services.clone(),
+            );
+            async move {
+                if removals.mark_removed().await.is_err() {
+                    let _ = changes.mark_dirty().await;
+                }
+            }
+        })
+    }};
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +207,34 @@ mod tests {
         fn saved(&self) -> u32 {
             self.saved
         }
+
+        fn removed(before: &u32, after: &u32) -> bool {
+            after < before
+        }
+    }
+
+    #[test]
+    fn a_removal_is_reported_apart() {
+        let reports = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+        let (changes, removals) = (Arc::clone(&reports), Arc::clone(&reports));
+        let state = SavedState::reporting(State::default(), move || {
+            changes.0.fetch_add(1, Ordering::SeqCst);
+        })
+        .reporting_removals(move || {
+            removals.1.fetch_add(1, Ordering::SeqCst);
+        });
+        let counts = || {
+            (
+                reports.0.load(Ordering::SeqCst),
+                reports.1.load(Ordering::SeqCst),
+            )
+        };
+        state.write().unwrap().saved = 2;
+        assert_eq!(counts(), (1, 0));
+        state.write().unwrap().saved = 1;
+        assert_eq!(counts(), (1, 1));
+        state.write().unwrap().transient = 5;
+        assert_eq!(counts(), (1, 1));
     }
 
     #[test]

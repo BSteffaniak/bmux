@@ -56,7 +56,7 @@ use bmux_snapshot_plugin_api::snapshot_types;
 use bmux_snapshot_runtime::SnapshotOrchestratorError;
 use declaration::provides::{
     snapshot_adopt_v1, snapshot_changes_v1, snapshot_commands, snapshot_participant_commands_v1,
-    snapshot_participant_state_v1, snapshot_state,
+    snapshot_participant_state_v1, snapshot_removals_v1, snapshot_state,
 };
 use switchy_log::{debug, warn};
 use switchy_thread::sync::Arc;
@@ -234,6 +234,7 @@ impl Plugin for SnapshotPlugin {
             .provide::<dyn snapshot_participant_state_v1::v1::SnapshotParticipantStateV1>()
             .provide::<dyn snapshot_participant_commands_v1::v1::SnapshotParticipantCommandsV1>()
             .provide::<dyn snapshot_changes_v1::v1::SnapshotChangesV1>()
+            .provide::<dyn snapshot_removals_v1::v1::SnapshotRemovalsV1>()
             .commands::<dyn declaration::Commands>()
             // The host restores before it reports ready and saves the final
             // snapshot before releasing resources, in either packaging mode.
@@ -505,6 +506,19 @@ impl snapshot_changes_v1::v1::SnapshotChangesV1 for SnapshotPlugin {
     ) -> impl std::future::Future<Output = author::Result<()>> + Send {
         if let Some(orchestrator) = self.orchestrator() {
             orchestrator.dirty_flag().mark_dirty();
+        }
+        std::future::ready(Ok(()))
+    }
+}
+
+impl snapshot_removals_v1::v1::SnapshotRemovalsV1 for SnapshotPlugin {
+    /// Something saved was removed: save it in a moment.
+    fn mark_removed(
+        &self,
+        _cx: &Call,
+    ) -> impl std::future::Future<Output = author::Result<()>> + Send {
+        if let Some(orchestrator) = self.orchestrator() {
+            orchestrator.dirty_flag().mark_removed();
         }
         std::future::ready(Ok(()))
     }

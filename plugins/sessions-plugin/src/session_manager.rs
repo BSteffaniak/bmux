@@ -37,6 +37,12 @@ impl bmux_snapshot_runtime::Saved for SessionManager {
             })
             .collect()
     }
+
+    fn removed(before: &Vec<Session>, after: &Vec<Session>) -> bool {
+        before
+            .iter()
+            .any(|session| after.iter().all(|kept| kept.id != session.id))
+    }
 }
 
 impl SessionManager {

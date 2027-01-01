@@ -213,6 +213,13 @@ pub(crate) fn changes_report(
     bmux_snapshot_runtime::changes_report!("pane-runtime-snapshot-changes", services)
 }
 
+/// As [`changes_report`], of panes that were closed: saved without delay.
+pub(crate) fn removals_report(
+    services: bmux_plugin_sdk::PluginHostServices,
+) -> bmux_plugin::coalesced_report::CoalescedReport {
+    bmux_snapshot_runtime::removals_report!("pane-runtime-snapshot-removals", services)
+}
+
 /// The pane runtime's snapshot participant, served from the activation's
 /// host (it exists once a backend activation built the runtime). Each call
 /// reads the session records it needs from their owner, then does its
@@ -1194,8 +1201,7 @@ mod tests {
     async fn a_running_session_closed_during_a_restore_is_no_failure() {
         let records = switchy_thread::sync::Arc::new(Records::default());
         let host = crate::runtime::running_host_for_test().with_session_records(records.clone());
-        let [early, late, lost] =
-            [1, 2, 3].map(|id| SessionId(switchy_uuid::Uuid::from_u128(id)));
+        let [early, late, lost] = [1, 2, 3].map(|id| SessionId(switchy_uuid::Uuid::from_u128(id)));
         *records.recorded.lock().unwrap() = vec![early, late, lost];
         *records.closes.lock().unwrap() = vec![late];
 
@@ -1226,10 +1232,15 @@ mod tests {
         drop(host.record_session(lost, None).await.unwrap());
 
         let listed = host.session_records().list().await.unwrap();
-        let failed = super::settle(&host, listed, BTreeSet::new(), Ok(super::Restored::default()))
-            .await
-            .unwrap_err()
-            .to_string();
+        let failed = super::settle(
+            &host,
+            listed,
+            BTreeSet::new(),
+            Ok(super::Restored::default()),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(failed.contains(&lost.0.to_string()), "{failed}");
         assert!(!failed.contains(&starts.0.to_string()), "{failed}");
         assert_eq!(*records.recorded.lock().unwrap(), [starts]);

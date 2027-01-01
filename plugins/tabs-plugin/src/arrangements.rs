@@ -21,7 +21,10 @@ pub struct State {
 
 impl State {
     /// Add what `saved` has and this does not: the tabs here keep their
-    /// places, and the saved ones follow in their order. A tab named in a
+    /// places, and the saved ones follow in their order. If every tab here was
+    /// saved too, the others only went missing: each returns beside the tab it
+    /// was saved beside, after the one before it or before the next one that is
+    /// here. A tab named in a
     /// workspace it is not in is not shown there. A saved move that was not
     /// finished goes on only for a tab that has no place here.
     fn add(&mut self, saved: Self) {
@@ -32,10 +35,24 @@ impl State {
         }
         for (workspace, tabs) in saved.orders {
             let order = self.orders.entry(workspace).or_default();
-            for tab in tabs {
-                if !order.contains(&tab) {
-                    order.push(tab);
+            let only_missing = order.iter().all(|tab| tabs.contains(tab));
+            for (place, tab) in tabs.iter().enumerate() {
+                if order.contains(tab) {
+                    continue;
                 }
+                if !only_missing {
+                    order.push(*tab);
+                    continue;
+                }
+                let here = |tab: &switchy_uuid::Uuid| order.iter().position(|id| id == tab);
+                // The one before it was saved here just now, unless it is the first.
+                let at = place
+                    .checked_sub(1)
+                    .and_then(|before| here(&tabs[before]))
+                    .map(|before| before + 1)
+                    .or_else(|| tabs[place + 1..].iter().find_map(here))
+                    .unwrap_or(order.len());
+                order.insert(at, *tab);
             }
         }
     }
@@ -465,6 +482,26 @@ mod tests {
                 pending: BTreeMap::from([(a, work), (ended, other)]),
             }
         );
+    }
+
+    /// A tab whose close was not saved before the server was killed is back where it was: its
+    /// place is given up at once, but the tab only with the next save.
+    #[test]
+    fn a_restored_tab_returns_to_its_place() {
+        let [work, a, b, c] = [1, 2, 3, 4].map(switchy_uuid::Uuid::from_u128);
+        for gone in [vec![a], vec![b], vec![c], vec![a, b], vec![a, b, c]] {
+            let mut here = vec![a, b, c];
+            here.retain(|tab| !gone.contains(tab));
+            let mut state = State {
+                orders: BTreeMap::from([(work, here)]),
+                pending: BTreeMap::new(),
+            };
+            state.add(State {
+                orders: BTreeMap::from([(work, vec![a, b, c])]),
+                pending: BTreeMap::new(),
+            });
+            assert_eq!(state.orders[&work], [a, b, c], "without {gone:?}");
+        }
     }
 
     #[test]

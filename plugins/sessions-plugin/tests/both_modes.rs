@@ -3,7 +3,10 @@
 //! reached only through its generated providers and the host's extension
 //! points, and are forgotten in the host's clear shutdown phase.
 
-use bmux_plugin_sdk::author;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use bmux_plugin_sdk::author::{self, Call};
 use bmux_plugin_sdk::host_points::extension_points::lifecycle_v1 as lifecycle;
 use bmux_plugin_sdk::host_points::host_lifecycle_types::ShutdownPhase;
 use bmux_plugin_test::{Mode, TestHost};
@@ -11,6 +14,7 @@ use bmux_sessions_plugin_api::sessions_commands::{self, KillSessionError};
 use bmux_sessions_plugin_api::sessions_events::SessionEvent;
 use bmux_sessions_plugin_api::sessions_records_v1::{self, RecordError};
 use bmux_sessions_plugin_api::sessions_state::{self, SessionSelector};
+use bmux_snapshot_plugin_api::snapshot_changes_v1;
 use switchy_uuid::Uuid;
 
 const SESSION: Uuid = Uuid::from_u128(0x5E);
@@ -140,4 +144,53 @@ async fn sessions_contract_bundled() {
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sessions_contract_dylib() {
     contract(Mode::Dylib).await.unwrap();
+}
+
+/// A snapshot plugin from before `snapshot-removals-v1`: it only knows of changes.
+struct OlderSnapshots(Arc<AtomicUsize>);
+
+impl snapshot_changes_v1::v1::SnapshotChangesV1 for OlderSnapshots {
+    async fn mark_dirty(&self, _cx: &Call) -> author::Result<()> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+async fn an_older_snapshot_plugin_is_told_of_a_removal(mode: Mode) -> author::Result<()> {
+    let told = Arc::new(AtomicUsize::new(0));
+    let host = TestHost::new(mode)
+        .fake::<dyn snapshot_changes_v1::v1::SnapshotChangesV1, _>(OlderSnapshots(Arc::clone(
+            &told,
+        )))?
+        .load(bmux_sessions_plugin::plugin_crate())
+        .await?;
+    let records = host.remote::<sessions_records_v1::v1::Client>();
+    for (what, expected) in [("the new session", 1), ("the closed one", 2)] {
+        if expected == 1 {
+            domain(records.record_session(SESSION, None).await?)?;
+        } else {
+            domain(records.forget_session(SESSION).await?)?;
+        }
+        bmux_test_support::wait::until_async(
+            what,
+            || told.load(Ordering::SeqCst) == expected,
+            || switchy_async::time::sleep(bmux_test_support::wait::POLL_INTERVAL),
+        )
+        .await;
+    }
+    host.shutdown().await
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_snapshot_plugin_is_told_of_a_removal_bundled() {
+    an_older_snapshot_plugin_is_told_of_a_removal(Mode::Bundled)
+        .await
+        .unwrap();
+}
+
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_snapshot_plugin_is_told_of_a_removal_dylib() {
+    an_older_snapshot_plugin_is_told_of_a_removal(Mode::Dylib)
+        .await
+        .unwrap();
 }

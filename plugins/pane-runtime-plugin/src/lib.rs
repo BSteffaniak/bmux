@@ -474,7 +474,10 @@ impl PaneRuntimePlugin {
         }
         // Tell the snapshot plugin when saved pane state changes.
         if let Some(services) = context.host_service_port.clone() {
-            host.report_snapshot_changes(snapshot::changes_report(services));
+            host.report_snapshot_changes(
+                snapshot::changes_report(services.clone()),
+                snapshot::removals_report(services),
+            );
         }
         runtime::activate_managed_scope(host);
         application_resurrection::activate(host, context);
