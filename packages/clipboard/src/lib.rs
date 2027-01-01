@@ -1096,7 +1096,7 @@ mod tests {
     }
 
     /// `sh` in the place of a clipboard command, given half a minute.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     fn copy_with_script(args: &'static [&'static str]) -> Result<(), ClipboardError> {
         let command = ClipboardCommand {
             program: "sh",
@@ -1106,7 +1106,8 @@ mod tests {
     }
 
     /// As `wl-copy` does: its background process keeps stderr until the clipboard is replaced.
-    #[cfg(unix)]
+    // Not in simulator builds: it runs real programs.
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[test]
     fn a_process_that_stays_to_own_the_text_does_not_hold_up_the_copy() {
         let started = std::time::Instant::now();
@@ -1119,7 +1120,8 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(15));
     }
 
-    #[cfg(unix)]
+    // Not in simulator builds: it runs real programs.
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[test]
     fn a_command_that_hangs_fails() {
         let command = ClipboardCommand {
@@ -1135,7 +1137,8 @@ mod tests {
         assert!(error.contains("no answer within 200ms"), "{error}");
     }
 
-    #[cfg(unix)]
+    // Not in simulator builds: a simulated machine looks for no display.
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[test]
     fn wayland_discovery_requires_one_real_socket() {
         use std::os::unix::net::UnixListener;
@@ -1163,7 +1166,8 @@ mod tests {
         assert_eq!(super::unique_wayland_display(path), None);
     }
 
-    #[cfg(unix)]
+    // Not in simulator builds: a simulated machine looks for no display.
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[test]
     fn wayland_discovery_does_not_follow_symlinks() {
         use std::os::unix::{fs::symlink, net::UnixListener};
@@ -1177,7 +1181,8 @@ mod tests {
         assert_eq!(super::unique_wayland_display(directory.path()), None);
     }
 
-    #[cfg(unix)]
+    // Not in simulator builds: it runs real programs.
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[test]
     fn copy_recovers_missing_display_in_isolated_process() {
         use std::os::unix::{fs::PermissionsExt, net::UnixListener};
@@ -1241,7 +1246,8 @@ mod tests {
     }
 
     /// A chosen command may reach the user's own machine from a server without any display.
-    #[cfg(target_os = "linux")]
+    // Not in simulator builds: it runs real programs.
+    #[cfg(all(target_os = "linux", not(feature = "simulator")))]
     #[test]
     fn a_chosen_command_copies_without_a_display_in_isolated_process() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -1360,7 +1366,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(feature = "simulator")))]
     fn check_read_child_result(expected: &std::ffi::OsStr) {
         let before = std::env::var_os("WAYLAND_DISPLAY");
         let result = super::read_text_command();
@@ -1388,7 +1394,7 @@ mod tests {
         assert_eq!(std::env::var_os("WAYLAND_DISPLAY"), before);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(feature = "simulator")))]
     fn read_command_fixture() -> switchy_fs::standard::temp_dir::TempDir {
         use std::os::unix::fs::PermissionsExt;
         let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
@@ -1407,7 +1413,7 @@ mod tests {
         directory
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(feature = "simulator")))]
     fn read_fixture_child(directory: &std::path::Path) -> std::process::Command {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child
@@ -1431,7 +1437,8 @@ mod tests {
         child
     }
 
-    #[cfg(target_os = "linux")]
+    // Not in simulator builds: it runs real programs.
+    #[cfg(all(target_os = "linux", not(feature = "simulator")))]
     #[test]
     fn read_display_environment_in_isolated_process() {
         use std::os::unix::net::UnixListener;
@@ -1552,9 +1559,9 @@ mod tests {
         );
         assert_eq!(image_path_from_text("relative.png"), None);
         assert_eq!(image_path_from_text(""), None);
-        let directory = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let directory = switchy_fs::tempdir().unwrap();
         let file = directory.path().join("image.png");
-        std::fs::write(&file, b"fixture").unwrap();
+        switchy_fs::sync::write(&file, b"fixture").unwrap();
         assert_eq!(image_path_from_text(file.to_str().unwrap()), Some(file));
         assert_eq!(
             image_path_from_text(directory.path().to_str().unwrap()),
@@ -1586,7 +1593,7 @@ mod tests {
 
     #[test]
     fn file_reference_preserves_png_and_normalizes_rgb_without_alpha() {
-        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let dir = switchy_fs::tempdir().unwrap();
         let path = dir.path().join("clipboard.data");
         assert!(
             matches!(super::read_image_file_payload(&path), Err(ClipboardError::BackendFailed { backend, .. }) if backend == "file")
@@ -1594,7 +1601,7 @@ mod tests {
 
         // The file-reference PNG fast path is a byte pass-through, not validation.
         let signature = b"\x89PNG\r\n\x1a\n";
-        std::fs::write(&path, signature).unwrap();
+        switchy_fs::sync::write(&path, signature).unwrap();
         assert!(
             matches!(super::read_image_file_payload(&path).unwrap(), Some(super::ClipboardPayload::ImagePng(bytes)) if bytes == signature)
         );
@@ -1610,7 +1617,7 @@ mod tests {
         bmp[26] = 1;
         bmp[28] = 24;
         bmp[54..57].copy_from_slice(&[3, 2, 1]);
-        std::fs::write(&path, bmp).unwrap();
+        switchy_fs::sync::write(&path, bmp).unwrap();
         let Some(super::ClipboardPayload::ImagePng(bytes)) =
             super::read_image_file_payload(&path).unwrap()
         else {
@@ -1624,7 +1631,7 @@ mod tests {
 
         // Same format and complete dimensions, but no pixel data. Never classify
         // a failed decode as an encode failure based on a successful header probe.
-        std::fs::write(&path, &bmp[..54]).unwrap();
+        switchy_fs::sync::write(&path, &bmp[..54]).unwrap();
         assert!(super::read_image_file_payload(&path).unwrap().is_none());
     }
 
