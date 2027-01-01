@@ -11,9 +11,10 @@ use std::sync::Arc;
 use bmux_css::stylist::StylePool;
 use bmux_layout::{LayoutPool, Parallel};
 
-/// Fewest inline formatting contexts a layout breaks ahead in parallel: fewer cost less
-/// than starting the threads.
-const MIN_JOBS: usize = 256;
+/// Fewest inline formatting contexts a layout breaks ahead in parallel, and the fewest bytes of
+/// text in them: fewer cost less than starting the threads.
+const MIN_JOBS: usize = 12;
+const MIN_TEXT: usize = 4096;
 
 /// Threads a page lays out on by default: a fixed count, not the machine's, so a simulated
 /// run schedules the same threads on any machine.
@@ -67,5 +68,6 @@ pub fn parallel(threads: Option<usize>) -> Option<Parallel> {
     scoped(threads).map(|pool| Parallel {
         pool: Arc::new(pool),
         min_jobs: MIN_JOBS,
+        min_text: MIN_TEXT,
     })
 }

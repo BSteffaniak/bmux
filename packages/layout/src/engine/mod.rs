@@ -421,8 +421,11 @@ pub struct Engine<'a> {
     /// The pool to break lines on ahead of wide containers' flows
     /// ([`LayoutTree::set_parallel`](crate::LayoutTree::set_parallel)).
     pub parallel: Option<&'a crate::Parallel>,
-    /// Whether the flow being laid out is inside one whose lines were broken ahead.
+    /// Whether the flow being laid out is inside one whose lines were broken ahead, if there
+    /// were enough.
     pub ahead: bool,
+    /// Whether an intrinsic size is being worked out, with what is in the box.
+    pub sizing: bool,
     /// What this layout replaced, to drop later.
     pub trash: Trash,
     /// Line breaking's working lists, reused from one inline formatting context to the next.
@@ -496,6 +499,10 @@ impl Engine<'_> {
         } else {
             self.progressive = self.stop.is_some() && tree.root() == Some(id) && flows;
         }
+        // (Lines are broken ahead through blocks: what is in these was not reached.)
+        let ahead = self.ahead;
+        self.ahead &= !matches!(b.kind, BoxKind::Flex | BoxKind::Grid | BoxKind::Table)
+            && !is_multicol(tree, id);
         let output = match b.kind {
             _ if b.orthogonal.is_some() => orthogonal::layout_orthogonal(self, id, input),
             BoxKind::Block | BoxKind::Cell | BoxKind::Caption => {
@@ -513,6 +520,7 @@ impl Engine<'_> {
             | BoxKind::Column
             | BoxKind::ColumnGroup => Output::sized(input.known.unwrap_or(Size::ZERO)),
         };
+        self.ahead = ahead;
         // A pane that stopped keeps its size: the flow around it goes on.
         (self.progressive, self.stop) = (outer.0, outer.1);
         if pane.is_some() {
@@ -645,9 +653,20 @@ impl Engine<'_> {
         if let Some(value) = self.cache[id.index()].intrinsic[slot] {
             return value;
         }
+        let sizing = std::mem::replace(&mut self.sizing, true);
+        if let Some(parallel) = self.parallel.filter(|_| !sizing && !self.ahead) {
+            parallel::measure_texts(self, parallel, id);
+        }
+        let value = self.content_width(id, constraint);
+        self.sizing = sizing;
+        self.cache[id.index()].intrinsic[slot] = Some(value);
+        value
+    }
+
+    fn content_width(&mut self, id: BoxId, constraint: Constraint) -> f32 {
         let tree = self.tree;
         let b = tree.get(id);
-        let value = match b.kind {
+        match b.kind {
             // Skipped contents (size containment): the contain-intrinsic width.
             _ if self.skipped(id).is_some() => {
                 let pb = b.style.padding_border(None).horizontal();
@@ -675,9 +694,7 @@ impl Engine<'_> {
                 self.layout_box(id, input).size.width
             }
             _ => 0.0,
-        };
-        self.cache[id.index()].intrinsic[slot] = Some(value);
-        value
+        }
     }
 
     /// Resolves an intrinsic size keyword (`min-content`, `max-content`, `fit-content`) for

@@ -132,6 +132,8 @@ pub struct Parallel {
     /// The fewest inline formatting contexts to lay out ahead before the pool is used
     /// (fewer lay out on the calling thread).
     pub min_jobs: usize,
+    /// The fewest bytes of text in them that do.
+    pub min_text: usize,
 }
 
 impl std::fmt::Debug for Parallel {
@@ -139,6 +141,7 @@ impl std::fmt::Debug for Parallel {
         f.debug_struct("Parallel")
             .field("threads", &self.pool.threads())
             .field("min_jobs", &self.min_jobs)
+            .field("min_text", &self.min_text)
             .finish()
     }
 }
@@ -1185,6 +1188,7 @@ impl LayoutTree {
                     .as_ref()
                     .filter(|_| resume.is_none() && !fragmenting && !mode.is_vertical()),
                 ahead: false,
+                sizing: false,
                 trash: std::mem::take(&mut self.trash),
                 line_scratch: engine::inline::LineScratch::default(),
                 fragmenting,

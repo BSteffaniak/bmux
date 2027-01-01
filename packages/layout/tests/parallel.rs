@@ -116,6 +116,7 @@ fn parallel_layout_matches_one_thread_at_every_width() {
     parallel.set_parallel(Some(Parallel {
         pool: pool.clone(),
         min_jobs: 1,
+        min_text: 0,
     }));
     let mut sequential = LayoutTree::new(&source);
     for width in [400.0, 333.0, 250.0, 400.0, 517.5, 333.0] {
@@ -131,7 +132,11 @@ fn parallel_layout_matches_one_thread_at_every_width() {
     }
     // Fresh trees agree too (no cached lines from earlier widths).
     let mut fresh = LayoutTree::new(&source);
-    fresh.set_parallel(Some(Parallel { pool, min_jobs: 1 }));
+    fresh.set_parallel(Some(Parallel {
+        pool,
+        min_jobs: 1,
+        min_text: 0,
+    }));
     let mut alone = LayoutTree::new(&source);
     assert_eq!(
         dump(&fresh.layout(viewport(290.0), &measurer)),
@@ -165,6 +170,7 @@ fn vertical_documents_lay_out_whole_on_one_thread() {
     parallel.set_parallel(Some(Parallel {
         pool: pool.clone(),
         min_jobs: 1,
+        min_text: 0,
     }));
     parallel.set_progressive_stop(Some(50.0));
     parallel.set_progressive_panes(Some(bmux_layout::tree::ScrollState::default()));
@@ -201,4 +207,40 @@ fn vertical_documents_lay_out_whole_on_one_thread() {
         b.scroll_range(pane),
         "the pane lays out whole"
     );
+}
+
+/// A column as wide as its content asks for what all of its text takes: that is measured on the
+/// pool, and comes to the same.
+#[test]
+fn columns_sized_by_their_content_match_one_thread() {
+    let columns = [
+        "display:grid;grid-template-columns:auto 100px",
+        "display:grid;grid-template-columns:min-content 1fr",
+        "display:flex",
+    ];
+    for style in columns {
+        let text = format!(
+            "<div style=\"{style}\"><div>{}</div><p>beside it</p></div>",
+            page()
+        );
+        let (source, _) = markup::parse(&text);
+        let measurer = MonospaceMeasurer::default();
+        let pool = Arc::new(Pool {
+            threads: 4,
+            jobs: AtomicUsize::new(0),
+        });
+        let mut parallel = LayoutTree::new(&source);
+        parallel.set_parallel(Some(Parallel {
+            pool: pool.clone(),
+            min_jobs: 12,
+            min_text: 0,
+        }));
+        let mut alone = LayoutTree::new(&source);
+        for width in [400.0, 250.0] {
+            let a = parallel.layout(viewport(width), &measurer);
+            let b = alone.layout(viewport(width), &measurer);
+            assert_eq!(dump(&a), dump(&b), "{style} at {width}px");
+        }
+        assert!(pool.jobs.load(Ordering::Relaxed) > 0, "{style}");
+    }
 }

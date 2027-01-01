@@ -729,8 +729,7 @@ pub fn layout_flow_children(
         let ahead = e.ahead;
         if let Some(parallel) = e.parallel
             && !ahead
-            && e.stop.is_none()
-            && e.panes.is_none()
+            && !e.progressive
             && !e.cache[container.index()].groups.flowed(FlowKey::new(cb))
         {
             super::parallel::warm_lines(e, parallel, container, cb.width);
@@ -748,7 +747,17 @@ pub fn layout_flow_children(
         |old| (old, true),
     );
     let children = &tree.get(container).children;
+    let ahead = e.ahead;
+    if let Some(parallel) = e.parallel
+        && !ahead
+        && !e.progressive
+        && old.is_empty()
+    {
+        super::parallel::warm_lines(e, parallel, container, cb.width);
+        e.ahead = true;
+    }
     let records = flow_children(e, children, (old, exact), bfc, cb, out);
+    e.ahead = ahead;
     let mut kept = previous;
     kept.put(key, records, &mut e.trash);
     e.cache[container.index()].flows = kept;

@@ -190,6 +190,7 @@ fn deep_inline_content_breaks_on_pool_threads() {
         layout.set_parallel(Some(Parallel {
             pool: Arc::new(Pool),
             min_jobs: 4,
+            min_text: 0,
         }));
         let fragments = layout.layout(viewport(), &MonospaceMeasurer::default());
         assert!(!fragments.fragments_of(last).is_empty());

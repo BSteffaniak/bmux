@@ -518,6 +518,11 @@ impl TextMeasurer for TextEngineMeasurer<'_> {
     }
 
     fn bidi_levels(&self, text: &str, rtl: bool) -> Option<Vec<u8>> {
+        // (Characters before U+0580, which are those without a byte from D6 on, are of no script
+        // that goes from right to left, and none of them asks for it.)
+        if !rtl && text.bytes().all(|b| b < 0xD6) {
+            return None;
+        }
         let analysis = BidiParagraphs::new(
             text,
             Some(if rtl { Direction::Rtl } else { Direction::Ltr }),

@@ -402,6 +402,24 @@ pub fn cached_prepared(cache: &BoxCache, width: f32) -> Option<Arc<Prepared>> {
         .map(|(_, prepared)| Arc::clone(prepared))
 }
 
+/// Whether `cache` holds the prepared content of its context, for whatever width.
+pub const fn is_prepared(cache: &BoxCache) -> bool {
+    cache.inline.is_some()
+}
+
+/// The content of a context prepared as its intrinsic size needs it, for [`store_prepared`].
+/// Touches no cache.
+pub fn prepare_ahead(e: &Engine<'_>, container: BoxId) -> Arc<Prepared> {
+    let mut prepared = prepare(e, container, None);
+    prepared.levels = bidi_levels(e, container, &prepared);
+    Arc::new(prepared)
+}
+
+/// Stores what [`prepare_ahead`] gave in its container's cache.
+pub fn store_prepared(cache: &mut BoxCache, prepared: Arc<Prepared>) {
+    cache.inline = Some((None, prepared));
+}
+
 /// Lays out `container`'s lines at content `width` as the flow would with no float
 /// around, for [`store_warmed`]. Touches no cache: content with atomic inlines (laid out
 /// through the cache) or floats is only prepared.

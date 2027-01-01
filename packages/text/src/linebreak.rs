@@ -228,8 +228,96 @@ fn is_aksara_base(item: Item) -> bool {
 /// The break opportunities of `text` (UAX #14 plus CSS tailorings), in order. The end of the
 /// text is always reported as a mandatory break; offset `0` is never reported.
 #[must_use]
-#[allow(clippy::too_many_lines)] // The rules are applied in spec order in one pass.
 pub fn line_breaks(text: &str, options: &LineBreakOptions) -> Vec<BreakOpportunity> {
+    plain_line_breaks(text, *options).unwrap_or_else(|| all_line_breaks(text, *options))
+}
+
+/// A character of most English text, by what the rules say of it there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Plain {
+    Space,
+    Letter,
+    Digit,
+    /// `IS`: no break before it, even after spaces.
+    Infix,
+    Quote,
+    Hyphen,
+    Other,
+}
+
+/// What the characters up to U+007F are.
+const PLAIN: [Plain; 128] = {
+    let mut of = [Plain::Other; 128];
+    let mut at = 0_u8;
+    while at < 128 {
+        of[at as usize] = match at {
+            b' ' => Plain::Space,
+            b'0'..=b'9' => Plain::Digit,
+            b'a'..=b'z' | b'A'..=b'Z' => Plain::Letter,
+            b',' | b'.' | b':' | b';' => Plain::Infix,
+            b'"' | b'\'' => Plain::Quote,
+            b'-' => Plain::Hyphen,
+            _ => Plain::Other,
+        };
+        at += 1;
+    }
+    of
+};
+
+/// The same as [`all_line_breaks`] for text of letters, digits, spaces and the most common
+/// punctuation of ASCII, which is most text there is; `None` for other text, and for options that
+/// break other than at words.
+fn plain_line_breaks(text: &str, options: LineBreakOptions) -> Option<Vec<BreakOpportunity>> {
+    let is_plain = |b: &u8| {
+        PLAIN
+            .get(usize::from(*b))
+            .is_some_and(|&p| p != Plain::Other)
+    };
+    if options.strictness == LineBreakStrictness::Anywhere
+        || !matches!(
+            options.word_break,
+            WordBreakMode::Normal | WordBreakMode::BreakWord
+        )
+        || !text.bytes().all(|b| is_plain(&b))
+    {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let class = |at: usize| (bytes.get(at)).map_or(Plain::Other, |&b| PLAIN[usize::from(b)]);
+    let mut out = Vec::with_capacity(bytes.len() / 5 + 1);
+    for at in 1..bytes.len() {
+        let allowed = match (class(at - 1), class(at)) {
+            // LB7.
+            (_, Plain::Space) => false,
+            // LB15c, LB15d.
+            (Plain::Space, Plain::Infix) => class(at + 1) == Plain::Digit,
+            // LB18.
+            (Plain::Space, _) => true,
+            // LB20a, LB31.
+            (Plain::Hyphen, Plain::Letter) => at > 1 && class(at - 2) != Plain::Space,
+            // LB15d, LB19, LB21, LB23, LB25, LB28, LB29.
+            _ => false,
+        };
+        if allowed {
+            out.push(BreakOpportunity {
+                offset: at,
+                mandatory: false,
+                hyphen: false,
+            });
+        }
+    }
+    if !bytes.is_empty() {
+        out.push(BreakOpportunity {
+            offset: bytes.len(),
+            mandatory: true,
+            hyphen: false,
+        });
+    }
+    Some(out)
+}
+
+#[allow(clippy::too_many_lines)] // The rules are applied in spec order in one pass.
+fn all_line_breaks(text: &str, options: LineBreakOptions) -> Vec<BreakOpportunity> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let n = chars.len();
     let mut out = Vec::with_capacity(n / 4 + 1);
@@ -238,7 +326,7 @@ pub fn line_breaks(text: &str, options: &LineBreakOptions) -> Vec<BreakOpportuni
     }
     let raw: Vec<LineBreak> = chars
         .iter()
-        .map(|&(_, c)| resolve_class(c, *options))
+        .map(|&(_, c)| resolve_class(c, options))
         .collect();
 
     // LB9/LB10: group combining marks with their base.
@@ -580,7 +668,7 @@ pub fn line_breaks(text: &str, options: &LineBreakOptions) -> Vec<BreakOpportuni
         mandatory: true,
         hyphen: false,
     });
-    tailor(text, &chars, &items, &item_of, *options, &mut out);
+    tailor(text, &chars, &items, &item_of, options, &mut out);
     out
 }
 
@@ -658,5 +746,64 @@ fn merge_allowed(out: &mut Vec<BreakOpportunity>, extra: &[usize]) {
                 },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plain text breaks where the rules for all text say.
+    #[test]
+    fn plain_text_breaks_as_all_text_does() {
+        let plain: Vec<char> = (0..128_u8)
+            .filter(|&b| PLAIN[usize::from(b)] != Plain::Other)
+            .map(char::from)
+            .collect();
+        // Every four characters of each kind, alone and in a text.
+        let kinds = ["a", "7", " ", ".", "'", "-"];
+        let mut texts = vec![String::new()];
+        for _ in 0..4 {
+            let longer = texts
+                .iter()
+                .flat_map(|text| kinds.iter().map(move |kind| format!("{text}{kind}")));
+            texts = longer.collect();
+            for text in &texts {
+                let want = all_line_breaks(text, LineBreakOptions::default());
+                let plain = plain_line_breaks(text, LineBreakOptions::default());
+                assert_eq!(plain.as_ref(), Some(&want), "{text:?}");
+            }
+        }
+        // All characters, in long texts, for the options that can matter.
+        let mut random = 5_u32;
+        for round in 0..2_000 {
+            let mut text = String::new();
+            for _ in 0..40 {
+                random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                text.push(plain[(random >> 16) as usize % plain.len()]);
+            }
+            let options = LineBreakOptions {
+                strictness: [
+                    LineBreakStrictness::Auto,
+                    LineBreakStrictness::Loose,
+                    LineBreakStrictness::Strict,
+                ][round % 3],
+                word_break: [WordBreakMode::Normal, WordBreakMode::BreakWord][round % 2],
+                hyphens: [Hyphens::None, Hyphens::Manual][round / 2 % 2],
+                cjk: round % 5 == 0,
+                complex: ComplexContext::default(),
+            };
+            let want = all_line_breaks(&text, options);
+            assert_eq!(plain_line_breaks(&text, options), Some(want), "{text:?}");
+        }
+        let options = LineBreakOptions::default();
+        for other in ["a b(c)", "caf\u{e9} x", "a\nb", "1/2"] {
+            assert_eq!(plain_line_breaks(other, options), None);
+        }
+        let options = LineBreakOptions {
+            word_break: WordBreakMode::BreakAll,
+            ..options
+        };
+        assert_eq!(plain_line_breaks("a b", options), None);
     }
 }
