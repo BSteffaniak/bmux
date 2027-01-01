@@ -257,8 +257,8 @@ What else differs from Node:
 
 - There are hashes, HMAC, random values, `timingSafeEqual`, `pbkdf2`, `hkdf`,
   `scrypt`, ciphers, keys and signatures, and in `webcrypto` `getRandomValues`,
-  `randomUUID` and `subtle.digest`. Not there yet: encryption with RSA,
-  Diffie-Hellman, `X509Certificate`, primes and `argon2`.
+  `randomUUID` and `subtle.digest`. Not there yet: Diffie-Hellman,
+  `X509Certificate`, primes and `argon2`.
 - Ciphers are AES with 128, 192 and 256 bits in CBC, CTR and GCM. All others, as
   ECB, CCM, XTS and ChaCha20-Poly1305, are an `Unknown cipher`, and
   `getCiphers()` does not have them.
@@ -275,6 +275,11 @@ What else differs from Node:
 - `generateKeyPair` makes RSA keys from 1024 bits on, where Node goes down to 512.
   The random bytes for a pair are a ChaCha20 stream that starts with 32 bytes of
   the system.
+- `publicEncrypt` and `privateDecrypt` have OAEP and the padding of PKCS #1 1.5.
+  With the latter a text that was not encrypted for the key gives bytes that look
+  random and no error, the same ones as in Node. `privateEncrypt`,
+  `publicDecrypt` and RSA without a padding are not there: signatures are made
+  with `sign` and `verify`.
 - A key has to fit together: one whose halves belong to different keys, which Node
   takes in some forms, is an error. An RSA key that is read needs two primes of
   about the same length.

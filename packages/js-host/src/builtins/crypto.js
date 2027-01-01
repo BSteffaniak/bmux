@@ -233,6 +233,8 @@
   function createDecipheriv(cipher, key, iv, options) { return new (withCiphers().Decipheriv)(cipher, key, iv, options); }
   function getCipherInfo(nameOrNid, options) { return withCiphers().getCipherInfo(nameOrNid, options); }
 
+  function publicEncrypt(key, buffer) { return withPairs().publicEncrypt(key, buffer); }
+  function privateDecrypt(key, buffer) { return withPairs().privateDecrypt(key, buffer); }
   function generateKeyPair(type, options, callback) { withPairs().generateKeyPair(type, options, callback); }
   defineProperty(generateKeyPair, Symbol.for("nodejs.util.promisify.custom"), {
     value: (type, options) => new Promise((resolve, reject) => {
@@ -480,7 +482,7 @@
     createSecretKey, getHashes: () => host.names(), hkdf, hkdfSync, pbkdf2, pbkdf2Sync, randomBytes, randomFill, randomFillSync,
     randomInt, randomUUID, randomUUIDv7, scrypt, scryptSync, timingSafeEqual, getFips: () => 0, hash, Hash, Hmac, KeyObject,
     createPrivateKey, createPublicKey, createSign, createVerify, sign: signOneShot, verify: verifyOneShot,
-    generateKey, generateKeySync, generateKeyPair, generateKeyPairSync,
+    publicEncrypt, privateDecrypt, generateKey, generateKeySync, generateKeyPair, generateKeyPairSync,
     createCipheriv, createDecipheriv, getCipherInfo, getCiphers: (0, () => withCiphers().getCiphers()),
     constants: Object.freeze(constants),
   };

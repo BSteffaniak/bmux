@@ -4,6 +4,7 @@
 //! What is private is wiped when it is dropped.
 
 mod pem;
+pub mod sealing;
 pub mod signing;
 
 use std::io;
@@ -69,6 +70,18 @@ pub enum Fault {
     LargeModulus,
     /// None is made with that exponent.
     OtherExponent,
+    /// Keys of this kind do not do that.
+    OtherKey,
+    /// The key is too small to encrypt that much.
+    LongText,
+    /// There is nothing to decrypt.
+    NoText,
+    /// It is longer than the key.
+    LongSealed,
+    /// As a number it is not smaller than the key.
+    LargeSealed,
+    /// It was not encrypted for this key, or not in this way.
+    NotSealed,
 }
 
 type Result<T> = std::result::Result<T, Fault>;

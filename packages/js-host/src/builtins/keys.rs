@@ -11,6 +11,7 @@ use chacha20::rand_core::SeedableRng as _;
 use super::crypto::{bytes, hash_of, secret, size};
 use super::files::Define;
 use crate::host::State;
+use crate::keys::sealing::Hiding;
 use crate::keys::signing::{Manner, Padding, Salt};
 use crate::keys::{Fault, Form, Key, Lock, New, Random, Secret};
 use crate::machine::tasks::Task;
@@ -66,6 +67,7 @@ pub fn define(define: &mut Define<'_>) {
     define_reading(define);
     define_writing(define);
     define_signing(define);
+    define_sealing(define);
 }
 
 fn define_making(define: &mut Define<'_>) {
@@ -202,6 +204,37 @@ impl AsRef<[u8]> for Bytes {
     fn as_ref(&self) -> &[u8] {
         &self.0
     }
+}
+
+/// `(.., hash of OAEP or undefined for the other padding, label)`
+fn hiding(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<Result<Hiding, Fault>> {
+    if matches!(args.get(at), None | Some(Value::Undefined)) {
+        return Ok(Ok(Hiding::Pkcs1));
+    }
+    let label = maybe(rt, args, at + 1)?;
+    let label = label.map(|label| label.to_vec()).unwrap_or_default();
+    let hash = hash_of(rt, args, at).ok_or(Fault::OtherDigest);
+    Ok(hash.map(|hash| Hiding::Oaep(hash, label)))
+}
+
+fn define_sealing(define: &mut Define<'_>) {
+    // `(key, bytes, hash, label)`, both.
+    define.now("sealBytes", |rt, state, args| {
+        let (text, hiding) = (secret(rt, args, 1)?, hiding(rt, args, 2)?);
+        let key = state.held.get::<Key>(rt, args.first());
+        let random = &mut Random(|bytes: &mut [u8]| state.machine.fill_random(bytes));
+        let key = key.ok_or(Fault::Unsupported);
+        let sealed = key.and_then(|key| key.seal(hiding?, &text, random));
+        given(rt, sealed)
+    });
+    define.now("openBytes", |rt, state, args| {
+        let (sealed, hiding) = (bytes(rt, args, 1)?, hiding(rt, args, 2)?);
+        let key = state.held.get::<Key>(rt, args.first());
+        let random = &mut Random(|bytes: &mut [u8]| state.machine.fill_random(bytes));
+        let key = key.ok_or(Fault::Unsupported);
+        let text = key.and_then(|key| key.open(hiding?, &sealed, random));
+        given(rt, text.map(Bytes))
+    });
 }
 
 fn define_signing(define: &mut Define<'_>) {

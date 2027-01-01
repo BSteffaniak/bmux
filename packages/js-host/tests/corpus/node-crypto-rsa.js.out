@@ -1,0 +1,135 @@
+by Node pkcs1 'hello'
+by Node oaep 'hello'
+by Node sha256 'hello'
+by Node label 'hello'
+{} [ 256, 'hello', false ]
+{ padding: 1 } [ 256, 'hello', false ]
+{ padding: 4 } [ 256, 'hello', false ]
+{ padding: 5 } ! Error ERR_OSSL_RSA_UNKNOWN_PADDING_TYPE error:02000076:rsa routines::unknown padding type rsa routines unknown padding type 
+{ padding: 99 } ! Error ERR_OSSL_RSA_UNKNOWN_PADDING_TYPE error:02000076:rsa routines::unknown padding type rsa routines unknown padding type 
+{ padding: 0 } [ 256, 'hello', false ]
+{ padding: undefined } [ 256, 'hello', false ]
+{ padding: 'a' } ! Error ERR_OSSL_RSA_UNKNOWN_PADDING_TYPE error:02000076:rsa routines::unknown padding type rsa routines unknown padding type 
+{ oaepHash: 'sha1' } [ 256, 'hello', false ]
+{ oaepHash: 'sha256' } [ 256, 'hello', false ]
+{ oaepHash: 'SHA512' } [ 256, 'hello', false ]
+{ oaepHash: 'md5' } [ 256, 'hello', false ]
+{ oaepHash: 'sha3-256' } [ 256, 'hello', false ]
+{ oaepHash: 'blake2b512' } [ 256, 'hello', false ]
+{ oaepHash: 'blake2s256' } [ 256, 'hello', false ]
+{ oaepHash: 'nope' } ! Error ERR_OSSL_EVP_INVALID_DIGEST Invalid digest used   
+{ oaepHash: 'shake128' } ! Error ERR_OSSL_RSA_INVALID_LENGTH error:020000B5:rsa routines::invalid length rsa routines invalid length 
+{ oaepHash: 1 } ! TypeError ERR_INVALID_ARG_TYPE The "key.oaepHash" property must be of type string. Received type number (1)   
+{ oaepLabel: <Buffer 68 65 6c 6c 6f> } [ 256, 'hello', false ]
+{ oaepLabel: 'x' } [ 256, 'hello', false ]
+{ oaepLabel: '' } [ 256, 'hello', false ]
+{ oaepLabel: <Buffer > } [ 256, 'hello', false ]
+{ oaepLabel: 1 } ! TypeError ERR_INVALID_ARG_TYPE The "key.oaepLabel" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (1)   
+{ padding: 1, oaepHash: 'sha256' } [ 256, 'hello', false ]
+0 {} true
+214 {} true
+215 {} ! Error ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE error:0200006E:rsa routines::data too large for key size rsa routines data too large for key size 
+300 {} ! Error ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE error:0200006E:rsa routines::data too large for key size rsa routines data too large for key size 
+0 { padding: 1 } true
+245 { padding: 1 } true
+246 { padding: 1 } ! Error ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE error:0200006E:rsa routines::data too large for key size rsa routines data too large for key size 
+300 { padding: 1 } ! Error ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE error:0200006E:rsa routines::data too large for key size rsa routines data too large for key size 
+0 { oaepHash: 'sha256' } true
+190 { oaepHash: 'sha256' } true
+191 { oaepHash: 'sha256' } ! Error ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE error:0200006E:rsa routines::data too large for key size rsa routines data too large for key size 
+300 { oaepHash: 'sha256' } ! Error ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE error:0200006E:rsa routines::data too large for key size rsa routines data too large for key size 
+0 { oaepHash: 'sha512' } true
+126 { oaepHash: 'sha512' } true
+127 { oaepHash: 'sha512' } ! Error ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE error:0200006E:rsa routines::data too large for key size rsa routines data too large for key size 
+300 { oaepHash: 'sha512' } ! Error ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE error:0200006E:rsa routines::data too large for key size rsa routines data too large for key size 
+256 1 {} ! Error ERR_OSSL_RSA_OAEP_DECODING_ERROR error:02000079:rsa routines::oaep decoding error rsa routines oaep decoding error 
+3 0 {} ! Error ERR_OSSL_RSA_OAEP_DECODING_ERROR error:02000079:rsa routines::oaep decoding error rsa routines oaep decoding error 
+300 0 {} ! Error ERR_OSSL_RSA_DATA_GREATER_THAN_MOD_LEN error:0200006C:rsa routines::data greater than mod len rsa routines data greater than mod len [ 'error:1C8000A2:Provider routines::failed to decrypt' ]
+256 255 {} ! Error ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_MODULUS error:02000084:rsa routines::data too large for modulus rsa routines data too large for modulus [ 'error:1C8000A2:Provider routines::failed to decrypt' ]
+0 undefined {} ! Error ERR_OSSL_RSA_DATA_TOO_SMALL error:0200006F:rsa routines::data too small rsa routines data too small [ 'error:1C8000A2:Provider routines::failed to decrypt' ]
+255 1 {} ! Error ERR_OSSL_RSA_OAEP_DECODING_ERROR error:02000079:rsa routines::oaep decoding error rsa routines oaep decoding error 
+256 159 {} ! Error ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_MODULUS error:02000084:rsa routines::data too large for modulus rsa routines data too large for modulus [ 'error:1C8000A2:Provider routines::failed to decrypt' ]
+256 1 { padding: 1 } '012a380b1ec05e5a1fec3b8e64cbf5187c26e7ac2cf747fb738820f2b6b0bf22296750e8d9556522b2a47c0dd09f457dad1e759ea30bb5dfaa1586bdcab649e9af5d7ecd45232815211eef0e598e49f763bbfb8f18e2e25f04acc4539cae677c6893c48d6198ab53b3fee4e086c190e11fec51d6b529052fc86825e76bb08602792df00d99736145c11a91f14ea08dfb36bb663de77580d5ab5878b69e246f01d5dfe4006e83aea62a8857d056c6aad5f924552791'
+3 0 { padding: 1 } 'a5dc3f202ffd71ca21100c8ea2ece542a7db27de25892ee15255c346734ebaf1329ab00950109f791e036ed1d32de2e8d96c35aa8493ec2f81a8e7cef64de83940a3f2ad7cd1b1b83aa99d7d3b3d75af9822d170280d45aa1e6a5d7e4d54fc7e9dba7226da954ef4168885897887b30ad0860ba833531c644717cffa5de4c43de2f42d7ab6d7bed9fb28bc6de53f1cb4639742cbe8233b020a3b945af70c569ca0328ebcd149629fc15ac46a14e7383799c289a96e0fd820ffd97b87f50d16ebfbdf088443e88cd59602a5dedd6bbb0da9603db443650b51de43d6'
+300 0 { padding: 1 } ! Error ERR_OSSL_RSA_DATA_GREATER_THAN_MOD_LEN error:0200006C:rsa routines::data greater than mod len rsa routines data greater than mod len 
+256 255 { padding: 1 } ! Error ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_MODULUS error:02000084:rsa routines::data too large for modulus rsa routines data too large for modulus 
+0 undefined { padding: 1 } ! Error ERR_OSSL_RSA_DATA_TOO_SMALL error:0200006F:rsa routines::data too small rsa routines data too small 
+255 1 { padding: 1 } '8f19bcee376a74c205a6'
+256 159 { padding: 1 } ! Error ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_MODULUS error:02000084:rsa routines::data too large for modulus rsa routines data too large for modulus 
+with another label ! Error ERR_OSSL_RSA_OAEP_DECODING_ERROR error:02000079:rsa routines::oaep decoding error rsa routines oaep decoding error 
+with another hash ! Error ERR_OSSL_RSA_OAEP_DECODING_ERROR error:02000079:rsa routines::oaep decoding error rsa routines oaep decoding error 
+guess 0 [ 25, 'kFrBmjAPDxkDFtV5fOMaT4nmuILKF0XbJA==' ]
+guess 1 [ 189, 'xEvzH7uziYxYJTfWoJRLUUsgbYCfjBkeJOo6aI3jKGU0DPZjpptRaSj1ZJbF' ]
+guess 2 [ 26, '8V7k66AxbJXiHrY4QkNy3CGOR+ct8DrU/lo=' ]
+guess 3 [ 33, 'T70Y1sMRLjtYGBewB9CSFT74rnuzgCuBGEoebQDV9xn3' ]
+guess 4 [ 239, 'NjC/wxkEWNuyInY4aUcmQUV6oDv4u8cCcfoLYR5uiO8fm1lKjwwGuA9/ah8p' ]
+guess 5 [ 152, 'Du/pmaNcT5LtJDggr2nxI6RAwT85+8v9lJ5b0ktc+oGXGWa8Yle01wi6ZX+v' ]
+guess 6 [ 196, 'b+7Ize+/HE+1nHFhdlZbqTfO/aPcTZSGZ8nu2Zfi+U9GYaC4XqH/+xBmHtWV' ]
+guess 7 [ 45, 'iWEWadwqdB0X23ng+7d+2o0WudSeyXLTY5DiLjU8O6fcMgO9pYcCjMCQyaww' ]
+guess 8 [ 26, 'FF32D4w5kDubPhU/iN6L8+CHM+a66qzGIDo=' ]
+guess 9 [ 102, 'VHb8fggHvMWyfpd7JGL0OmNv94p5Kqky9YToZ4nxdwd7CHmKjhC8S0HFpuZu' ]
+guess 10 [ 186, 'YGBH/xBxh1LhD9oG3f/PJh4pBFLJcl1WPLJAFuhezywO3zgEyu4EqOv+w11r' ]
+guess 11 [ 144, '85Z4q6f40zD4JrCBPoyQU16aoBB2E+2hfxPBw718UQkDSUepDLjNW3+RFa4F' ]
+guess 12 [ 72, 'vMuyParCADsMzRDLh1pcOy12ZkAOR3bClSR117C6WR5GTaNk5TDYIKcQBNuW' ]
+guess 13 [ 185, 'zS3vE8hAo8RhWpZZzHLCi17qHw/DUU7bZSjwMbzj+DWNFTWxFc/MBhJ6whCv' ]
+guess 14 [ 191, 'IJb0KVYnD1pemB+CKyNmWfy0QzUB8r3Q4Rm9gMzAhgvV6icRziJOX25PVcA1' ]
+guess 15 [ 231, 'E3yOJdWJFEVQ4G5HJXms0e2N+CfvEOWz6scs1uDL1CScCKxspN+inPMVw8H7' ]
+guess 16 [ 4, '3TIRSw==' ]
+guess 17 [ 76, '6xaFRepgV4SAU2+FxbG4IlD+APDWJAdcRYF3c3IlMODV/Slb4fG0yicw+qoK' ]
+guess 18 [ 13, 'uGcG602K+sAsjZ8Rkg==' ]
+guess 19 [ 50, 'EMJvr7eXX6gcJaKepOF8tHwTA7Myvj18lRtm5mBPTdM0QdNuG6f8O+ZS0mmG' ]
+guess 20 [ 123, 'PhFGOfW8bk6S6jwCL4/cVk3Q7GQAJkE09F9mxH+8DNcHu5sruCx9d59+DyMV' ]
+guess 21 [ 225, 'wK1ubAF+aQZQcZxyDYJ2SNjjH7KH3No+ibr9Pf2z+NOQ9zvP3JaEIXYTtDQc' ]
+guess 22 [ 31, 'CaFTtQMTgcA/HeZ1X8DUn6NJe/6/2hAEq4K1vLtfvw==' ]
+guess 23 [ 93, 'yndZnCL1mbs43VQqKtecIgm9CMVfBi3LL7SKwNVWpugtVs+ThLqrC4OInRK/' ]
+guess 24 [ 199, 'a/NC1AZbnEBZb9/vTWEtN9iAGkU4+D6B6uvDIhZsgkMrhQaXhnxyatstdQVA' ]
+guess 25 [ 81, 'X9yY97UV7+yCMpsG5muG8shIhZj9ZLVf2V3Tlnhaxqy7w4UcNtIyEFUm9Inx' ]
+guess 26 [ 207, 'vQs7jllCZqe451Z/ThGsbftWTl4XbyQgPduvqSTfy8Vk8Dixaft0wZh0Vz29' ]
+guess 27 [ 201, 'AINLAkl6RonhybtMYkaDF67rnj9ccT9L+nG5vGq93WI9h30bA7uQBLHsSIWf' ]
+guess 28 [ 86, 'QOukruD5zKpb2UwYiVsq6oJPCZ8+fHNKruucmMMILSY1vkS9Y6faLq+DS2BY' ]
+guess 29 [ 167, 'EX+3cRAguBM55Ry83JziRTShX7T5e1cTbmFcAEKMNJrVjW3U2wZM+8IFDpDf' ]
+guess 30 [ 111, 'AvdEos0sZedXROuglEAg+n3ydDxwrAYOGDiVQwvmYPnwgKq7HI9CN287ywa7' ]
+guess 31 [ 56, 'SJ7r9sUWIixORPKdbLywS0KUpYdDruWM4KqbK6s61yQZK7K9zbsj1CHPsxdt' ]
+guess 32 [ 156, 'MEbYSHPvPmt87jaBHLGxGcn/jGmRzMuYdIFKQoOEIK+X8iuOy5eZ+Qigaj2P' ]
+guess 33 [ 79, 'uOzPlcRmMQWAgB5iisbmKyeaMyv/JKOtP4hkQR9bHs/S5qVVbu2yMKbDjDgh' ]
+guess 34 [ 169, 'CNPxGL321DOMAirQoZ+CfgBgJimASSjw9loSvggPeBvFbgbiBF9Uwzmr+1mV' ]
+guess 35 [ 126, 'oX8NnMjERZDj3B8PFeq5oL0AcJ8j6th5Kxl6NIPksgRtkH9D1Yoc6183Of+F' ]
+guess 36 [ 149, 'I2UhbuqXpepYJaqC1E7e65XP4FzG5BuGqQ6WFjuwF+m7o+ecSQ8Cu7tcS2FT' ]
+guess 37 [ 134, 'ufB7y6lVbu1nVaZPjv7NPtPsohYKfOIoz42+KkuK1VL2hBPCzVdStmSqOLqn' ]
+guess 38 [ 209, 'FDckPy5Y+F31c+Ca90fKRIhStnbYVncIKXqSTP794WjOIE3PEVefz+mHek7e' ]
+guess 39 [ 177, 'HOjKgecttZMjTWteAbh5TosUgyfFdqMGtq2rIQ3nq//nsjvBHr+Le1tPcjmf' ]
+guess 40 [ 177, '7NuvbJyx7nS4OxtzjG1AkT8TiTPCRUNRfWR3Q+Y+dREIkPdUfaSJBrEJSHdX' ]
+guess 41 [ 174, '5XMdGoqeUu1gpfb3ReXthSNb8rw5O6c90Iet+cbfoQIG1ed3sJjfRJrXh93t' ]
+guess 42 [ 178, 'qS0ds4TLXETgsgBV/riNDQuhOdUQhl6oB6jPheSDsRrCVtVUO9ULUDx18icR' ]
+guess 43 [ 29, 'SoJR8pv7yktP7356fTKWkGSjc7kaKKTWihByPcQ=' ]
+guess 44 [ 54, 'Gc/qWEe4V5SyOzB5FD5x7hlFa2qk6q6z8gswOEOeqGBRBHiSeGV4j8+LW4So' ]
+guess 45 [ 31, 'Ji2MLC57FVy3/N4ci4aQ19sBjedDgK60VQSW34z2LQ==' ]
+guess 46 [ 65, 'X4/ZQAF9RcubbGRXDbkPgGbC6IOJWKho9mo5vwZJ/wH8D4H7PY/fm5vA8l5C' ]
+guess 47 [ 68, '2PeK13uU/nkA+OqO1tZgf43hwamYvhvOGQ6OnjZWc4uu3dZhLRfKdnGi2qKW' ]
+guess 48 [ 225, 'k1T0yQU8jxIoLOaNEt+s5crMm3tveuHor6TOhRax1BMH3QfcRgDsIg9/kXq+' ]
+guess 49 [ 92, '0Zp7NNt/EXqiHWqqV//IslvNSByPUsEMNeOX8PfCxD7eq0u09bCFgzrLOFlw' ]
+guess 50 [ 25, 'cEbb/ie8eoe1GADb3p6FHqWsHgYSnamRcg==' ]
+guess 51 [ 48, '76/bVnQjLQ9sqp3YNrt8mR8TbT7RxoxLKDeMKqyypAfH2R07jrILhJaBE/r0' ]
+guess 52 [ 167, 'mXS7hknR6TYCMsfslVuowxCX6c9LCOH1iUUnkI80Wc4HDx07YNSJKfj5bcJ1' ]
+guess 53 [ 95, 'kOxGmJn3S0TVHF/bRJFP62NMylZ9luGjLct7DMeP3TPWJuPL0MzmL0272ifa' ]
+guess 54 [ 54, 'f9Ds3JMWcOLwh/i5UsNHbfFSu+/7SEig/DXNVzdHpF//0lAaB+Q+m1A2QH/3' ]
+guess 55 [ 143, '+Oepr2OQ22iLvNT1q63jkrXSZArl/9W5cBMDzqRq1CFviVF0Pqi+mEBghsWf' ]
+guess 56 [ 244, '8U8RvdSxodHocuuC6k58rtnLWefJaMGmFlBWxbmPov9l6fW090CJRIV/lcZL' ]
+guess 57 [ 202, 'BwMwIRBMmjR1yWFftk5zE7tghT9nIdxTR6E6axiFYQsyf/Oz5aiKIkB3YT1R' ]
+guess 58 [ 228, '1MCwhkUHfV6OuEKePUWIH5G2Auqv0ya2sPbFrF2UMi5bg7kHpmJvLHsyyAoU' ]
+guess 59 [ 191, 'i6JOb5u7hWRCga3s6O7oJ4soIVI+l7aX45LcJ4nNR7FR/EUcynAqh+TAkNEG' ]
+the other padding '6ee937634ed9b069ea7185d41d75df7ed882c9c4016e6db3c53a65a697fdbf7d37e298c7c5'
+text 'hello'
+with the private key 'hello'
+encoding 'hello'
+encoding 'hello'
+PEM 'hello'
+JWK 'hello'
+another kind ! Error ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE error:03000096:digital envelope routines::operation not supported for this keytype digital envelope routines operation not supported for this keytype 
+another kind ! Error ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE error:03000096:digital envelope routines::operation not supported for this keytype digital envelope routines operation not supported for this keytype 
+a public key ! TypeError ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE Invalid key object type public, expected private.   
+a secret key ! TypeError ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE Invalid key object type secret, expected private or public.   
+no key ! TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received undefined   
+no data undefined ! TypeError ERR_INVALID_ARG_TYPE The "buffer" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined   
+no data 1 ! TypeError ERR_INVALID_ARG_TYPE The "buffer" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (1)   
+no data null ! TypeError ERR_INVALID_ARG_TYPE The "buffer" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received null   

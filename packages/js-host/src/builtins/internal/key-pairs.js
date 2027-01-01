@@ -31,6 +31,7 @@
     const invalidPassword = (name, value) => (value === null || value === undefined ? invalidValue(name, value) : fail(TypeError, "ERR_INVALID_ARG_VALUE", `The property '${name}' is invalid. Received type ${typeof value}`));
     const invalidJwk = (reason) => fail(TypeError, "ERR_CRYPTO_INVALID_JWK", reason);
     // In the order of `Fault`.
+    const FAILED = ["error:1C8000A2:Provider routines::failed to decrypt"];
     const FAULTS = [
       undefined,
       () => openssl("1E08010C", "DECODER routines", "unsupported", ["error:1E08010C:DECODER routines::unsupported"]),
@@ -46,9 +47,17 @@
       () => new Error("error:1C8000AB:Provider routines::key size too small"),
       () => new Error("error:020000AB:rsa routines::modulus too large"),
       () => new Error("error:020000B2:rsa routines::pub exponent out of range"),
+      () => openssl("03000096", "digital envelope routines", "operation not supported for this keytype"),
+      () => openssl("0200006E", "rsa routines", "data too large for key size"),
+      () => openssl("0200006F", "rsa routines", "data too small", FAILED),
+      () => openssl("0200006C", "rsa routines", "data greater than mod len", FAILED),
+      () => openssl("02000084", "rsa routines", "data too large for modulus", FAILED),
+      () => openssl("02000079", "rsa routines", "oaep decoding error"),
     ];
-    // These two name the library in the code.
-    const CODES = { 4: "ERR_OSSL_PEM_BAD_PASSWORD_READ", 8: "ERR_OSSL_RSA_DIGEST_TOO_BIG_FOR_RSA_KEY", 9: "ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE" };
+    // These name the library in the code.
+    const CODES = { 4: "ERR_OSSL_PEM_BAD_PASSWORD_READ", 8: "ERR_OSSL_RSA_DIGEST_TOO_BIG_FOR_RSA_KEY", 9: "ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE",
+      14: "ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE", 15: "ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE", 16: "ERR_OSSL_RSA_DATA_TOO_SMALL",
+      17: "ERR_OSSL_RSA_DATA_GREATER_THAN_MOD_LEN", 18: "ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_MODULUS", 19: "ERR_OSSL_RSA_OAEP_DECODING_ERROR" };
     // What the host made, unless it is the number of what went wrong.
     function made(value) {
       if (typeof value !== "number") return value;
@@ -303,6 +312,31 @@
       tell(callback, null, generateKeySync(type, options));
     }
 
+    // ---------- Encryption ----------
+
+    const OAEP = 4;
+    // `name` is that of the host for it.
+    function crypt(name, key, buffer, isPrivate) {
+      const handle = read(key, isPrivate, true), options = typeof key === "object" && !isView(key) && !(key instanceof KeyObject) ? key : {};
+      const { oaepHash = "sha1", oaepLabel, encoding } = options, padding = options.padding || OAEP;
+      if (padding === 3) throw fail(Error, "ERR_METHOD_NOT_IMPLEMENTED", "RSA without a padding is not available in bmux js");
+      wantString(oaepHash, "key.oaepHash");
+      const label = oaepLabel === undefined ? undefined : bytesOf(oaepLabel, "key.oaepLabel", ANY, encoding);
+      const bytes = bytesOf(buffer, "buffer", ANY, encoding);
+      if (padding !== PKCS1 && padding !== OAEP) throw Object.assign(openssl("02000076", "rsa routines", "unknown padding type"), { code: "ERR_OSSL_RSA_UNKNOWN_PADDING_TYPE" });
+      const isOaep = padding === OAEP, size = isOaep ? host.sizeOf(oaepHash) : 1;
+      if (size === undefined) throw Object.assign(new Error("Invalid digest used"), { code: "ERR_OSSL_EVP_INVALID_DIGEST" });
+      if (size < 0) throw Object.assign(openssl("020000B5", "rsa routines", "invalid length"), { code: "ERR_OSSL_RSA_INVALID_LENGTH" });
+      const result = host[name](handle, bytes, isOaep ? oaepHash : undefined, label);
+      try { return own(made(result)); } catch (error) {
+        // OpenSSL says for OAEP alone that decrypting failed, too.
+        if (!isOaep) delete error.opensslErrorStack;
+        throw error;
+      }
+    }
+    const publicEncrypt = (key, buffer) => crypt("sealBytes", key, buffer, false);
+    const privateDecrypt = (key, buffer) => crypt("openBytes", key, buffer, true);
+
     // ---------- Signatures ----------
 
     const PKCS1 = 1, PSS = 6;
@@ -445,6 +479,6 @@
       signature = bytesOf(signature, "signature", ANY);
       return once(algorithm, data, read(key, false, true), manner, signature, callback);
     }
-    return { createPrivateKey, createPublicKey, generateKey, generateKeySync, generateKeyPair, generateKeyPairSync, signOneShot, verifyOneShot, Sign, Verify };
+    return { createPrivateKey, createPublicKey, generateKey, generateKeySync, generateKeyPair, generateKeyPairSync, publicEncrypt, privateDecrypt, signOneShot, verifyOneShot, Sign, Verify };
   };
 })

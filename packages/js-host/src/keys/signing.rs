@@ -2,14 +2,10 @@
 
 use digest::Digest as _;
 use ed25519_dalek::Signer as _;
-use md5::Md5;
 use p256::ecdsa::signature::hazmat::{PrehashSigner as _, PrehashVerifier as _};
 use rsa::rand_core::TryCryptoRng;
 use rsa::traits::{PublicKeyParts, SignatureScheme};
 use rsa::{Pkcs1v15Sign, Pss};
-use sha1::Sha1;
-use sha2::{Sha224, Sha256, Sha384, Sha512, Sha512_224, Sha512_256};
-use sha3::{Sha3_224, Sha3_256, Sha3_384, Sha3_512};
 
 use super::{Fault, Key, Private, Public, Result, unsupported, with_curve};
 use crate::digests::Hash;
@@ -58,20 +54,21 @@ pub struct Manner {
 /// `$body` with `$D` as the type of the hash, if RSA signs with it.
 macro_rules! with_hash {
     ($hash:expr, $D:ident => $body:expr) => {
-        with_hash!(@ $hash, $D, $body; Md5 = Md5, Sha1 = Sha1, Sha224 = Sha224, Sha256 = Sha256,
-            Sha384 = Sha384, Sha512 = Sha512, Sha512Of224 = Sha512_224, Sha512Of256 = Sha512_256,
-            Sha3Of224 = Sha3_224, Sha3Of256 = Sha3_256, Sha3Of384 = Sha3_384, Sha3Of512 = Sha3_512)
+        with_hash!(@ $hash, $D, $body; Md5 = md5::Md5, Sha1 = sha1::Sha1, Sha224 = sha2::Sha224, Sha256 = sha2::Sha256,
+            Sha384 = sha2::Sha384, Sha512 = sha2::Sha512, Sha512Of224 = sha2::Sha512_224, Sha512Of256 = sha2::Sha512_256,
+            Sha3Of224 = sha3::Sha3_224, Sha3Of256 = sha3::Sha3_256, Sha3Of384 = sha3::Sha3_384, Sha3Of512 = sha3::Sha3_512)
     };
     (@ $hash:expr, $D:ident, $body:expr; $($name:ident = $type:ty),*) => {
         match $hash {
-            $(Hash::$name => {
+            $($crate::digests::Hash::$name => {
                 type $D = $type;
                 $body
             })*
-            _ => Err(Fault::OtherDigest),
+            _ => Err($crate::keys::Fault::OtherDigest),
         }
     };
 }
+pub(super) use with_hash;
 
 /// How long the salt may be: what is left beside the hash in a number with one bit less than the
 /// key.
