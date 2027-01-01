@@ -378,3 +378,71 @@ node node 0 true PerformanceNodeTiming true name,entryType,startTime,duration,no
 true true true -1 0 []
 true -1 true
 true true
+### a session that counts what runs
+const { Session } = require("inspector"), later = require("inspector/promises"), vm = require("vm"), path = require("path"), { pathToFileURL } = require("url");
+const told = (act) => { try { console.log(act()); } catch (e) { console.log(e.name, e.code, e.message); } };
+const session = new Session(), file = path.resolve("counted.js"), { href } = pathToFileURL(file);
+session.connect();
+told(() => session.connect());
+for (const wrong of [[1], ["Profiler.enable", 1], ["Profiler.enable", {}, 1]]) told(() => session.post(...wrong));
+const post = (method, params) => { told(() => session.post(method, params, (...all) => { console.log(method, all.length, all[0]?.code, all[0]?.message, Object.keys(all[1] ?? {})); })); };
+for (const method of ["Nope.x", "constructor", "Profiler.takePreciseCoverage", "Profiler.startPreciseCoverage", "Profiler.stopPreciseCoverage", "Profiler.enable", "Profiler.takePreciseCoverage", "Profiler.stopPreciseCoverage"]) post(method);
+const take = (what) => { session.post("Profiler.takePreciseCoverage", (error, { result, timestamp }) => { console.log(what, typeof timestamp, JSON.stringify(result.filter(({ url }) => url === href).map(({ functions }) => functions))); }); };
+const load = (text) => new vm.Script(text, { filename: file }).runInThisContext();
+session.post("Profiler.startPreciseCoverage", { callCount: true, detailed: true });
+const counted = load("(() => { function counted(a) { return a ? 1 : 2; } function other() {} counted(1); counted(1); return counted; })()");
+take("first");
+take("nothing new");
+counted(0);
+take("another");
+session.post("Profiler.stopPreciseCoverage");
+post("Profiler.takePreciseCoverage");
+session.disconnect();
+session.disconnect();
+told(() => session.post("Profiler.enable"));
+session.connect();
+post("Profiler.startPreciseCoverage");
+session.post("Profiler.enable");
+session.post("Profiler.startPreciseCoverage", { callCount: false, detailed: false });
+load("(() => { function once(a) { return a ? 1 : 2; } once(1); once(1); /* other text */ })()");
+take("whether");
+(async () => {
+  const own = new later.Session();
+  await own.post("Profiler.enable").catch(({ code }) => console.log(code));
+  own.connect();
+  console.log(await own.post("Profiler.enable"), Object.keys(await own.post("Profiler.startPreciseCoverage")), own instanceof Session);
+  await own.post("x.y").catch(({ code, message }) => console.log(code, message));
+})();
+---
+Error ERR_INSPECTOR_ALREADY_CONNECTED The inspector session is already connected
+TypeError ERR_INVALID_ARG_TYPE The "method" argument must be of type string. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "params" argument must be of type object. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (1)
+Nope.x 1 ERR_INSPECTOR_COMMAND Inspector error -32601: 'Nope.x' wasn't found []
+undefined
+constructor 1 ERR_INSPECTOR_COMMAND Inspector error -32601: 'constructor' wasn't found []
+undefined
+Profiler.takePreciseCoverage 1 ERR_INSPECTOR_COMMAND Inspector error -32000: Precise coverage has not been started. []
+undefined
+Profiler.startPreciseCoverage 1 ERR_INSPECTOR_COMMAND Inspector error -32000: Profiler is not enabled []
+undefined
+Profiler.stopPreciseCoverage 1 ERR_INSPECTOR_COMMAND Inspector error -32000: Profiler is not enabled []
+undefined
+Profiler.enable 2 undefined undefined []
+undefined
+Profiler.takePreciseCoverage 1 ERR_INSPECTOR_COMMAND Inspector error -32000: Precise coverage has not been started. []
+undefined
+Profiler.stopPreciseCoverage 2 undefined undefined []
+undefined
+first number [[{"functionName":"","ranges":[{"startOffset":0,"endOffset":115,"count":1}],"isBlockCoverage":true},{"functionName":"","ranges":[{"startOffset":1,"endOffset":112,"count":1}],"isBlockCoverage":true},{"functionName":"counted","ranges":[{"startOffset":9,"endOffset":50,"count":2},{"startOffset":44,"endOffset":47,"count":0}],"isBlockCoverage":true},{"functionName":"other","ranges":[{"startOffset":51,"endOffset":70,"count":0}],"isBlockCoverage":false}]]
+nothing new number []
+another number [[{"functionName":"counted","ranges":[{"startOffset":9,"endOffset":50,"count":1},{"startOffset":40,"endOffset":43,"count":0}],"isBlockCoverage":true}]]
+Profiler.takePreciseCoverage 1 ERR_INSPECTOR_COMMAND Inspector error -32000: Precise coverage has not been started. []
+undefined
+Error ERR_INSPECTOR_NOT_CONNECTED Session is not connected
+Profiler.startPreciseCoverage 1 ERR_INSPECTOR_COMMAND Inspector error -32000: Profiler is not enabled []
+undefined
+whether number [[{"functionName":"","ranges":[{"startOffset":0,"endOffset":87,"count":1}],"isBlockCoverage":false},{"functionName":"","ranges":[{"startOffset":1,"endOffset":84,"count":1}],"isBlockCoverage":false},{"functionName":"once","ranges":[{"startOffset":9,"endOffset":47,"count":1}],"isBlockCoverage":false}]]
+ERR_INSPECTOR_NOT_CONNECTED
+{} [ 'timestamp' ] true
+ERR_INSPECTOR_COMMAND Inspector error -32601: 'x.y' wasn't found

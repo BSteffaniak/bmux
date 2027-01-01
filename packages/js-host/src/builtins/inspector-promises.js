@@ -5,7 +5,11 @@
   return {
     ...inspector,
     Session: class Session extends inspector.Session {
-      async post() { return super.post(); }
+      post(method, params) {
+        return new Promise((resolve, reject) => {
+          super.post(method, params, (error, answer) => { if (error) reject(error); else resolve(answer); });
+        });
+      }
     },
   };
 })

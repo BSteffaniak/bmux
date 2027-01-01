@@ -332,7 +332,7 @@ fn what_would_act_says_what_is_missing() {
         const repl = require("repl");
         const { HTTPParser, freeParser } = require("_http_common"), { WASI } = require("wasi");
         for (const act of [
-            () => open(), () => new Session().connect(), () => repl.start(), () => new repl.REPLServer(),
+            () => open(), () => repl.start(), () => new repl.REPLServer(),
             () => require("trace_events").createTracing({ categories: ["node"] }).enable(),
             () => new WASI({ version: "preview1" }), () => new HTTPParser(), () => freeParser(),
             () => new (require("_stream_wrap"))(), () => { process.report.reportOnFatalError = true; },
@@ -346,7 +346,6 @@ fn what_would_act_says_what_is_missing() {
     assert_eq!(run.err, "");
     let refused = [
         "inspector.open()",
-        "inspector.Session.connect()",
         "repl.start()",
         "repl.REPLServer()",
         "trace_events.Tracing.enable()",

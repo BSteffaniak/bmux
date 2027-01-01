@@ -68,6 +68,11 @@ impl Counting {
 
     /// Has `rt` count from now on what is in files, of the scripts that it did not compile yet.
     pub fn start(&self, rt: &mut Runtime, directory: PathBuf) {
+        self.count(rt);
+        self.directory.set(Some(directory));
+    }
+
+    fn count(&self, rt: &mut Runtime) {
         if self.counts.replace(true) {
             rt.reset_coverage();
         } else {
@@ -77,7 +82,6 @@ impl Counting {
                 !is_left_out && url_of(name).is_some()
             });
         }
-        self.directory.set(Some(directory));
     }
 
     pub fn directory(&self) -> Option<PathBuf> {
@@ -125,12 +129,10 @@ pub fn url_of(name: &str) -> Option<String> {
 }
 
 impl State {
-    /// Writes the counts since the last time, if there is a directory for them.
-    pub fn write_coverage(&self, rt: &mut Runtime) {
-        let Some(directory) = self.counting.directory.take() else {
-            return;
-        };
+    /// What ran since the last time.
+    fn counted(&self, rt: &mut Runtime) -> Vec<ScriptCoverage> {
         let mut scripts = rt.coverage();
+        rt.reset_coverage();
         let marked = self.counting.marked.borrow();
         for script in &mut scripts {
             if marked.contains(&*script.name) {
@@ -138,7 +140,36 @@ impl State {
             }
         }
         drop(marked);
-        rt.reset_coverage();
+        scripts
+    }
+
+    /// Counts from now on, for a script that takes the counts itself. What ran before is written,
+    /// if it has to.
+    pub fn start_counts(&self, rt: &mut Runtime) {
+        self.write_coverage(rt);
+        self.counting.count(rt);
+    }
+
+    /// What ran since the last time, for the script. Files have it too, if there are any: who
+    /// reads them adds them up.
+    pub fn take_counts(&self, rt: &mut Runtime) -> String {
+        let scripts = self.counted(rt);
+        self.write_counts(&scripts);
+        report(&scripts, &[], self.machine.elapsed().as_secs_f64())
+    }
+
+    /// Writes the counts since the last time, if there is a directory for them.
+    pub fn write_coverage(&self, rt: &mut Runtime) {
+        if self.counting.directory().is_some() {
+            let scripts = self.counted(rt);
+            self.write_counts(&scripts);
+        }
+    }
+
+    fn write_counts(&self, scripts: &[ScriptCoverage]) {
+        let Some(directory) = self.counting.directory.take() else {
+            return;
+        };
         // Files are not to replace each other.
         let time = Duration::try_from_secs_f64(self.machine.wall_ms() / 1000.0);
         let time = time.unwrap_or_default().as_millis();
@@ -151,7 +182,7 @@ impl State {
             worker.map_or(0, |worker| worker.id)
         );
         let maps = self.source_maps_by_url();
-        let text = report(&scripts, &maps, self.machine.elapsed().as_secs_f64());
+        let text = report(scripts, &maps, self.machine.elapsed().as_secs_f64());
         let written = self
             .machine
             .write_whole(&directory.join(name), text.as_bytes());

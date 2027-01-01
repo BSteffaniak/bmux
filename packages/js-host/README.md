@@ -715,8 +715,10 @@ extend. What would really act, also most classes when an object is made, throws
 - **`node:sqlite`** is the one module that is not there (`ERR_UNKNOWN_BUILTIN_MODULE`): programs that
   can do without it try to load it, and take a package such as `better-sqlite3` if that fails.
 - **`inspector`**: `url()` is `undefined`, since no debugger can come. What is told to one
-  (`inspector.console`, `Network`) goes nowhere, as in Node when none is there. `open` and
-  `Session.connect` throw.
+  (`inspector.console`, `Network`) goes nowhere, as in Node when none is there. `open` throws. Of
+  what a `Session` can `post` there is only `Profiler.enable`, `disable`, `startPreciseCoverage`,
+  `takePreciseCoverage` and `stopPreciseCoverage`, for scripts in files that are compiled after the
+  start; the rest is answered as a command that does not exist.
 - **`repl`**: `writer`, `isValidSyntax` and `Recoverable`. `start` throws.
 - **`trace_events`**: no category is enabled, and none can be.
 - **`node:sea`**: `isSea()` is `false`, and there are no assets.

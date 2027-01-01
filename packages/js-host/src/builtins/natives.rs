@@ -453,6 +453,18 @@ fn define_coverage(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
             rt.string_value(&path.to_string_lossy())
         }))
     });
+    // From now on, for a session of `inspector`.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "startCounts", 0, move |rt, _, _| {
+        own.start_counts(rt);
+        Ok(Value::Undefined)
+    });
+    // The counts since the last time, as in a file.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "takeCounts", 0, move |rt, _, _| {
+        let text = own.take_counts(rt);
+        Ok(rt.string_value(&text))
+    });
     // `(directory)`: from now on, for what is loaded from now on.
     let own = Rc::clone(state);
     rt.define_function(natives, "startCoverage", 1, move |rt, _, args| {
