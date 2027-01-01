@@ -3743,6 +3743,39 @@
   const baseHref = () => inheritedBase === null ? locationHref : inheritedBase;
   const entries = [];
   let entryIndex = 0;
+  // How many entries of other documents come before and after them, and whether the host said so
+  // yet.
+  let entriesBefore = 0, entriesAfter = 0;
+  let isPlaced = false;
+  // States longer than this are not kept for when the document is gone.
+  const MAX_SAVED_STATE = 1 << 20;
+  // An entry for `url` after the current one, or in its place. (It scrolls as the current one.)
+  function setEntry(url, state, replace) {
+    const entry = { url, state, isManual: entries[entryIndex].isManual };
+    if (replace) { entries[entryIndex] = entry; return; }
+    entries.splice(entryIndex + 1);
+    entries.push(entry);
+    entryIndex++;
+    entriesAfter = 0;
+  }
+  // The state of an entry. (One that was kept is read when it is asked for.)
+  function entryState(entry) {
+    if (entry.saved) {
+      try { entry.state = W().deserializeMessage(entry.saved); } catch (e) { entry.state = null; }
+      entry.saved = "";
+    }
+    return entry.state;
+  }
+  function savedState(index) {
+    const entry = entries[index];
+    if (!entry) return "";
+    let text = entry.saved || "";
+    if (!text && entry.state !== null) {
+      try { text = W().serializeMessage(entry.state); } catch (e) { /* (It stays with the document.) */ }
+      if (text.length > MAX_SAVED_STATE) text = "";
+    }
+    return (entry.isManual ? "m" : "a") + text;
+  }
   const URL_PUSH = 0, URL_REPLACE = 1, URL_TRAVERSE = 2;
 
   function withoutFragment(href) { const i = href.indexOf("#"); return i < 0 ? href : href.slice(0, i); }
@@ -3758,12 +3791,7 @@
   }
   function navigateFragment(href, replace) {
     const old = locationHref;
-    if (replace) entries[entryIndex] = { url: href, state: null };
-    else {
-      entries.splice(entryIndex + 1);
-      entries.push({ url: href, state: null });
-      entryIndex++;
-    }
+    setEntry(href, null, replace);
     setLocation(href, replace ? URL_REPLACE : URL_PUSH);
     const id = decodeURIComponent(href.slice(href.indexOf("#") + 1));
     if (id) { const target = G.document.getElementById(id); if (target) target.scrollIntoView(); }
@@ -3787,7 +3815,7 @@
     entryIndex = target;
     const entry = entries[target];
     setLocation(entry.url, URL_TRAVERSE);
-    fire(G, new PopStateEvent("popstate", { state: entry.state }));
+    fire(G, new PopStateEvent("popstate", { state: entryState(entry) }));
     if (withoutFragment(old) === withoutFragment(entry.url) && old !== entry.url) queueHashChange(old, entry.url);
   }
 
@@ -3830,9 +3858,16 @@
   Object.defineProperty(G, "location", { get: () => location, set: (v) => navigate(v, false), configurable: false });
 
   const history = {
-    get length() { return entries.length; },
-    get state() { return entries[entryIndex].state; },
-    scrollRestoration: "auto",
+    get length() { return entriesBefore + entries.length + entriesAfter; },
+    get state() { return entryState(entries[entryIndex]); },
+    get scrollRestoration() { return entries[entryIndex].isManual ? "manual" : "auto"; },
+    set scrollRestoration(v) {
+      v = String(v);
+      const entry = entries[entryIndex];
+      if ((v !== "manual" && v !== "auto") || entry.isManual === (v === "manual")) return;
+      entry.isManual = v === "manual";
+      setLocation(locationHref, URL_REPLACE); // (The host keeps it with the entry.)
+    },
     pushState(state, unused, url) { changeHistory(state, url, false); },
     replaceState(state, unused, url) { changeHistory(state, url, true); },
     back() { this.go(-1); },
@@ -3858,12 +3893,7 @@
       }
       href = parsed.href;
     }
-    if (replace) entries[entryIndex] = { url: href, state: serialized };
-    else {
-      entries.splice(entryIndex + 1);
-      entries.push({ url: href, state: serialized });
-      entryIndex++;
-    }
+    setEntry(href, serialized, replace);
     setLocation(href, replace ? URL_REPLACE : URL_PUSH);
   }
   Object.setPrototypeOf(history, kinds.History);
@@ -5414,7 +5444,7 @@
     timeline.unshift(navigationEntry());
     locationHref = H.documentUrl();
     inheritedBase = H.inheritedBase();
-    entries.push({ url: locationHref, state: null });
+    entries.push({ url: locationHref, state: null, isManual: false });
     G.origin = H.frameOrigin();
     defineBridges();
     refreshEvalGuard();
@@ -5585,6 +5615,15 @@
       fire(G, new PageTransitionEvent("pageshow", { persisted: true }));
     }),
     traverse: hostEntry(traverse),
+    savedState,
+    setHistory(before, after, saved, restoresScroll) {
+      entriesBefore = before;
+      entriesAfter = after;
+      // (A document that is come back to has what it kept itself.)
+      if (isPlaced) return;
+      isPlaced = true;
+      Object.assign(entries[0], { saved, isManual: !restoresScroll });
+    },
     nextWake() {
       const timer = timerQueue.length > 0 ? timerQueue[0].at : -1;
       if (!frames.length || pageHidden) return timer;

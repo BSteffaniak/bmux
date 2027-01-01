@@ -2305,6 +2305,23 @@ impl ScriptEngine for QuickJs {
         (self.platform.leave(keep)).map_err(|error| stopped(&error))
     }
 
+    fn saved_states(&mut self) -> Result<Vec<crate::SavedState>, HtmlError> {
+        let states = (self.platform.saved_states()).map_err(|error| stopped(&error))?;
+        Ok(states
+            .into_iter()
+            .map(|(state, restores_scroll)| crate::SavedState {
+                state,
+                restores_scroll,
+            })
+            .collect())
+    }
+
+    fn set_history(&mut self, place: &crate::HistoryPlace) -> Result<(), HtmlError> {
+        let saved = (place.saved.state.as_deref(), place.saved.restores_scroll);
+        (self.platform.set_history(place.before, place.after, saved))
+            .map_err(|error| stopped(&error))
+    }
+
     fn come_back(&mut self) -> Result<(), HtmlError> {
         (self.platform.come_back()).map_err(|error| stopped(&error))
     }

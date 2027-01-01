@@ -26,7 +26,7 @@ use crate::models::{
     RasterImage, ScriptProgress, ScrollGranularity, ScrollRequest, SnapshotOffsets,
     SnapshotRequest, Viewport, WindowEvent,
 };
-use crate::page_history::PageHistory;
+use crate::page_history::{HistoryPlace, PageHistory, SavedState};
 use crate::script::ScriptHooks;
 use crate::seams::{
     DomEvent, EventDetail, IslandContent, PrintSetup, PrintedPage, Rasterizer, ScriptEngine,
@@ -809,6 +809,32 @@ impl Document {
         self.with_page(move |hosted| {
             let engine = hosted.script.as_ref()?;
             catch_unwind(AssertUnwindSafe(|| engine.history_since(changes))).ok()?
+        })
+    }
+
+    /// What the document keeps with each of its entries ([`Self::history_since`]), for when one of
+    /// them has to be loaded again. Empty if it has gone nowhere and keeps nothing.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn saved_states(&self) -> Result<Vec<SavedState>, HtmlError> {
+        self.with_page(|hosted| {
+            hosted
+                .script(|engine| engine.saved_states())
+                .unwrap_or_default()
+        })
+    }
+
+    /// Tell the document where it is in the history of its tab (`history.length`, and the
+    /// `history.state` it starts with): before [`Self::start`], or when the host comes back to it.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn set_history(&self, place: HistoryPlace) -> Result<(), HtmlError> {
+        self.run_as_it_is(move |hosted| {
+            let _ = hosted.script(|engine| engine.set_history(&place));
         })
     }
 

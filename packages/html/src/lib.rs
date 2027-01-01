@@ -127,7 +127,7 @@ pub use document::{Document, Hosted, bound_pixels};
 pub use early::{EarlyLoads, OpenDocument};
 /// The whole-document snapshot request model (`Document::snapshot`).
 pub use models::{SnapshotOffsets, SnapshotRequest, SnapshotText};
-pub use page_history::PageHistory;
+pub use page_history::{HistoryPlace, PageHistory, SavedState};
 pub use raster::{PixelRasterizer, scale_pixels};
 pub use script::{BridgeConfig, ConsoleSink, HostBridge, ScriptHooks, StorageHook};
 pub use seams::{

@@ -1383,6 +1383,25 @@ pub trait ScriptEngine {
         Ok(())
     }
 
+    /// What the document keeps with each of its entries. The default keeps nothing.
+    ///
+    /// # Errors
+    ///
+    /// * The engine stopped.
+    fn saved_states(&mut self) -> Result<Vec<crate::SavedState>, HtmlError> {
+        Ok(Vec::new())
+    }
+
+    /// Where the document is in the history of its tab. The default has nobody to tell.
+    ///
+    /// # Errors
+    ///
+    /// * The engine stopped.
+    fn set_history(&mut self, place: &crate::HistoryPlace) -> Result<(), HtmlError> {
+        let _ = place;
+        Ok(())
+    }
+
     /// Go `delta` entries in the document's own history. The default has one entry.
     ///
     /// # Errors

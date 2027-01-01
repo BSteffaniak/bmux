@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bmux_html::models::{Activation, CellPoint, InputEvent, PagePolicy, Viewport};
-use bmux_html::{AssetRequest, HtmlEngine};
+use bmux_html::{AssetRequest, HistoryPlace, HtmlEngine, SavedState};
 
 const BASE: &str = "https://app.test/site/";
 
@@ -617,6 +617,38 @@ macro_rules! web_platform_suite {
                 assert!(!document.leave(true).unwrap());
                 let document = load_log("const no = () => {}; addEventListener('unload', no); removeEventListener('unload', no);");
                 assert!(document.leave(true).unwrap());
+            }
+
+            #[test]
+            fn what_a_page_keeps_with_its_history_entries_is_there_when_one_loads_again() {
+                let document = load("<body></body>");
+                let place = HistoryPlace { before: 2, after: 1, ..HistoryPlace::default() };
+                document.set_history(place.clone()).unwrap();
+                assert_eq!(eval(&document, "[history.length, history.state, history.scrollRestoration].join()"), "4,,auto");
+                eval(&document, "history.replaceState({ at: new Date(5) }, ''); history.scrollRestoration = 'nonsense'");
+                let changes = document.history_since(0).unwrap().expect("a change").changes;
+                eval(&document, "history.scrollRestoration = 'manual'; history.scrollRestoration = 'manual'");
+                let changed = document.history_since(changes).unwrap().expect("a change");
+                assert_eq!(changed.changes, changes + 1);
+                eval(&document, "history.pushState(null, '', '#a')");
+                // (What came after it is gone.)
+                assert_eq!(eval(&document, "history.length"), "4");
+                let saved = document.saved_states().unwrap();
+                assert_eq!(saved.len(), 2);
+                assert!(saved[0].state.is_some() && saved[1].state.is_none());
+                assert!(!saved[0].restores_scroll && !saved[1].restores_scroll);
+                // Who comes back to a page that was kept says where it is now, no more.
+                document.set_history(HistoryPlace { after: 5, ..place.clone() }).unwrap();
+                assert_eq!(eval(&document, "[history.length, history.scrollRestoration].join()"), "9,manual");
+
+                let again = load("<body></body>");
+                again.set_history(HistoryPlace { saved: saved[0].clone(), ..place.clone() }).unwrap();
+                assert_eq!(eval(&again, "[history.state.at.getTime(), history.scrollRestoration].join()"), "5,manual");
+                // What nobody can read is no state.
+                let broken = SavedState { state: Some("{".to_string()), restores_scroll: true };
+                let again = load("<body></body>");
+                again.set_history(HistoryPlace { saved: broken, ..place }).unwrap();
+                assert_eq!(eval(&again, "String(history.state)"), "null");
             }
 
             #[test]

@@ -1749,6 +1749,55 @@ impl<E: JsEngine> WebPlatform<E> {
         self.turn(|rt, _| engine_call(rt, "comeBack", Vec::new()).map(|_| ()))
     }
 
+    /// What the page keeps with each of its entries in the session history: its state, serialized,
+    /// and whether the host shows it where it was scrolled to.
+    ///
+    /// # Errors
+    ///
+    /// * Scripts stopped (a bound was exceeded).
+    pub fn saved_states(&mut self) -> Result<Vec<(Option<String>, bool)>, Stopped> {
+        self.turn(|rt, _| {
+            let mut states = Vec::new();
+            loop {
+                #[allow(clippy::cast_precision_loss)] // (A few entries.)
+                let index = rt.number(states.len() as f64);
+                // A letter for how it scrolls, then the state; nothing past the last.
+                let saved = engine_call(rt, "savedState", vec![index])?;
+                let saved = rt.to_string(&saved)?;
+                let Some(state) = saved.get(1..) else {
+                    return Ok(states);
+                };
+                let state = (!state.is_empty()).then(|| state.to_string());
+                states.push((state, !saved.starts_with('m')));
+            }
+        })
+    }
+
+    /// There are `before` entries before those of the page in the session history and `after`
+    /// behind them, and `saved` is what was kept with the one it is loaded for
+    /// ([`Self::saved_states`]).
+    ///
+    /// # Errors
+    ///
+    /// * Scripts stopped (a bound was exceeded).
+    pub fn set_history(
+        &mut self,
+        before: usize,
+        after: usize,
+        (state, restores_scroll): (Option<&str>, bool),
+    ) -> Result<(), Stopped> {
+        self.turn(|rt, _| {
+            #[allow(clippy::cast_precision_loss)] // (A few entries.)
+            let args = vec![
+                rt.number(before as f64),
+                rt.number(after as f64),
+                rt.string(state.unwrap_or_default())?,
+                rt.boolean(restores_scroll),
+            ];
+            engine_call(rt, "setHistory", args).map(|_| ())
+        })
+    }
+
     /// Go `delta` entries in the history of the page's document.
     ///
     /// # Errors

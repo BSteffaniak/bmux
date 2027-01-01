@@ -13,8 +13,38 @@ pub struct PageHistory {
     pub index: usize,
     /// How often an entry was added, which ends what came after it, other documents included.
     pub pushes: u64,
-    /// How often any of this changed.
+    /// How often any of this changed, or what the document keeps with an entry ([`SavedState`]).
     pub changes: u64,
+}
+
+/// What a document keeps with one of its entries, which the host gives back when it loads the
+/// entry again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedState {
+    /// `history.state`, serialized; `None` for `null`, and for what cannot be.
+    pub state: Option<String>,
+    /// Whether the host shows the entry where it was scrolled to (`history.scrollRestoration`).
+    pub restores_scroll: bool,
+}
+
+impl Default for SavedState {
+    fn default() -> Self {
+        Self {
+            state: None,
+            restores_scroll: true,
+        }
+    }
+}
+
+/// Where a document is in the history of its tab.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryPlace {
+    /// How many entries there are before those of the document.
+    pub before: usize,
+    /// How many come after them.
+    pub after: usize,
+    /// What was kept with the entry that the document is loaded for.
+    pub saved: SavedState,
 }
 
 impl PageHistory {
