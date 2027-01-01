@@ -34,11 +34,12 @@ struct Use {
 
 impl Use {
     /// What the run's process number `serial` uses in this `second`.
+    #[allow(clippy::cast_possible_truncation)] // At most 100.
     const fn of(serial: u64, second: u64) -> Self {
         let mixed = (serial << 32 ^ second).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mixed = mixed ^ (mixed >> 29);
         // Most do little; one in eight keeps a processor busy.
-        let most = if mixed & 7 == 0 { 101 } else { 4 };
+        let most = if mixed.trailing_zeros() >= 3 { 101 } else { 4 };
         Self {
             cpu: ((mixed >> 8) % most) as u16,
             memory: (1 + (mixed >> 20) % 64) * MIB,

@@ -1915,6 +1915,9 @@ mod tests {
         const GUARD: Duration = bmux_test_support::wait::HANG_GUARD;
         // Several of the header's intervals below.
         const PERIODS: Duration = Duration::from_millis(3_000);
+        // A longer step may pass the deadlines below before the sampler ran.
+        #[cfg(feature = "simulator")]
+        switchy_time::simulator::set_step_multiplier(1);
         let watching =
             |watched: Vec<switchy_uuid::Uuid>, unwatched| Watching { watched, unwatched };
         let client = switchy_uuid::Uuid::from_u128(7);
@@ -2034,6 +2037,7 @@ mod tests {
     /// descendant's.
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(feature = "simulator", ignore = "measures a real process tree")]
     fn consecutive_samples_measure_live_pane_process_tree() {
         use std::os::unix::process::CommandExt as _;
         let child = std::process::Command::new("/bin/sh")

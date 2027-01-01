@@ -306,6 +306,7 @@ async fn metrics_flow(mode: Mode) -> author::Result<()> {
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg_attr(feature = "simulator", ignore = "measures this process, a real one")]
 async fn metrics_reach_the_header_channel_in_both_modes() {
     both_modes(metrics_flow).await.unwrap();
 }

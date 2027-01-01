@@ -308,6 +308,7 @@ fn store(saved: &Path, computers: &[Computer]) -> std::io::Result<()> {
     switchy_fs::sync::rename(new, saved)
 }
 
-#[cfg(all(test, unix))]
+// They run real programs, which simulator builds have none of.
+#[cfg(all(test, unix, not(feature = "simulator")))]
 #[path = "ssh_tests.rs"]
 mod tests;

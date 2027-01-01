@@ -259,6 +259,7 @@ pub async fn pair(
     .await
 }
 
-#[cfg(all(test, unix))]
+// They run real programs, which simulator builds have none of.
+#[cfg(all(test, unix, not(feature = "simulator")))]
 #[path = "setup_tests.rs"]
 mod tests;

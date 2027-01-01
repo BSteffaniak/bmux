@@ -293,6 +293,7 @@ fn unix_seconds(time: &str) -> Option<u64> {
     Some(days * 86_400 + hours * 3_600 + minutes * 60 + seconds)
 }
 
-#[cfg(all(test, unix))]
+// They run real programs, which simulator builds have none of.
+#[cfg(all(test, unix, not(feature = "simulator")))]
 #[path = "boat_tests.rs"]
 mod tests;
