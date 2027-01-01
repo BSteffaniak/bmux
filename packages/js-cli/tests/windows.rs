@@ -16,12 +16,15 @@ fn run(code: &str) -> String {
         .concat()
 }
 
-/// `variables.txt` holds a script and what Node 22 prints for it.
+/// `variables.txt` holds a script and what Node 22 prints for it where the system says `Path`.
 #[test]
 fn variables_have_names_of_any_case() {
     let all = include_str!("variables.txt").replace("\r\n", "\n");
     let (code, expected) = all.split_once("---\n").unwrap();
-    assert_eq!(run(code), expected);
+    // (Started from some shells, it is `PATH`.)
+    let path = std::env::vars().find(|(name, _)| name.eq_ignore_ascii_case("path"));
+    let path = format!("\"{}\"", path.unwrap().0);
+    assert_eq!(run(code), expected.replace("\"Path\"", &path));
 }
 
 #[test]
