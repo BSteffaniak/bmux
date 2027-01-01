@@ -190,15 +190,15 @@ all others, so its scripts get that.
 **If npm, npx, yarn or pnpm is not installed**, scripts that call it still find
 one, last in `PATH`. It is `bmux js`, too, and does this:
 
-| Called                                                  | Does                                         |
-| ------------------------------------------------------- | -------------------------------------------- |
-| `npm run NAME`, `npm test`, `start`, `stop`, `restart`  | runs the script, as `bmux js run NAME`       |
-| `yarn NAME`, `pnpm NAME`, both with `run`               | the same; also a command, as the next        |
-| `npx NAME`, `npm exec NAME`, `yarn exec`, `pnpm exec`   | runs a command that is in `node_modules/.bin` |
-| `-w NAME` and `--workspaces` of `npm`                    | runs it in workspaces, as above              |
-| `yarn workspace NAME`, `yarn workspaces run`            | the same; it ends with the first that fails  |
-| `pnpm -r`, `pnpm --filter NAME`, `pnpm -w`              | the same for those in `pnpm-workspace.yaml`  |
-| `npm ci`, `npm install` without packages                | `bmux js install`, if there is a lock file   |
+| Called                                                 | Does                                          |
+| ------------------------------------------------------ | --------------------------------------------- |
+| `npm run NAME`, `npm test`, `start`, `stop`, `restart` | runs the script, as `bmux js run NAME`        |
+| `yarn NAME`, `pnpm NAME`, both with `run`              | the same; also a command, as the next         |
+| `npx NAME`, `npm exec NAME`, `yarn exec`, `pnpm exec`  | runs a command that is in `node_modules/.bin` |
+| `-w NAME` and `--workspaces` of `npm`                  | runs it in workspaces, as above               |
+| `yarn workspace NAME`, `yarn workspaces run`           | the same; it ends with the first that fails   |
+| `pnpm -r`, `pnpm --filter NAME`, `pnpm -w`             | the same for those in `pnpm-workspace.yaml`   |
+| `npm ci`, `npm install` without packages               | `bmux js install`, if there is a lock file    |
 
 Of the options there are `--silent`, `--if-present`, those of `npx` that say
 whether to ask, and for `npm ci` `--omit=KIND` and `--ignore-scripts`. All else,

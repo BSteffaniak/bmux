@@ -719,14 +719,14 @@ only what `Permissions` lists. [`bmux js`](../js-cli/README.md#access) has
 options and settings for it. The names and errors are those of Node's permission
 model.
 
-| Permission      | Needed for                                                                   |
-| --------------- | ---------------------------------------------------------------------------- |
-| `read`          | `require`, `import`, `process.loadEnvFile`, `process.chdir`, what `fs` reads |
-| `write`         | what `fs` changes                                                            |
+| Permission      | Needed for                                                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `read`          | `require`, `import`, `process.loadEnvFile`, `process.chdir`, what `fs` reads                                                         |
+| `write`         | what `fs` changes                                                                                                                    |
 | `network`       | `fetch`, `WebSocket`, connections of `net` and `http`, sending with `dgram`, asking for names (`localhost` is free for `dns.lookup`) |
-| `listen`        | servers of `net` and `http`, `bind` of `dgram`: each port, or all            |
-| `child_process` | programs of `child_process`, `process.kill` of others, `os.setPriority`      |
-| `worker`        | `Worker` of `worker_threads`                                                |
+| `listen`        | servers of `net` and `http`, `bind` of `dgram`: each port, or all                                                                    |
+| `child_process` | programs of `child_process`, `process.kill` of others, `os.setPriority`                                                              |
+| `worker`        | `Worker` of `worker_threads`                                                                                                         |
 
 - **Datagrams** (`dgram`) need `network` to be sent, also as an answer: anybody can write another's address
   on what they send. `bind` needs `listen` for its port, and for all ports if the system picks it.
