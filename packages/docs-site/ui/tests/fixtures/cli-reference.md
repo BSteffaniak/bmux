@@ -517,6 +517,7 @@ Shaders that a bterm window draws over its content
 
 - `list` — List built-in shaders, the ones in the configuration's `shaders` directory, and whether they work
 - `check` — Read, check and translate shaders without a window; fails when one of them is broken
+- `bench` — Measure how long the GPU takes for a shader, still, while typing and while scrolling
 
 #### `bmux shaders list`
 
@@ -547,6 +548,27 @@ Read, check and translate shaders without a window; fails when one of them is br
 | Flag | Description | Values | Default |
 |------|-------------|--------|---------|
 | `--json` | Print the findings as JSON | `true`, `false` |  |
+
+#### `bmux shaders bench`
+
+Measure how long the GPU takes for a shader, still, while typing and while scrolling
+
+**Usage:** `bmux shaders bench <SHADER> [PRESETS] [OPTIONS]`
+
+**Arguments:**
+
+| Name | Description | Required |
+|------|-------------|----------|
+| `shader` | A shader file, a directory with a shader.toml, or the name of an installed shader | yes |
+| `presets` | Presets to measure; every one, when left out | no |
+
+**Options:**
+
+| Flag | Description | Values | Default |
+|------|-------------|--------|---------|
+| `--size` | Size of the window in pixels, such as 3840x2160; may be given more than once | repeatable |  |
+| `--passes` | Also print the time of each pass | `true`, `false` |  |
+| `--lighter` | As it is drawn after "Make it lighter" | `true`, `false` |  |
 
 ### `bmux terminal`
 
