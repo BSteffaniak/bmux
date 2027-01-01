@@ -53,7 +53,8 @@ jobs:
     name: Analyze Changes
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.analyze.outputs.matrix }}
+      matrix: ${{ steps.matrices.outputs.matrix }}
+      matrix-more: ${{ steps.matrices.outputs.matrix-more }}
       has-changes: ${{ steps.analyze.outputs.has-changes }}
       reasoning: ${{ steps.analyze.outputs.reasoning }}
       randomization-seed: ${{ steps.seed.outputs.value }}
@@ -81,15 +82,16 @@ jobs:
 
       - name: Analyze changes and generate comprehensive matrix
         id: analyze
-        uses: MoosicBox/MoosicBox/.github/actions/clippier@5944f62e637d5938e9e3dbd6aa39c1aef944fb3c
+        uses: MoosicBox/MoosicBox/.github/actions/clippier@4459d2d7f91ce5af2dc15de06c01ca3ad0081554
         with:
-          clippier-version: da5e373bf68f141a8689b3b51fb9d8a07062d3e6
+          clippier-version: 4459d2d7f91ce5af2dc15de06c01ca3ad0081554
           command: features
           workspace-path: .
 
           packages: ${{ github.event.inputs.packages }}
           chunked: 15
-          max-parallel: 256
+          # Every package keeps all of its features, whatever number of jobs that takes.
+          shard-matrix: true
           spread: true
           randomize: true
           seed: ${{ steps.seed.outputs.value }}
@@ -139,6 +141,23 @@ jobs:
           summary-show-trigger: true
           summary-show-jobs-details: true
           summary-include-seed: true
+
+      # GitHub starts at most 256 jobs from one matrix: build-more has those beyond.
+      # The plan wraps each package as a case; the build steps take the package itself.
+      - name: Divide the package jobs between the build matrices
+        id: matrices
+        run: |
+          jobs="$(jq -c '[.[].cases[].package]' "$RUNNER_TEMP/clippier-plan/jobs.json")"
+          count="$(jq length <<< "$jobs")"
+          echo "$count package jobs"
+          if (( count > 512 )); then
+            echo "::error::$count package jobs: the two build matrices hold 512" >&2
+            exit 1
+          fi
+          {
+            echo "matrix=$(jq -c '.[:256]' <<< "$jobs")"
+            echo "matrix-more=$(jq -c '.[256:]' <<< "$jobs")"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Test release relevance guards with Clippier
         run: PATH="$GITHUB_WORKSPACE/target/release:$PATH" bash scripts/test-live-release-changes.sh
@@ -245,9 +264,9 @@ jobs:
           toolchain: ${{ needs.rust-version.outputs.version }}
 
       - name: Validate feature propagation
-        uses: MoosicBox/MoosicBox/.github/actions/clippier@5944f62e637d5938e9e3dbd6aa39c1aef944fb3c
+        uses: MoosicBox/MoosicBox/.github/actions/clippier@4459d2d7f91ce5af2dc15de06c01ca3ad0081554
         with:
-          clippier-version: da5e373bf68f141a8689b3b51fb9d8a07062d3e6
+          clippier-version: 4459d2d7f91ce5af2dc15de06c01ca3ad0081554
           command: validate-feature-propagation
           workspace-path: .
           skip-on-no-changes: false
@@ -803,9 +822,9 @@ jobs:
         run: cargo nextest run -p bmux_cli --test remote_access --no-fail-fast --run-ignored ignored-only
 
   build:
-    name: ${{ matrix.package.name }}${{ matrix.package.hasMultipleOs && format(' {0}', matrix.package.osEmoji) || '' }}${{ matrix.package.osCount > 1 && format(' {0}', matrix.package.osIndex) || '' }}
-    runs-on: ${{ matrix.package.os }}
-    needs: [rust-version, determine-affected-packages, build-cargo-machete]
+    name: &build-name ${{ matrix.package.name }}${{ matrix.package.hasMultipleOs && format(' {0}', matrix.package.osEmoji) || '' }}${{ matrix.package.osCount > 1 && format(' {0}', matrix.package.osIndex) || '' }}
+    runs-on: &build-os ${{ matrix.package.os }}
+    needs: &build-needs [rust-version, determine-affected-packages, build-cargo-machete]
     if: ${{ needs.determine-affected-packages.outputs.has-changes == 'true' }}
     strategy:
       fail-fast: false
@@ -817,20 +836,20 @@ jobs:
     # bmux_cli on Linux and Windows: with every bundled plugin in each of its hundred test
     # programs they filled the disk within one feature set, and Windows ran out of memory.
     # Panics still say where they are.
-    env:
+    env: &build-env
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "${{ matrix.package.name == 'cli' && matrix.package.os != 'macos-latest' && '0' || 'line-tables-only' }}"
       CARGO_PROFILE_TEST_DEBUG: "${{ matrix.package.name == 'cli' && matrix.package.os != 'macos-latest' && '0' || 'line-tables-only' }}"
       # Minutes long, and the same with each feature set: Remote Access Acceptance runs it once.
       BMUX_FIVE_VOTERS: "skip"
 
-    steps:
+    steps: &build-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup CI environment
-        uses: MoosicBox/MoosicBox/.github/actions/clippier@5944f62e637d5938e9e3dbd6aa39c1aef944fb3c
+        uses: MoosicBox/MoosicBox/.github/actions/clippier@4459d2d7f91ce5af2dc15de06c01ca3ad0081554
         with:
-          clippier-version: da5e373bf68f141a8689b3b51fb9d8a07062d3e6
+          clippier-version: 4459d2d7f91ce5af2dc15de06c01ca3ad0081554
           command: setup
           package-json: ${{ toJson(matrix.package) }}
           skip-checkout: "true"
@@ -864,9 +883,9 @@ jobs:
 
       - name: Test suite for ${{ matrix.package.name }}
         id: test-suite
-        uses: MoosicBox/MoosicBox/.github/actions/clippier@5944f62e637d5938e9e3dbd6aa39c1aef944fb3c
+        uses: MoosicBox/MoosicBox/.github/actions/clippier@4459d2d7f91ce5af2dc15de06c01ca3ad0081554
         with:
-          clippier-version: da5e373bf68f141a8689b3b51fb9d8a07062d3e6
+          clippier-version: 4459d2d7f91ce5af2dc15de06c01ca3ad0081554
           command: run-matrix
           run-matrix-package-json: ${{ toJson(matrix.package) }}
           run-matrix-steps: |
@@ -988,10 +1007,23 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
 
+  # The package jobs beyond the 256 of build's matrix: only a run of nearly all packages has any.
+  build-more:
+    name: *build-name
+    runs-on: *build-os
+    needs: *build-needs
+    if: ${{ needs.determine-affected-packages.outputs.has-changes == 'true' && needs.determine-affected-packages.outputs.matrix-more != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJson(needs.determine-affected-packages.outputs.matrix-more) }}
+    env: *build-env
+    steps: *build-steps
+
   generate-failures-summary:
     name: Generate Workflow Failures Summary
     runs-on: ubuntu-latest
-    needs: [rust-version, determine-affected-packages, build-cargo-machete, build, cargo-deny, feature-inventory, validate-feature-propagation, plugin-runtime-perf-gates, render-metrics, sandbox-bundle-regression, remote-access, plugin-both-modes, plugin-bench]
+    needs: [rust-version, determine-affected-packages, build-cargo-machete, build, build-more, cargo-deny, feature-inventory, validate-feature-propagation, plugin-runtime-perf-gates, render-metrics, sandbox-bundle-regression, remote-access, plugin-both-modes, plugin-bench]
     if: always()
 
     steps:
@@ -1031,9 +1063,9 @@ jobs:
       - name: Generate workflow-wide failures summary
         if: steps.test-artifacts.outputs.present == 'true'
         id: failures-summary
-        uses: MoosicBox/MoosicBox/.github/actions/clippier@5944f62e637d5938e9e3dbd6aa39c1aef944fb3c
+        uses: MoosicBox/MoosicBox/.github/actions/clippier@4459d2d7f91ce5af2dc15de06c01ca3ad0081554
         with:
-          clippier-version: da5e373bf68f141a8689b3b51fb9d8a07062d3e6
+          clippier-version: 4459d2d7f91ce5af2dc15de06c01ca3ad0081554
           command: report
           run-matrix-working-directory: ./failure-data
           run-matrix-summary-auto-expand: never
