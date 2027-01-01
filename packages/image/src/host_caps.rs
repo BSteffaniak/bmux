@@ -6,6 +6,11 @@
 
 use crate::model::ImageProtocol;
 
+/// What Kitty, Ghostty and WezTerm are given of Kitty images on one screen. Each keeps 320 MB
+/// (Ghostty's `image-storage-limit` can change it) and then gives up images as it likes: a little
+/// less leaves the choice to the compositor, which knows what it will show again.
+const KNOWN_KITTY_STORAGE: usize = 300_000_000;
+
 /// Detected host terminal image capabilities.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostImageCapabilities {
@@ -19,6 +24,9 @@ pub struct HostImageCapabilities {
     pub max_pixel_width: Option<u32>,
     /// Maximum image height in pixels (if reported by the terminal).
     pub max_pixel_height: Option<u32>,
+    /// Most bytes of decoded Kitty images to leave with the terminal on one screen, if it is
+    /// known what it keeps.
+    pub kitty_storage: Option<usize>,
     /// Cell dimensions in pixels (width, height). (0, 0) = unknown.
     pub cell_pixel_width: u16,
     pub cell_pixel_height: u16,
@@ -129,10 +137,12 @@ pub fn detect_from_env() -> HostImageCapabilities {
         "wezterm" => {
             caps.sixel = true;
             caps.kitty_graphics = true;
+            caps.kitty_storage = Some(KNOWN_KITTY_STORAGE);
             caps.iterm2_inline = true;
         }
         "ghostty" => {
             caps.kitty_graphics = true;
+            caps.kitty_storage = Some(KNOWN_KITTY_STORAGE);
         }
         _ => {}
     }
@@ -146,6 +156,7 @@ pub fn detect_from_env() -> HostImageCapabilities {
     let term_normalized = term.to_ascii_lowercase();
     if term_normalized.contains("kitty") || term_normalized.contains("ghostty") {
         caps.kitty_graphics = true;
+        caps.kitty_storage = Some(KNOWN_KITTY_STORAGE);
     }
 
     // foot terminal

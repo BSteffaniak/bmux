@@ -23,7 +23,11 @@ When a program running inside a bmux pane emits image escape sequences, bmux:
 4. **Tracks changes** -- when images scroll, move, or are removed, the registry updates automatically
 
 Kitty graphics programs are answered as Kitty answers them (`OK` or an error,
-unless they ask for quiet), so a program probing for support finds it. Images
+unless they ask for quiet), so a program probing for support finds it. Only
+while every terminal attached to the session is known to show no images does a
+probe (`a=q`) go unanswered, as in a terminal without Kitty graphics, so that
+the program can use text instead. With no terminal attached, or one that has not
+said yet, the probe is answered. Images
 may be sent inline, zlib-compressed, or through a file, a temporary file
 (deleted
 once read) or, on Linux, a shared memory object; transmit-and-display (`a=T`)
@@ -447,9 +451,13 @@ started with.
    if it asked for one. Parts of a larger PNG (a source rectangle) are shown, up
    to 10,000x10,000 pixels in all, as in Kitty.
 4. Look for "image not shown" in the client's log: it says why an image was left
-   out. In a terminal with Kitty graphics, the pictures on screen may take 64 MiB
-   together (width x height x 4, plus the file): two of 3840x2160 if their files
-   are small, otherwise one.
+   out. In Kitty, Ghostty and WezTerm, which keep 320 MB of pictures for each
+   screen, the pictures on screen may take 300 MB together (width x height x 4):
+   nine of 3840x2160. Another terminal with Kitty graphics, bmux itself included,
+   gets 64 MiB (width x height x 4, plus the file): two of 3840x2160 if their
+   files are small, otherwise one. When a new picture needs room, those not on
+   screen go first, the longest unseen before the others. If the ones on screen
+   do not fit together, the lowest in the stack are left out.
 
 ### Images appearing in wrong positions after split/zoom
 

@@ -135,9 +135,7 @@ impl KittyHostState {
             return Ok(());
         };
         end(out, transfer.host_id)?;
-        self.resources.remove(&transfer.content_id);
-        self.content_bytes.remove(&transfer.content_id);
-        self.residency.remove(transfer.content_id);
+        self.forget_content(transfer.content_id);
         self.transmitted.retain(|_, host| *host != transfer.host_id);
         Ok(())
     }

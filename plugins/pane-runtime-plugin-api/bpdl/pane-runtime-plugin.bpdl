@@ -1404,6 +1404,17 @@ interface attach-client-restrictions-v1 {
         -> result<u8, attach-runtime-commands.attach-command-error>;
 }
 
+// What a client connection shows of the panes' images. A program that asks its
+// pane for Kitty graphics gets no answer, as from a terminal without them,
+// while every client attached to its session has reported that it shows none.
+// A client that has reported nothing (yet) may show them.
+@capability(ATTACH_RUNTIME_WRITE)
+@access(observe)
+interface attach-client-images-v1 {
+    command report-images(shown: bool)
+        -> result<unit, attach-runtime-commands.attach-command-error>;
+}
+
 // Detach attached clients of the caller's principal: `bmux detach` ends the
 // attachment of the terminal a person looks at, not its own connection.
 @capability(ATTACH_RUNTIME_WRITE)
@@ -2508,6 +2519,7 @@ world pane-runtime {
     provide attach-viewport-owner-v1;
     provide attach-terminal-colors-v1;
     provide attach-client-restrictions-v1;
+    provide attach-client-images-v1;
     provide attach-detach-clients-v1;
     provide attach-runtime-state;
     provide attach-paced-frames-v1;

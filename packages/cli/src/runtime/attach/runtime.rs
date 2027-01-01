@@ -220,6 +220,12 @@ pub trait AttachTerminal: Write {
     ))]
     fn detect_image_capabilities(&mut self) -> bmux_image::host_caps::HostImageCapabilities;
 
+    /// Whether this host shows images only as [`Self::detect_image_capabilities`] says. A native
+    /// renderer shows them whatever that says; a playbook's screen counts as unknown.
+    fn shows_only_detected_images(&self) -> bool {
+        false
+    }
+
     /// Probe whether the host terminal supports left/right margin mode
     /// (`DECLRMM` / `DECSLRM`) via `DECRQM`.
     ///
@@ -375,6 +381,12 @@ trait AttachHost {
     ))]
     fn detect_image_capabilities(&mut self) -> bmux_image::host_caps::HostImageCapabilities;
 
+    /// Whether this host shows images only as [`Self::detect_image_capabilities`] says. A native
+    /// renderer shows them whatever that says; a playbook's screen counts as unknown.
+    fn shows_only_detected_images(&self) -> bool {
+        false
+    }
+
     fn detect_left_right_margins(&mut self) -> Option<bool> {
         None
     }
@@ -481,6 +493,9 @@ impl<T: AttachTerminal + ?Sized> AttachHost for TerminalAttachHost<'_, T> {
     ))]
     fn detect_image_capabilities(&mut self) -> bmux_image::host_caps::HostImageCapabilities {
         self.0.detect_image_capabilities()
+    }
+    fn shows_only_detected_images(&self) -> bool {
+        self.0.shows_only_detected_images()
     }
     fn detect_left_right_margins(&mut self) -> Option<bool> {
         self.0.detect_left_right_margins()
@@ -2376,6 +2391,37 @@ impl AttachTerminal for HeadlessAttachTerminal {
     }
 }
 
+/// Tell the server when this client shows no images, so that programs asking for Kitty graphics
+/// where nobody would see them fall back to text. Saying nothing means that it may show them. In
+/// the background: attaching does not wait for it, and a server without the command goes on as
+/// before.
+fn report_if_no_images_show(only_detected: bool, view_state: &AttachViewState) {
+    #[cfg(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    ))]
+    let shown = view_state.image_config.enabled && view_state.host_image_caps.any_supported();
+    #[cfg(not(any(
+        feature = "image-sixel",
+        feature = "image-kitty",
+        feature = "image-iterm2"
+    )))]
+    let shown = false;
+    if shown || !only_detected || view_state.observation_only {
+        return;
+    }
+    let Some(mut services) = view_state.async_services.clone() else {
+        return;
+    };
+    switchy_async::task::spawn(async move {
+        if let Err(error) = crate::pane_runtime_client::report_no_attach_images(&mut services).await
+        {
+            switchy_log::debug!(%error, "attach.image.report_failed");
+        }
+    });
+}
+
 /// The limits for the images written to the host terminal.
 #[cfg(any(
     feature = "image-sixel",
@@ -2586,6 +2632,10 @@ impl AttachTerminal for RealAttachTerminal {
         caps.cell_pixel_height = cph;
         fill_missing_image_cell_pixels(&mut caps);
         caps
+    }
+
+    fn shows_only_detected_images(&self) -> bool {
+        true
     }
 
     fn detect_left_right_margins(&mut self) -> Option<bool> {
@@ -8947,6 +8997,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
         // The presenter's image compositor writes each frame's image scene with these.
         view_state.image_config = host_image_config(&attach_config.behavior.images);
     }
+    report_if_no_images_show(terminal.shows_only_detected_images(), &view_state);
 
     // Resolve host left/right margin mode (DECLRMM / DECSLRM) from startup
     // DECRQM probing, falling back to the conservative environment heuristic.
@@ -11611,6 +11662,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
     if let Some(services) = &view_state.async_services {
         terminal.services_ready(services);
     }
+    report_if_no_images_show(terminal.shows_only_detected_images(), &view_state);
     let paste_lost = view_state.clipboard_work.give_up_paste();
     let _ = view_state.clipboard_work.release();
     let notice = view_state
@@ -30560,6 +30612,86 @@ mod tests {
             .image_execution_incarnations
             .insert(pane, Uuid::from_u128(2));
         assert_eq!(shown(&mut state), [] as [&str; 0]);
+    }
+
+    /// More pictures replaced than are checked at the same time: each old one stays until its
+    /// own successor can be shown, also while that waits for its turn, and the pane is to be
+    /// drawn again as they come.
+    #[cfg(feature = "image-kitty")]
+    #[switchy_async::test]
+    async fn pictures_that_wait_for_their_turn_leave_no_gap() {
+        use bmux_attach_image_protocol::AttachPaneImage;
+
+        const PICTURES: u16 = 7;
+        let (session, pane) = (Uuid::new_v4(), Uuid::from_u128(1));
+        let mut state = AttachViewState::new(bmux_client::AttachOpenInfo {
+            session_id: session,
+            context_id: None,
+            can_write: true,
+        });
+        let layout = retry_test_layout(&mut state, pane, session);
+        // Each has more pixels than are checked within a frame, and cells of its own.
+        let large = |id: u16| AttachPaneImage {
+            id: id.into(),
+            protocol: bmux_attach_image_protocol::AttachImageProtocol::KittyGraphics,
+            raw_data: bmux_raster::encode_png(
+                600,
+                600,
+                3,
+                &vec![u8::try_from(id).unwrap(); 600 * 600 * 3],
+            )
+            .unwrap()
+            .into(),
+            compression: bmux_attach_image_protocol::CompressionId::None,
+            position_row: 2,
+            position_col: 2 + id % 10 * 8,
+            cell_rows: 2,
+            cell_cols: 4,
+            pixel_width: 600,
+            pixel_height: 600,
+        };
+        let shown = |state: &mut AttachViewState| -> Vec<u16> {
+            let mut payloads = std::mem::take(&mut state.pane_image_payloads);
+            let placements =
+                payloads.placements(state, &layout, bmux_tui::geometry::Rect::new(0, 0, 80, 24));
+            state.pane_image_payloads = payloads;
+            placements
+                .iter()
+                .map(|image| image.key.as_str().rsplit(':').next().unwrap())
+                .map(|id| id.parse().unwrap())
+                .collect()
+        };
+        state.host_image_caps.kitty_graphics = true;
+        state.dirty.mark_full_frame(AttachDirtySource::ManualRedraw);
+        render_late_image_frame(&mut state, &layout);
+        let ready = state.pane_image_payloads.ready();
+
+        let old: Vec<_> = (0..PICTURES).collect();
+        let new: Vec<_> = (10..10 + PICTURES).collect();
+        state
+            .pane_images
+            .insert(pane, old.iter().map(|id| large(*id)).collect());
+        while shown(&mut state) != old {
+            ready.notified().await;
+        }
+        state
+            .pane_images
+            .insert(pane, new.iter().map(|id| large(*id)).collect());
+        assert_eq!(shown(&mut state), old);
+        let mut drawn_for = Vec::new();
+        loop {
+            let now = shown(&mut state);
+            let places: Vec<_> = now.iter().map(|id| id % 10).collect();
+            assert_eq!(places, old, "none is missing: {now:?}");
+            assert_eq!(state.pane_image_payloads.stood_in(pane), now != new);
+            if now == new {
+                break;
+            }
+            ready.notified().await;
+            drawn_for.extend(state.pane_image_payloads.take_decoded());
+        }
+        drawn_for.dedup();
+        assert_eq!(drawn_for, [pane]);
     }
 
     /// A Kitty image stays on the host through frames that do not change it (no deletion, no

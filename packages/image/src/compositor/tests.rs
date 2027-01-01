@@ -312,6 +312,102 @@ fn cancellable_raster_protocols_match_existing_actual_output() {
 }
 
 #[cfg(feature = "kitty")]
+fn host_bytes(host: usize) -> Cost {
+    Cost { host, own: 0 }
+}
+
+/// What the contents on the host take there and here.
+#[cfg(feature = "kitty")]
+fn content_total(state: &KittyHostState) -> usize {
+    state
+        .content_bytes
+        .values()
+        .map(|cost| cost.host + cost.own)
+        .sum()
+}
+
+/// Shows contents `ids` of 33 MB each (3840 x 2160) in a frame of their own, each at a place.
+#[cfg(feature = "kitty")]
+fn show(state: &mut KittyHostState, ids: &[u64]) -> std::io::Result<String> {
+    let mut output = Vec::new();
+    state.begin_frame();
+    for &id in ids {
+        state.reserve_content(&mut output, id, host_bytes(3840 * 2160 * 4))?;
+        let (host, _) = state.get_or_allocate(id)?;
+        state.place(&mut output, (host, id), u16::try_from(id).unwrap(), 0, 1, 1)?;
+    }
+    state.finish_frame(&mut output)?;
+    Ok(String::from_utf8(output).unwrap())
+}
+
+/// A terminal known to keep more gets more than the 64 MiB of an unknown one, and here no more
+/// is kept than for that.
+#[cfg(feature = "kitty")]
+#[test]
+fn a_known_terminal_holds_more_images_than_an_unknown_one() {
+    let nine: Vec<u64> = (1..=9).collect();
+    let mut unknown = KittyHostState::default();
+    show(&mut unknown, &nine[..2]).unwrap();
+    assert!(show(&mut unknown, &nine[..3]).is_err());
+    let mut known = KittyHostState::default();
+    known.set_storage(Some(300_000_000));
+    show(&mut known, &nine).unwrap();
+    assert_eq!(known.resources.len(), 9);
+    assert!(show(&mut known, &(1..=10).collect::<Vec<_>>()).is_err());
+    let sent = Cost {
+        host: OWN_BYTES,
+        own: OWN_BYTES,
+    };
+    known.reset(&mut Vec::new()).unwrap();
+    known.begin_frame();
+    known.reserve_content(&mut Vec::new(), 1, sent).unwrap();
+    known.get_or_allocate(1).unwrap();
+    let more = Cost { host: 4, own: 1 };
+    assert!(known.reserve_content(&mut Vec::new(), 2, more).is_err());
+}
+
+/// Without a placement first, then the one not shown for longest, whatever their ids.
+#[cfg(feature = "kitty")]
+#[test]
+fn images_without_a_placement_leave_the_host_first_then_the_oldest() {
+    let mut state = KittyHostState::default();
+    state.set_storage(Some(100_000_000));
+    show(&mut state, &[3]).unwrap();
+    show(&mut state, &[1]).unwrap();
+    show(&mut state, &[2]).unwrap();
+    // 3 is the oldest, though not the lowest id.
+    let host = state.resources[&3];
+    let output = show(&mut state, &[4]).unwrap();
+    assert!(output.contains(&format!("a=d,d=I,i={host},")));
+    let held = |state: &KittyHostState| state.resources.keys().copied().collect::<Vec<_>>();
+    assert_eq!(held(&state), [1, 2, 4]);
+    // Shown again, 1 is newer than 2. What the last frame shows (5) goes last.
+    show(&mut state, &[1]).unwrap();
+    show(&mut state, &[5]).unwrap();
+    assert_eq!(held(&state), [1, 4, 5]);
+    state.begin_frame();
+    let order = state.oldest_first(state.evictable(None));
+    assert_eq!(order, [4, 1, 5]);
+}
+
+/// An image there is no room for takes nothing from the host that could be shown again.
+#[cfg(feature = "kitty")]
+#[test]
+fn an_image_without_room_removes_nothing() {
+    let mut state = KittyHostState::default();
+    state.set_storage(Some(100_000_000));
+    show(&mut state, &[1, 2]).unwrap();
+    show(&mut state, &[3]).unwrap();
+    state.begin_frame();
+    state.protect_retained(3);
+    let mut output = Vec::new();
+    let cost = host_bytes(80_000_000);
+    assert!(state.reserve_content(&mut output, 4, cost).is_err());
+    assert!(output.is_empty());
+    assert_eq!(state.resources.len(), 3);
+}
+
+#[cfg(feature = "kitty")]
 #[test]
 fn declared_working_set_preserves_late_hot_resource_under_pressure() {
     let mut state = KittyHostState::default();
@@ -319,7 +415,9 @@ fn declared_working_set_preserves_late_hot_resource_under_pressure() {
     // over separate frames, as navigation would, without exceeding a frame.
     for id in 1..=128 {
         state.begin_frame();
-        state.reserve_content(&mut Vec::new(), id, 32).unwrap();
+        state
+            .reserve_content(&mut Vec::new(), id, host_bytes(32))
+            .unwrap();
         state.get_or_allocate(id).unwrap();
     }
     let hot_host = state.transmitted[&1];
@@ -327,13 +425,17 @@ fn declared_working_set_preserves_late_hot_resource_under_pressure() {
     state.begin_frame();
     state.protect_retained(1);
     let mut output = Vec::new();
-    state.reserve_content(&mut output, 129, 32).unwrap();
+    state
+        .reserve_content(&mut output, 129, host_bytes(32))
+        .unwrap();
     state.get_or_allocate(129).unwrap();
     assert_eq!(state.transmitted.len(), 128);
     assert_eq!(state.transmitted[&1], hot_host);
     assert!(!state.transmitted.contains_key(&2));
     assert!(String::from_utf8_lossy(&output).contains(&format!("d=I,i={cold_host}")));
-    state.reserve_content(&mut output, 1, 32).unwrap();
+    state
+        .reserve_content(&mut output, 1, host_bytes(32))
+        .unwrap();
     assert_eq!(state.get_or_allocate(1).unwrap(), (hot_host, false));
     assert!(!String::from_utf8_lossy(&output).contains("a=t"));
 }
@@ -344,7 +446,9 @@ fn declared_full_working_set_rejects_overcapacity_without_eviction() {
     let mut state = KittyHostState::default();
     for id in 1..=128 {
         state.begin_frame();
-        state.reserve_content(&mut Vec::new(), id, 32).unwrap();
+        state
+            .reserve_content(&mut Vec::new(), id, host_bytes(32))
+            .unwrap();
         state.get_or_allocate(id).unwrap();
     }
     state.begin_frame();
@@ -352,7 +456,11 @@ fn declared_full_working_set_rejects_overcapacity_without_eviction() {
         state.protect_retained(id);
     }
     let mut output = Vec::new();
-    assert!(state.reserve_content(&mut output, 129, 32).is_err());
+    assert!(
+        state
+            .reserve_content(&mut output, 129, host_bytes(32))
+            .is_err()
+    );
     assert!(output.is_empty());
     assert_eq!(state.transmitted.len(), 128);
     assert_eq!(state.content_bytes.len(), 128);
@@ -584,7 +692,7 @@ fn alias_churn_preserves_canonical_seen_and_predeclared_protection() {
     assert_eq!(state.frame_seen.len(), 2);
     assert_eq!(state.residency.retained_bytes(), 128);
     // Each one-byte equality buffer plus conservative 4-byte raster cost.
-    assert_eq!(state.content_bytes.values().sum::<usize>(), 128 * 5);
+    assert_eq!(content_total(&state), 128 * 5);
 }
 
 #[cfg(feature = "kitty")]
@@ -653,7 +761,7 @@ fn same_owner_replacement_does_not_retarget_an_earlier_placement() {
     assert!(state.placements.contains_key(&(new, 0, 0, source.id)));
     assert_eq!(state.frame_seen.len(), 2);
     assert_eq!(state.residency.retained_bytes(), 8);
-    assert_eq!(state.content_bytes.values().sum::<usize>(), 16);
+    assert_eq!(content_total(&state), 16);
     let output = String::from_utf8(output).unwrap();
     assert!(!output.contains("a=d"));
 }
@@ -981,7 +1089,7 @@ fn inactive_host_content_and_cpu_cache_are_bounded() {
         frame(&mut state, &[source], &[], &kitty());
     }
     assert!(state.transmitted.len() <= 128);
-    assert!(state.content_bytes.values().sum::<usize>() <= 64 * 1024 * 1024);
+    assert!(content_total(&state) <= 64 * 1024 * 1024);
     let mut output = Vec::new();
     state.reset(&mut output).unwrap();
     assert!(state.transmitted.is_empty());
@@ -1012,17 +1120,14 @@ fn byte_budget_evicts_inactive_content_before_upload_and_reset_releases_it() {
     let mut state = KittyHostState::default();
     state.begin_frame();
     let (old, _) = state.get_or_allocate(1).unwrap();
-    state.content_bytes.insert(1, 48 * 1024 * 1024);
+    state.content_bytes.insert(1, host_bytes(48 * 1024 * 1024));
     state.begin_frame();
     let mut output = Vec::new();
     state
-        .reserve_content(&mut output, 2, 32 * 1024 * 1024)
+        .reserve_content(&mut output, 2, host_bytes(32 * 1024 * 1024))
         .unwrap();
     assert!(!state.transmitted.contains_key(&1));
-    assert_eq!(
-        state.content_bytes.values().sum::<usize>(),
-        32 * 1024 * 1024
-    );
+    assert_eq!(content_total(&state), 32 * 1024 * 1024);
     assert!(
         String::from_utf8(output)
             .unwrap()
