@@ -300,7 +300,16 @@ fn an_idle_server_with_every_plugin_and_its_client_sleep() {
             name.contains(".unrestored-") || name.contains(".leftover-")
         })
         .count();
-    assert_eq!(kept, 1, "the server has to say what it did not restore");
+    // A build without the plugins that save and read it restores nothing.
+    let restores = cfg!(all(
+        feature = "bundled-plugin-snapshot",
+        feature = "bundled-plugin-clients"
+    ));
+    assert_eq!(
+        kept,
+        usize::from(restores),
+        "the server has to say what it did not restore"
+    );
     let (started, before) = (std::time::Instant::now(), timers(&idle));
     // The middle one of several windows: a busy machine disturbs some of them, and something that
     // polls with pauses is quiet in some.
