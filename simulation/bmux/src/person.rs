@@ -613,7 +613,8 @@ impl<'a> Person<'a> {
     /// The server comes to count nobody as attached within `patience`, as nobody is.
     pub async fn alone(&self, patience: Duration) -> Option<()> {
         checked(Invariant::Detaches);
-        let deadline = switchy_time::Instant::now() + patience;
+        let began = switchy_time::Instant::now();
+        let deadline = began + patience;
         loop {
             let said = self.says(&["client", "list", "--json"], "[").await?;
             let clients = serde_json::from_str::<Vec<serde_json::Value>>(&said).unwrap_or_default();
@@ -630,7 +631,10 @@ impl<'a> Person<'a> {
                 );
                 return None;
             }
-            switchy_async::time::sleep(Duration::from_millis(100)).await;
+            // Who vanished is forgotten only after a while. Each look is a program of its own, whose
+            // threads stay until the run ends, and a system allows a run only so many.
+            let pause = if began.elapsed() < HERE { 100 } else { 2_000 };
+            switchy_async::time::sleep(Duration::from_millis(pause)).await;
         }
     }
 
