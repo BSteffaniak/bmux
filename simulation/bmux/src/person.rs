@@ -10,7 +10,7 @@ use sim_support::invariants::checked;
 use switchy_pty::PtySize;
 
 use crate::{
-    Invariant, Violations, clipboard, draw, finder,
+    Invariant, Violations, clipboard, closing, draw, finder,
     machine::{Machine, PROMPT, Ran},
     one_in, sidebar, tabs, themes,
     trouble::{self, Relays, Trouble},
@@ -379,6 +379,13 @@ impl<'a> Person<'a> {
             if tabs::wanted() {
                 id = self.goes_to_another(id, &mut window).await?;
             }
+            if self.open.len() > 1 && closing::wanted(&window) {
+                match self.closes_tab(id, &mut window).await? {
+                    Some(shown) => id = shown,
+                    // Which one is shown now is anyone's guess.
+                    None => return self.leave(window).await,
+                }
+            }
             let mut lines = self.lines;
             let line = self.types(&mut lines, &mut window)?;
             self.lines = lines;
@@ -425,28 +432,52 @@ impl<'a> Person<'a> {
         self.shows(window, &self.last_shown(&shown), invariant)
             .await?;
         // A tab nothing was typed into shows no more than the last one did.
-        if let Some(left) = left.filter(|_| other.is_some()).map(|line| answer(&line)) {
-            // A border may touch what the shell shows.
-            let drawn = |letter: char| !letter.is_alphanumeric();
-            let shows_left = || {
-                let lines = window.lines();
-                lines.iter().any(|line| {
-                    line.split_whitespace()
-                        .any(|word| word.trim_matches(drawn) == left)
-                })
-            };
-            if !wait(|| !shows_left()).await {
-                self.wrong(
-                    invariant,
-                    format!(
-                        "another tab was picked, and {left:?} is still shown: {:#?}",
-                        window.lines()
-                    ),
-                );
-                return None;
-            }
+        if let Some(left) = left.filter(|_| other.is_some()).map(|line| answer(&line))
+            && !wait(|| !shows_word(window, &left)).await
+        {
+            self.wrong(
+                invariant,
+                format!(
+                    "another tab was picked, and {left:?} is still shown: {:#?}",
+                    window.lines()
+                ),
+            );
+            return None;
         }
         Some(shown)
+    }
+
+    /// Close the tab `id` in `window`, which shows it, and come to another one. Returns the one
+    /// shown then: still `id` if they thought better of it, or none if it may be any of several.
+    async fn closes_tab(&mut self, id: String, window: &mut Window) -> Option<Option<String>> {
+        if !closing::closes(self, window).await? {
+            self.shows(window, &self.last_shown(&id), Invariant::Closes)
+                .await?;
+            return Some(Some(id));
+        }
+        let (name, _) = self.ever.get(&id)?.clone();
+        self.open.remove(&id);
+        self.killed(&id);
+        let closed = self.typed.remove(&id).map(|line| answer(&line));
+        let others: Vec<String> = self.open.keys().map(|id| self.last_shown(id)).collect();
+        let shows = |text: &String| shows_word(window, text);
+        let moved = || {
+            others.iter().any(&shows)
+                && !closed.as_ref().is_some_and(shows)
+                && tabs::find(window, &name).is_none()
+        };
+        if !wait(moved).await {
+            self.wrong(
+                Invariant::Closes,
+                format!(
+                    "{name} was closed, which showed {closed:?}, and none of {others:?} is shown: {:#?}",
+                    window.lines()
+                ),
+            );
+            return None;
+        }
+        let only = self.open.keys().next().filter(|_| self.open.len() == 1);
+        Some(only.cloned())
     }
 
     /// Nothing is left in `window` of the borders it had before it, or something in it, got another
@@ -760,6 +791,17 @@ impl<'a> Person<'a> {
             .map_err(|problem| self.wrong(Invariant::Answers, format!("bmux {command}: {problem}")))
             .ok()
     }
+}
+
+/// Whether `window` shows `text` as a word of its own: `line-1` is not `line-12`.
+fn shows_word(window: &Window, text: &str) -> bool {
+    // A border may touch what the shell shows, and so may what is beyond it. (The prompt ends with
+    // a `$`.)
+    let drawn = |letter: char| !letter.is_alphanumeric() && letter != '$';
+    window.lines().iter().any(|line| {
+        line.split(|letter: char| letter.is_whitespace() || !letter.is_ascii())
+            .any(|word| word.trim_matches(drawn) == text)
+    })
 }
 
 /// Wait until it is `done`. False if that takes too long.

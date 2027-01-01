@@ -40,11 +40,14 @@
 //! 16. The sidebar someone opens is there in every later window at that machine too, until they
 //!     close it, also after the server was started again. It lists the tabs, and clicking one
 //!     there shows that one, as it was left.
+//! 17. Someone who closes the tab they are in comes to another one, as it was left, and the closed
+//!     one is gone. Who thinks better of it stays where they were.
 
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
 #![warn(clippy::all, clippy::pedantic, clippy::nursery)]
 
 mod clipboard;
+mod closing;
 mod finder;
 mod gathering;
 mod machine;
@@ -101,6 +104,8 @@ pub enum Invariant {
     Finds,
     /// 16.
     Lists,
+    /// 17.
+    Closes,
 }
 
 impl sim_support::invariants::Invariant for Invariant {
@@ -121,6 +126,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::Looks,
         Self::Finds,
         Self::Lists,
+        Self::Closes,
     ];
 
     fn statement(self) -> &'static str {
@@ -143,6 +149,7 @@ impl sim_support::invariants::Invariant for Invariant {
             Self::Lists => {
                 "the sidebar stays open or closed, lists the tabs, and shows the one clicked"
             }
+            Self::Closes => "who closes the tab they are in comes to another one",
         }
     }
 

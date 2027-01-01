@@ -36,20 +36,20 @@ use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations
 use bmux_sessions_plugin_api::sessions_events::{self, SessionEvent};
 use bmux_sessions_plugin_api::sessions_state;
 use declaration::provides::control_catalog_state::v1::ControlCatalogState;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use switchy_thread::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use switchy_thread::sync::{Arc, Mutex, RwLock};
 
 /// Revisions are local to the catalog authority, not shared across hosts.
 struct CatalogState {
     revision: AtomicU64,
-    stop: std::sync::atomic::AtomicBool,
+    stop: AtomicBool,
     /// The bus this instance was composed with or its activation received.
     /// `None` until activation supplies one; there is no process-wide bus.
-    events: std::sync::RwLock<Option<Arc<EventBus>>>,
+    events: RwLock<Option<Arc<EventBus>>>,
     /// Whether the host composed this instance with an explicit bus, which
     /// activations never replace.
     composed: bool,
-    disconnected: std::sync::atomic::AtomicBool,
+    disconnected: AtomicBool,
 }
 
 impl CatalogState {
@@ -99,7 +99,7 @@ struct SubscriberHandle {
 
 pub struct ControlCatalogPlugin {
     catalog: Arc<CatalogState>,
-    subscriber: std::sync::Mutex<Option<SubscriberHandle>>,
+    subscriber: Mutex<Option<SubscriberHandle>>,
 }
 
 impl Default for ControlCatalogPlugin {
@@ -153,12 +153,12 @@ impl ControlCatalogPlugin {
         Self {
             catalog: Arc::new(CatalogState {
                 revision: AtomicU64::new(1),
-                stop: std::sync::atomic::AtomicBool::new(false),
-                disconnected: std::sync::atomic::AtomicBool::new(false),
+                stop: AtomicBool::new(false),
+                disconnected: AtomicBool::new(false),
                 composed: events.is_some(),
-                events: std::sync::RwLock::new(events),
+                events: RwLock::new(events),
             }),
-            subscriber: std::sync::Mutex::new(None),
+            subscriber: Mutex::new(None),
         }
     }
 

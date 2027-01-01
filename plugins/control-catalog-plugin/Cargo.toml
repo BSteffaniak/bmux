@@ -30,6 +30,7 @@ switchy_async = { workspace = true, features = [
     "time",
     "util",
 ] }
+switchy_thread = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 
@@ -46,6 +47,12 @@ fail-on-warnings = [
     "bmux_contexts_plugin_api/fail-on-warnings",
     "bmux_control_catalog_plugin_api/fail-on-warnings",
     "bmux_sessions_plugin_api/fail-on-warnings",
+]
+# Deterministic simulation (see simulation/).
+simulator = [
+    "bmux_plugin/simulator",
+    "bmux_plugin_sdk/simulator",
+    "switchy_thread/simulator",
 ]
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native

@@ -86,3 +86,5 @@ Invariants checked:
     there shows that one, as it was left.
     (Not checked, as it does not hold: a tab killed just before a crash may run again after it,
     and is then on no tab bar and in no sidebar.)
+17. Someone who closes the tab they are in comes to another one, as it was left, and the closed
+    one is gone. Who thinks better of it stays where they were.

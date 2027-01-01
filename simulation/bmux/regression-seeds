@@ -22,3 +22,4 @@
 348 SIMULATOR_BMUX_MACHINES=1 # the same, after the sidebar was opened and closed
 1195 SIMULATOR_BMUX_MACHINES=1 # what was typed right after the answer to the finder was lost: until the next frame the finder still took the keys
 13515175312155695249 SIMULATOR_BMUX_MACHINES=2 # someone looked right after a resize, before the open sidebar was drawn again, and closed it with the key that opens it: a mistake of the check, not of bmux
+4 SIMULATOR_BMUX_MACHINES=2 # someone closed the tab they were in and went to another that was not on their tab bar: they were taken from it, to an empty window

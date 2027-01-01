@@ -6064,6 +6064,7 @@ dependencies = [
  "bmux_plugin_sdk",
  "bmux_sessions_plugin_api",
  "switchy_async",
+ "switchy_thread",
 ]
 
 [[package]]
