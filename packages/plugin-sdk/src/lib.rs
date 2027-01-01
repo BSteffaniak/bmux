@@ -77,6 +77,7 @@ pub use callback_execution::{
     PluginCallbackContext, PluginCallbackEntryGuard, PluginCallbackExecution,
     PluginCallbackExecutor, PluginCallbackSettlement, PluginEntryThreadContext,
 };
+mod caller;
 mod cancellation;
 mod capability;
 mod command;
@@ -147,6 +148,7 @@ pub use bmux_plugin_ident::{CapabilityId, InterfaceId, OperationId, PluginEventK
 pub use bmux_plugin_runtime::rt;
 /// TOML values, as plugin settings arrive.
 pub use bmux_toml as toml;
+pub use caller::{HOST_CALLER, INVOKE_FOR_PLUGIN, remote_caller};
 pub use cancellation::{
     CancellationToken, CancellationWaiter, PluginCancellationToken, PluginInvocationId,
     ServiceCancellation,

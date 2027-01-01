@@ -715,6 +715,7 @@ image-sixel = [
 [dev-dependencies]
 bmux_cluster_plugin_api     = { workspace = true }
 bmux_connections_plugin_api = { workspace = true }
+bmux_marketplace_plugin_api = { workspace = true }
 # The marketplace test publishes a repository to install from.
 bmux_plugin_repository = { workspace = true }
 # The mobile core pairs and attaches against a real host in remote-access tests.

@@ -38,10 +38,6 @@ use super::{
     run_plugin_keybinding_command_with_state, run_terminal_install_terminfo,
 };
 
-/// Caller id the host uses for invocations it originates itself (CLI,
-/// attach, server internals) rather than on a plugin's behalf.
-const HOST_CALLER_PLUGIN_ID: &str = "bmux.core";
-
 // simulation-safe: a simulated thread is one of its own, and no thread serves two processes
 thread_local! {
     // A caller-process command can borrow the invoking transport through a
@@ -299,46 +295,6 @@ fn clear_host_kernel_fallbacks_for_test() {
 // observes context changes by comparing before/after `current-context`
 // around a plugin command invocation.
 
-/// Attach a host-authenticated plugin attribution to a typed service request
-/// when the connected server negotiated it. Servers that did not negotiate
-/// [`bmux_ipc::CAPABILITY_SERVICE_CALLER_PLUGIN_V1`] get the plain request,
-/// which they attribute to the host.
-///
-/// `attribution` must come from host state bound to an admitted invocation
-/// scope (the selected instance's declaration), never from plugin payloads.
-pub(in crate::runtime) fn attribute_kernel_request(
-    negotiated: Option<&bmux_ipc::NegotiatedProtocol>,
-    request: bmux_ipc::Request,
-    attribution: Option<&str>,
-) -> bmux_ipc::Request {
-    let supported = negotiated.is_some_and(|protocol| {
-        protocol
-            .capabilities
-            .iter()
-            .any(|capability| capability == bmux_ipc::CAPABILITY_SERVICE_CALLER_PLUGIN_V1)
-    });
-    match (attribution, request) {
-        (
-            Some(caller_plugin_id),
-            bmux_ipc::Request::InvokeService {
-                capability,
-                kind,
-                interface_id,
-                operation,
-                payload,
-            },
-        ) if supported => bmux_ipc::Request::InvokeServiceAsPlugin {
-            caller_plugin_id: caller_plugin_id.to_string(),
-            capability,
-            kind,
-            interface_id,
-            operation,
-            payload,
-        },
-        (_, request) => request,
-    }
-}
-
 fn call_host_kernel_via_client(connection: &HostConnectionInfo, payload: &[u8]) -> Result<Vec<u8>> {
     let request: bmux_ipc::Request =
         bmux_ipc::decode(payload).context("failed decoding kernel bridge request payload")?;
@@ -415,6 +371,8 @@ pub(in crate::runtime) struct CommandDispatch {
     // invocation admitted forever, so the outer command could never settle.
     parent: Option<bmux_plugin::WeakCallbackEntryLease>,
     cancellation: bmux_plugin_sdk::ServiceCancellation,
+    /// Whether a person ran the command, not a plugin.
+    by_a_person: bool,
 }
 pub(in crate::runtime) struct CommandDispatchOwner {
     scopes: CommandScopes,
@@ -474,7 +432,7 @@ impl CommandDispatchRequest {
         &self,
         negotiated: Option<&bmux_ipc::NegotiatedProtocol>,
     ) -> bmux_ipc::Request {
-        attribute_kernel_request(
+        bmux_client::attribute_service_request(
             negotiated,
             self.request.clone(),
             self.caller_plugin_id.as_deref(),
@@ -586,6 +544,7 @@ impl CommandDispatch {
                 state: None,
                 parent: None,
                 cancellation: cancellation.clone(),
+                by_a_person: true,
             },
             CommandDispatchOwner {
                 scopes,
@@ -600,6 +559,15 @@ impl CommandDispatch {
     ) -> Self {
         self.state = Some(Arc::new(state));
         self
+    }
+    /// The route of a command that `plugin` runs. That is no longer a
+    /// person's, but for `plugin run`, which runs what a person names.
+    pub(in crate::runtime) fn run_by(mut self, plugin: &str) -> Self {
+        self.by_a_person &= plugin == PLUGIN_CLI;
+        self
+    }
+    pub(in crate::runtime) const fn by_a_person(&self) -> bool {
+        self.by_a_person
     }
     /// The issuing callback entry while it is still running.
     pub(in crate::runtime) fn parent(&self) -> Option<bmux_plugin::CallbackEntryLease> {
@@ -1933,12 +1901,27 @@ fn bridge_response_payload(payload: &[u8]) -> std::result::Result<Vec<u8>, i32> 
     call_host_kernel_bridge_payload(payload).map_err(|_| 5)
 }
 
+/// Run `plugin invoke` for `owner`. Only its own plugin may run it for a
+/// person, and says when it does not: whoever answers learns of any other.
+fn run_plugin_invoke(
+    state: &super::plugin_runtime::RuntimeCommandState,
+    owner: &str,
+    arguments: &[String],
+) -> Result<i32> {
+    let (for_plugin, arguments) = match arguments.split_first() {
+        Some((first, rest)) if first == bmux_plugin_sdk::INVOKE_FOR_PLUGIN => (true, rest),
+        _ => (owner != PLUGIN_CLI, arguments),
+    };
+    super::plugin_invoke::run(state, arguments, for_plugin.then_some(owner))
+}
+
 fn run_selected_core_command(
     state: &super::plugin_runtime::RuntimeCommandState,
+    owner: &str,
     request: &bmux_plugin_sdk::CoreCliCommandRequest,
 ) -> Result<i32> {
     if is_plugin_invoke_path(&request.command_path) {
-        return super::plugin_invoke::run(state, &request.arguments);
+        return run_plugin_invoke(state, owner, &request.arguments);
     }
     let mut argv = vec!["bmux".to_string(), "--core-builtins-only".to_string()];
     argv.extend(request.command_path.clone());
@@ -1997,11 +1980,13 @@ fn run_selected_core_command(
 
 /// Host-private CLI bridge. Captures the already selected command state; this
 /// is not a foundational kernel grant and never dispatches an IPC request.
-pub(super) fn scoped_cli_executor() -> Result<bmux_plugin_sdk::PluginHostServices> {
-    scoped_cli_executor_with_dispatch(None)
+/// `owner` is the plugin that gets it.
+pub(super) fn scoped_cli_executor(owner: &str) -> Result<bmux_plugin_sdk::PluginHostServices> {
+    scoped_cli_executor_with_dispatch(owner, None)
 }
 
 pub(super) fn scoped_cli_executor_with_dispatch(
+    owner: &str,
     dispatch: Option<CommandDispatch>,
 ) -> Result<bmux_plugin_sdk::PluginHostServices> {
     let state = if let Some(dispatch) = &dispatch {
@@ -2013,6 +1998,7 @@ pub(super) fn scoped_cli_executor_with_dispatch(
     } else {
         super::plugin_runtime::selected_command_state()?
     };
+    let owner = owner.to_owned();
     Ok(bmux_plugin_sdk::PluginHostServices::new(move |request| {
         let protocol = |error: bmux_error::Error| bmux_plugin_sdk::PluginError::ServiceProtocol {
             details: format!("selected CLI bridge failed: {error:#}"),
@@ -2034,7 +2020,7 @@ pub(super) fn scoped_cli_executor_with_dispatch(
                         details: "unsupported selected core CLI protocol version".into(),
                     });
                 }
-                let response = match run_selected_core_command(&state, &command) {
+                let response = match run_selected_core_command(&state, &owner, &command) {
                     Ok(status) => bmux_plugin_sdk::CoreCliCommandResponse::new(status),
                     Err(error) => {
                         bmux_plugin_sdk::CoreCliCommandResponse::failed(1, format!("{error:#}"))
@@ -2167,7 +2153,8 @@ fn run_core_built_in_command_fast_path(
     let path = request.command_path.as_slice();
     if is_plugin_invoke_path(path) {
         let state = super::plugin_runtime::selected_command_state()?;
-        return super::plugin_invoke::run(&state, &request.arguments).map(Some);
+        // Which plugin asks is not known here, so it is not taken for a person.
+        return super::plugin_invoke::run(&state, &request.arguments, Some(PLUGIN_CLI)).map(Some);
     }
     match path {
         [logs, path] if logs == "logs" && path == "path" => {
@@ -2213,6 +2200,9 @@ fn parse_install_terminfo_flags(arguments: &[String]) -> Result<(bool, bool)> {
     }
     Ok((yes, check_only))
 }
+
+/// The plugin whose commands a person runs the host's own with.
+pub(super) const PLUGIN_CLI: &str = "bmux.plugin_cli";
 
 /// `plugin invoke`, which `bmux.plugin_cli` declares and runs here: it needs
 /// the host's registry (every plugin's manifest) and the server connection.
@@ -2839,7 +2829,7 @@ impl ProviderRoute {
         // invocation, or the host itself. Never decoded from the payload.
         let caller_plugin_id = invoke_context
             .caller_plugin_id()
-            .unwrap_or(HOST_CALLER_PLUGIN_ID)
+            .unwrap_or(bmux_plugin_sdk::HOST_CALLER)
             .to_string();
         let mut service_context = bmux_plugin_sdk::NativeServiceContext {
             host_service_port: None,

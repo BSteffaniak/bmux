@@ -32,10 +32,11 @@ impl PluginId {
     ///
     /// Returns an error if the value is not a valid plugin identifier (must
     /// start with a lowercase ASCII letter and contain only lowercase ASCII
-    /// letters, digits, hyphens, underscores, and dots).
+    /// letters, digits, hyphens, underscores, and dots), or the name the host
+    /// itself calls with.
     pub fn new(value: impl Into<String>) -> Result<Self> {
         let value = value.into();
-        if is_valid_plugin_id(&value) {
+        if is_valid_plugin_id(&value) && value != bmux_plugin_sdk::HOST_CALLER {
             Ok(Self(value))
         } else {
             Err(PluginError::InvalidPluginId { id: value })
@@ -360,6 +361,9 @@ mod tests {
     fn plugin_id_requires_stable_ascii_format() {
         assert!(PluginId::new("git.status").is_ok());
         assert!(PluginId::new("GitStatus").is_err());
+        // What a provider reads for a person, or for a plugin of another machine.
+        assert!(PluginId::new(bmux_plugin_sdk::HOST_CALLER).is_err());
+        assert!(PluginId::new(bmux_plugin_sdk::remote_caller("git.status")).is_err());
     }
 
     #[test]

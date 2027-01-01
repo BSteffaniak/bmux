@@ -339,7 +339,8 @@ pub enum NativeCommandInvocationSource {
     /// terminal or pipe; `println!` is appropriate.
     Cli,
     /// Positively identified standalone local process, not dispatched through a
-    /// service, invoking transport, or attached client. Only the host assigns
+    /// service, invoking transport, attached client, or another plugin's
+    /// command. Only the host assigns
     /// this value; absence of a caller or bridge alone is not this proof.
     LocalProcess,
     /// Dispatched from a keybinding while the host is rendering the

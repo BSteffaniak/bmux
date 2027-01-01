@@ -82,8 +82,10 @@ pub fn first<'a>(arguments: &'a [String], what: &str) -> author::Result<&'a str>
         .ok_or_else(|| author::Error::failed(format!("{what} is missing")))
 }
 
-/// Whose plugins to work on: the server's, or this machine's without one.
+/// Whose plugins to work on: the server's, or this machine's without one. The server, maybe of
+/// another machine, takes what this plugin asks for a person's wish, so only a person may.
 async fn place(cx: &Call, context: &NativeCommandContext) -> author::Result<Place> {
+    for_a_person(context)?;
     let host = cx.require_host("the marketplace")?.clone();
     let server = Place::server(Route::Command(host));
     if server.machine().await.is_ok() {
@@ -186,7 +188,7 @@ fn for_a_person(context: &NativeCommandContext) -> author::Result<()> {
         Ok(())
     } else {
         Err(author::Error::failed(
-            "run this yourself in a terminal: nothing else may change which plugins are installed",
+            "run this yourself in a terminal: nothing else may look at or change what is installed",
         ))
     }
 }

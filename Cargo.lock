@@ -5802,6 +5802,7 @@ dependencies = [
  "bmux_local_terminal",
  "bmux_machines_plugin",
  "bmux_marketplace_plugin",
+ "bmux_marketplace_plugin_api",
  "bmux_mobile_core",
  "bmux_pane_runtime_plugin",
  "bmux_pane_runtime_plugin_api",

@@ -1672,6 +1672,7 @@ async fn cancelling_a_call_ends_its_dial_that_nobody_answers() {
     let mut call = std::pin::pin!(host_scope(crate::invoke::invoke(
         &paths,
         &cancellation,
+        None,
         invocation
     )));
     let mut packet = [0; 2048];

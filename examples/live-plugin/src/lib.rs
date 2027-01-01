@@ -46,15 +46,15 @@ pub mod declaration {
 
 use bmux_attach_input_protocol::extension_points::presentation_v1;
 use bmux_attach_input_protocol::kept::{KeptPresentation, KeptSlot, PresentationContributor};
-use bmux_plugin::RenderStyle;
 use bmux_plugin::layout::{LayoutEdge, LayoutExtent, PluginLayoutId, PluginLayoutRequest};
 use bmux_plugin::surface::PluginSurfaceTarget;
-use bmux_plugin_sdk::PluginEvent;
+use bmux_plugin::{HostRuntimeApi, RenderStyle};
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
 use bmux_plugin_sdk::host_points::host_events_commands;
 use bmux_plugin_sdk::host_points::host_plugins_commands;
+use bmux_plugin_sdk::{CoreCliCommandRequest, PluginCliCommandRequest, PluginEvent};
 use bmux_plugin_ui::{Effects, Element, Mount, MountedUi, PluginUi, ViewCx};
-use declaration::commands::{EDITION as EDITION_COMMAND, EditionArgs};
+use declaration::commands::{ASK, AskArgs, EDITION as EDITION_COMMAND, EditionArgs};
 use declaration::provides::{live_commands, live_events, live_state};
 use declaration::requires::sessions_state;
 use std::collections::BTreeSet;
@@ -254,12 +254,32 @@ async fn edition(_cx: &Call, _args: EditionArgs) -> author::Result<()> {
     Ok(())
 }
 
+async fn ask(cx: &Call, args: AskArgs) -> author::Result<()> {
+    let host = cx.require_host("ask")?.clone();
+    let words = args.line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+    let refusal = match words.split_first() {
+        Some((first, operation)) if first == "invoke" => {
+            let path = vec!["plugin".to_owned(), first.clone()];
+            let request = CoreCliCommandRequest::new(path, operation.to_vec());
+            host.core_cli_command_run_path(&request)?.error
+        }
+        Some((plugin, [command, arguments @ ..])) => {
+            let request =
+                PluginCliCommandRequest::new(plugin.clone(), command.clone(), arguments.to_vec());
+            host.plugin_command_run(&request)?.error
+        }
+        _ => Some("line: it names no command".to_owned()),
+    };
+    refusal.map_or(Ok(()), |refusal| Err(author::Error::failed(refusal)))
+}
+
 impl Plugin for Live {
     fn declare(d: &mut Declarations<Self>) {
         d.provide::<dyn live_state::v1::LiveState>()
             .provide::<dyn live_commands::v1::LiveCommands>()
             .emits::<live_events::v1::Counted>()
             .command(EDITION_COMMAND, edition)
+            .command(ASK, ask)
             .extend::<presentation_v1::Point>()
             .require::<sessions_state::v1::Client>()
             .on_settings(Self::settings_changed);

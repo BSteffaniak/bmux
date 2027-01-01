@@ -43,6 +43,10 @@ interface live-events {
 /// Print which edition runs.
 command edition() title "Print the running edition";
 
+/// Run the command that `line` names: `PLUGIN COMMAND [ARG...]`, or `invoke PLUGIN INTERFACE
+/// OPERATION` for a call of a service. What is for a person refuses.
+command ask(line: string) title "Run another plugin's command";
+
 world live {
     provide live-state;
     provide live-commands;
@@ -51,6 +55,7 @@ world live {
     require capability bmux.plugins.manage;
     require sessions.sessions-state;
     require capability bmux.events.manage;
+    require capability bmux.commands;
     publish "example.live/live-events" state forward;
 }
 

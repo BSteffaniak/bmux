@@ -474,6 +474,20 @@ impl Client {
         self.root.path()
     }
 
+    /// Where this client keeps what it knows.
+    #[cfg(feature = "bundled-plugin-marketplace")]
+    #[must_use]
+    pub fn paths(&self) -> bmux_config::ConfigPaths {
+        let Dirs {
+            config,
+            runtime,
+            data,
+            state,
+            ..
+        } = &self.dirs;
+        bmux_config::ConfigPaths::new(config.clone(), runtime.clone(), data.clone(), state.clone())
+    }
+
     /// What this client's processes last copied to the clipboard, if anything.
     #[must_use]
     pub fn clipboard(&self) -> Option<String> {

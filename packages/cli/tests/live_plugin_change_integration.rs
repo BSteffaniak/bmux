@@ -586,6 +586,64 @@ async fn an_installed_plugin_cannot_change_which_plugins_run() {
     fixture.server.finish();
 }
 
+/// The marketplace takes what its command line asks a server, maybe another machine's, for a
+/// person's wish. So another plugin may not have it ask, whether directly, through a command that
+/// runs commands, or by a call that a person could make; a person may.
+#[cfg(feature = "bundled-plugin-marketplace")]
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_installed_plugin_cannot_have_the_marketplace_ask_for_it() {
+    const SERVICE: [&str; 3] = ["bmux.marketplace", "marketplace-state/v1", "installed"];
+    let mut fixture = Fixture::new("live-plugin-for-a-person");
+    let one = package("one", &fixture.editions);
+    fixture.install(&one);
+    fixture.server.start();
+    let outcome = |args: &[&str]| {
+        let output = fixture.server.run(args);
+        let said = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&said).into_owned();
+        (output.status.success(), said)
+    };
+    let invoke = [&["plugin", "invoke"][..], &SERVICE].concat();
+    let listing = ["bmux.marketplace", "installed"];
+    for person in [&invoke[..], &[&["plugin", "run"][..], &listing].concat()] {
+        let (done, said) = outcome(person);
+        assert!(done && !said.contains("not-allowed"), "{person:?}: {said}");
+    }
+    let listings = [
+        "search x",
+        "info x",
+        "installed",
+        "repository-list",
+        "update",
+    ];
+    let listings = listings.map(|command| format!("bmux.marketplace {command}"));
+    let through = listings[2].clone();
+    let mut done_for_it = Vec::new();
+    let mut refused = |line: &str, refusal: &str| {
+        let (done, said) = outcome(&["plugin", "run", PLUGIN, "ask", "--line", line]);
+        let refused = said.replace('_', "-").to_lowercase().contains(refusal);
+        if !refused {
+            done_for_it.push(format!("{line}: {done} {said}"));
+        }
+    };
+    for line in &listings {
+        refused(line, "run this yourself");
+    }
+    refused(
+        &format!("bmux.plugin_cli run {through}"),
+        "run this yourself",
+    );
+    let call = SERVICE.join(" ");
+    for line in [
+        format!("invoke {call}"),
+        format!("bmux.plugin_cli invoke {call}"),
+    ] {
+        refused(&line, "not-allowed");
+    }
+    assert!(done_for_it.is_empty(), "{done_for_it:#?}");
+    fixture.server.finish();
+}
+
 /// The kinds of the host events that a `listening` plugin named, in order.
 fn heard(server: &support::ServerEnv) -> Vec<String> {
     let output = server.server_output();
