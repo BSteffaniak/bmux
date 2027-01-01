@@ -234,6 +234,9 @@ mod tests {
     }
 
     fn gated(limit: QueueLimit) -> Gated {
+        // A simulated clock moves by up to days at each step otherwise.
+        #[cfg(feature = "simulator")]
+        switchy_time::simulator::set_step_multiplier(1);
         let (began, starts) = mpsc::channel();
         let (pass, passes) = mpsc::channel();
         let written = Arc::new(Mutex::new(Vec::new()));

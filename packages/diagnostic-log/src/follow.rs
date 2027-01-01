@@ -206,8 +206,10 @@ mod tests {
         SegmentLimit, SharedLog,
     };
     use std::io::Write as _;
-    use std::time::{Duration, SystemTime};
-    use switchy_fs::standard::temp_dir::{TempDir, tempdir};
+    use std::time::Duration;
+    #[cfg(not(feature = "simulator"))]
+    use std::time::SystemTime;
+    use switchy_fs::{TempDir, tempdir};
 
     const LIMIT: SegmentLimit = SegmentLimit {
         bytes: 20,
@@ -284,6 +286,8 @@ mod tests {
         assert_eq!(read(&mut follower), "");
     }
 
+    // Simulated files take their times from the clock only.
+    #[cfg(not(feature = "simulator"))]
     #[test]
     fn an_older_file_that_is_written_to_is_not_read_again() {
         let logs = Logs::new();
@@ -315,7 +319,7 @@ mod tests {
             log.write_all(b"n\n").unwrap();
             log.write_all(b"next segment\n").unwrap();
             assert_eq!(read(&mut follower), "n\nnext segment\n");
-            assert!(!logs.command_log().exists());
+            assert!(!switchy_fs::exists(logs.command_log()));
         }
     }
 

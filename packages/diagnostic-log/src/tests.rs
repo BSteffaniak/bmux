@@ -1,9 +1,11 @@
 use super::*;
+#[cfg(not(feature = "simulator"))]
 use std::process::{Child, Command, Stdio};
-use switchy_fs::standard::temp_dir::tempdir;
+use switchy_fs::tempdir;
 
 /// Taken to start a process, and by who tests that a lock was let go of: until it runs its own
 /// program, a new process holds every lock of this one.
+#[cfg(not(feature = "simulator"))]
 pub fn process_starts() -> std::sync::MutexGuard<'static, ()> {
     static STARTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     STARTS
@@ -12,6 +14,9 @@ pub fn process_starts() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn test_config(root_dir: PathBuf) -> DiagnosticLogConfig {
+    // Steps of a simulated clock are of a length of their own in each run, up to days.
+    #[cfg(feature = "simulator")]
+    switchy_time::simulator::set_step_multiplier(1);
     DiagnosticLogConfig {
         root_dir,
         kind: "test".to_owned(),
@@ -27,16 +32,18 @@ fn test_config(root_dir: PathBuf) -> DiagnosticLogConfig {
 }
 
 fn read_manifest(run_dir: &Path) -> DiagnosticLogManifest {
-    serde_json::from_slice(&std::fs::read(run_dir.join(MANIFEST_FILE_NAME)).expect("read manifest"))
-        .expect("parse manifest")
+    serde_json::from_slice(
+        &switchy_fs::sync::read(run_dir.join(MANIFEST_FILE_NAME)).expect("read manifest"),
+    )
+    .expect("parse manifest")
 }
 
 /// The log files in `dir`, sorted by name. `latest.log` is a link.
 fn logs(dir: &Path) -> Vec<PathBuf> {
-    let mut files = std::fs::read_dir(dir)
+    let mut files = switchy_fs::sync::read_dir_sorted(dir)
         .into_iter()
         .flatten()
-        .map(|entry| entry.unwrap().path())
+        .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "log"))
         .filter(|path| !path.ends_with(LATEST_LOG_LINK_NAME))
         .collect::<Vec<_>>();
@@ -47,7 +54,7 @@ fn logs(dir: &Path) -> Vec<PathBuf> {
 fn size(files: &[PathBuf]) -> u64 {
     files
         .iter()
-        .map(|file| file.metadata().map_or(0, |metadata| metadata.len()))
+        .map(|file| switchy_fs::sync::metadata(file).map_or(0, |metadata| metadata.len()))
         .sum()
 }
 
@@ -56,7 +63,7 @@ fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !condition() {
         assert!(Instant::now() < deadline, "{what}");
-        std::thread::sleep(Duration::from_millis(5));
+        switchy_thread::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -70,11 +77,11 @@ fn writes_segment_manifest() {
     drop(handle);
 
     let run_dir = temp.path().join("runs/run-1");
-    assert!(run_dir.join("test_000000.log").exists());
+    assert!(switchy_fs::exists(run_dir.join("test_000000.log")));
     let manifest = read_manifest(&run_dir);
     assert_eq!(manifest.segments, vec!["test_000000.log"]);
     assert!(manifest.ended_epoch_ms.is_some());
-    let log = std::fs::read_to_string(run_dir.join("test_000000.log")).expect("read log");
+    let log = switchy_fs::sync::read_to_string(run_dir.join("test_000000.log")).expect("read log");
     assert!(log.contains("diagnostic_log.started kind=test run_id=run-1"));
     assert!(log.contains("hello\n"));
 }
@@ -85,7 +92,7 @@ fn links_can_be_made(dir: &Path) -> bool {
     #[cfg(windows)]
     return std::os::windows::fs::symlink_file("target", dir.join("probe")).is_ok();
     #[cfg(not(windows))]
-    std::os::unix::fs::symlink("target", dir.join("probe")).is_ok()
+    switchy_fs::sync::symlink("target", dir.join("probe")).is_ok()
 }
 
 #[test]
@@ -111,10 +118,11 @@ fn the_latest_links_lead_to_the_newest_run_and_segment() {
 
         let segments = logs(&root.join("runs").join(run));
         assert!(segments.len() > 1, "{segments:?}");
-        let newest = std::fs::read_to_string(segments.last().unwrap()).expect("read the segment");
+        let newest =
+            switchy_fs::sync::read_to_string(segments.last().unwrap()).expect("read the segment");
         assert!(newest.contains(&format!("{run} line 19")), "{newest}");
         let latest = root.join(LATEST_LINK_NAME).join(LATEST_LOG_LINK_NAME);
-        let latest = std::fs::read_to_string(latest).expect("read through the links");
+        let latest = switchy_fs::sync::read_to_string(latest).expect("read through the links");
         assert_eq!(latest, newest);
     }
 }
@@ -128,7 +136,7 @@ fn control_handle_updates_manifest_subject() {
     control.set_subject_id("subject-1");
     let run_dir = temp.path().join("runs/run-1");
     eventually("the running process's manifest has the subject", || {
-        std::fs::read_to_string(run_dir.join(MANIFEST_FILE_NAME))
+        switchy_fs::sync::read_to_string(run_dir.join(MANIFEST_FILE_NAME))
             .is_ok_and(|manifest| manifest.contains("subject-1"))
     });
     control.set_subject_id("subject-2");
@@ -148,7 +156,7 @@ fn a_control_handle_does_not_wait_for_a_write() {
     // As while the disk does not answer.
     let write = writer.inner.lock().unwrap();
     let (finished, done) = mpsc::channel();
-    std::thread::spawn(move || {
+    switchy_thread::thread::spawn(move || {
         control.set_subject_id("subject-1");
         finished.send(control.active_path()).unwrap();
     });
@@ -159,6 +167,8 @@ fn a_control_handle_does_not_wait_for_a_write() {
     assert_eq!(path, Some(temp.path().join("runs/run-1")));
 }
 
+// Not in simulator builds: that writer has a real thread.
+#[cfg(not(feature = "simulator"))]
 #[test]
 fn non_blocking_guard_flushes_before_manifest_finalization() {
     let temp = tempdir().expect("tempdir");
@@ -173,7 +183,7 @@ fn non_blocking_guard_flushes_before_manifest_finalization() {
     drop(handle);
 
     let run_dir = temp.path().join("runs/run-1");
-    let log = std::fs::read_to_string(run_dir.join("test_000000.log")).expect("read log");
+    let log = switchy_fs::sync::read_to_string(run_dir.join("test_000000.log")).expect("read log");
     assert!(log.contains("queued\n"));
     let manifest = read_manifest(&run_dir);
     assert!(manifest.ended_epoch_ms.is_some());
@@ -189,7 +199,7 @@ fn unified_mode_writes_single_file() {
     writer.write_all(b"hello\n").expect("write log");
     writer.flush().expect("flush log");
     assert_eq!(
-        std::fs::read_to_string(temp.path().join("test.log")).expect("read log"),
+        switchy_fs::sync::read_to_string(temp.path().join("test.log")).expect("read log"),
         "hello\n"
     );
 }
@@ -215,7 +225,7 @@ fn many_rotations_stay_within_the_limit_and_keep_the_newest_segments() {
             .iter()
             .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
             .collect::<Vec<_>>();
-        std::fs::read(run_dir.join(MANIFEST_FILE_NAME))
+        switchy_fs::sync::read(run_dir.join(MANIFEST_FILE_NAME))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<DiagnosticLogManifest>(&bytes).ok())
             .is_some_and(|manifest| manifest.segments == names)
@@ -223,7 +233,7 @@ fn many_rotations_stay_within_the_limit_and_keep_the_newest_segments() {
     drop(handle);
     let files = logs(&run_dir);
     assert!(files.len() > 2, "more went than had to: {files:?}");
-    let newest = std::fs::read_to_string(files.last().unwrap()).unwrap();
+    let newest = switchy_fs::sync::read_to_string(files.last().unwrap()).unwrap();
     assert!(newest.ends_with("line 0999\n"), "{newest}");
 }
 
@@ -242,9 +252,9 @@ fn a_long_running_process_prunes_at_the_interval() {
         writer.write_all(&[b'x'; 6000]).unwrap();
         writer.flush().unwrap();
         let dir = handle.active_path().unwrap();
-        assert!(dir.exists(), "a live run was deleted");
+        assert!(switchy_fs::exists(&dir), "a live run was deleted");
         drop((writer, handle));
-        eventually("the dead run goes", || !dir.exists());
+        eventually("the dead run goes", || !switchy_fs::exists(&dir));
     }
 }
 
@@ -255,11 +265,11 @@ fn a_rotation_survives_the_loss_of_the_directory() {
     config.segment_bytes = 10;
     let (mut writer, _handle) = DiagnosticLogWriter::start(config).unwrap();
     // Windows does not delete a file that is open.
-    if std::fs::remove_dir_all(temp.path().join("runs")).is_ok() {
+    if switchy_fs::sync::remove_dir_all(temp.path().join("runs")).is_ok() {
         writer.write_all(b"after\n").unwrap();
         writer.flush().unwrap();
         let files = logs(&temp.path().join("runs/run-1"));
-        assert_eq!(std::fs::read(&files[0]).unwrap(), b"after\n");
+        assert_eq!(switchy_fs::sync::read(&files[0]).unwrap(), b"after\n");
     }
 }
 
@@ -315,7 +325,7 @@ fn a_small_total_keeps_the_newest_lines_when_a_segment_is_full() {
             let oldest = number.max(40) - 40;
             let text = logs(&dir)
                 .iter()
-                .map(|path| std::fs::read_to_string(path).unwrap_or_default())
+                .map(|path| switchy_fs::sync::read_to_string(path).unwrap_or_default())
                 .collect::<String>();
             for kept in oldest..=number {
                 assert!(
@@ -328,6 +338,13 @@ fn a_small_total_keeps_the_newest_lines_when_a_segment_is_full() {
     }
 }
 
+#[cfg_attr(
+    feature = "simulator",
+    expect(
+        clippy::redundant_clone,
+        reason = "the part that uses it again is left out"
+    )
+)]
 #[test]
 fn a_unified_log_is_bounded_and_loses_its_old_segments() {
     let temp = tempdir().unwrap();
@@ -342,21 +359,28 @@ fn a_unified_log_is_bounded_and_loses_its_old_segments() {
     }
     assert_eq!(logs(temp.path()).len(), 10);
     drop((writer, handle));
-    let old = switchy_time::now() - Duration::from_hours(3 * 24);
-    for path in logs(temp.path()) {
-        let file = std::fs::File::options().append(true).open(path).unwrap();
-        file.set_modified(old).unwrap();
+    // Simulated files take their times from the clock only.
+    #[cfg(not(feature = "simulator"))]
+    {
+        let old = switchy_time::now() - Duration::from_hours(3 * 24);
+        for path in logs(temp.path()) {
+            let file = std::fs::File::options().append(true).open(path).unwrap();
+            file.set_modified(old).unwrap();
+        }
+        config.retention_days = 2;
+        let (_writer, _handle) = DiagnosticLogWriter::start(config).unwrap();
+        // But for the newest, which others may write to.
+        eventually("the old segments go", || logs(temp.path()).len() == 1);
+        let left = switchy_fs::sync::read_to_string(&logs(temp.path())[0]).unwrap();
+        assert!(left.ends_with("line 0999\n"), "{left}");
     }
-    config.retention_days = 2;
-    let (_writer, _handle) = DiagnosticLogWriter::start(config).unwrap();
-    // But for the newest, which others may write to.
-    eventually("the old segments go", || logs(temp.path()).len() == 1);
-    let left = std::fs::read_to_string(&logs(temp.path())[0]).unwrap();
-    assert!(left.ends_with("line 0999\n"), "{left}");
 }
 
 /// What the test's child processes do, as `BMUX_LOG_TEST_CHILD` tells them.
 /// Without it, this is no test.
+//
+// Not in simulator builds, as all that follows: these are real processes.
+#[cfg(not(feature = "simulator"))]
 #[test]
 fn child() {
     let Some(root) = std::env::var_os("BMUX_LOG_TEST_CHILD") else {
@@ -382,6 +406,7 @@ fn child() {
     writer.flush().unwrap();
 }
 
+#[cfg(not(feature = "simulator"))]
 fn start_child(root: &Path, run: &str) -> Child {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
@@ -394,6 +419,7 @@ fn start_child(root: &Path, run: &str) -> Child {
     command.spawn().unwrap()
 }
 
+#[cfg(not(feature = "simulator"))]
 fn wait_until_written(child: &mut Child) {
     use std::io::BufRead as _;
     let output = io::BufReader::new(child.stdout.as_mut().unwrap());
@@ -403,6 +429,7 @@ fn wait_until_written(child: &mut Child) {
     );
 }
 
+#[cfg(not(feature = "simulator"))]
 #[test]
 fn many_starts_at_once_delete_no_live_run_and_then_every_dead_one() {
     let temp = tempdir().unwrap();
@@ -434,7 +461,7 @@ fn many_starts_at_once_delete_no_live_run_and_then_every_dead_one() {
     // Before any of the others ends: from then on, its run may go as well.
     for name in &names[6..] {
         let files = logs(&runs.join(name));
-        let newest = std::fs::read_to_string(files.last().unwrap()).unwrap();
+        let newest = switchy_fs::sync::read_to_string(files.last().unwrap()).unwrap();
         assert!(newest.ends_with("line 099\n"), "{name}: {newest}");
     }
     for child in &mut live {

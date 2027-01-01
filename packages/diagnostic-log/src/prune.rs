@@ -307,7 +307,7 @@ fn candidate(path: PathBuf) -> Option<Candidate> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use switchy_fs::standard::temp_dir::{TempDir, tempdir};
+    use switchy_fs::{TempDir, tempdir};
 
     const DAY: Duration = Duration::from_hours(24);
 
@@ -323,6 +323,7 @@ mod tests {
         }
 
         /// A run of 100 bytes and its manifest, last written to `age` ago.
+        #[cfg(not(feature = "simulator"))]
         fn add(
             &self,
             name: &str,
@@ -332,7 +333,7 @@ mod tests {
             age: Duration,
         ) -> Option<File> {
             let dir = self.dir(name);
-            std::fs::create_dir_all(&dir).unwrap();
+            switchy_fs::sync::create_dir_all(&dir).unwrap();
             let lock = locked.then(|| lock_run(&dir).unwrap());
             let manifest = DiagnosticLogManifest {
                 format_version: 1,
@@ -347,12 +348,15 @@ mod tests {
                 dropped_events: 0,
             };
             let manifest = serde_json::to_vec(&manifest).unwrap();
-            std::fs::write(dir.join(MANIFEST_FILE_NAME), manifest).unwrap();
-            std::fs::write(dir.join("test_000000.log"), [b'x'; 100]).unwrap();
+            switchy_fs::sync::write(dir.join(MANIFEST_FILE_NAME), manifest).unwrap();
+            switchy_fs::sync::write(dir.join("test_000000.log"), [b'x'; 100]).unwrap();
             self.set_age(name, age);
             lock
         }
 
+        /// Not in simulator builds, as the tests that need it: simulated files take their times
+        /// from the clock only.
+        #[cfg(not(feature = "simulator"))]
         fn set_age(&self, name: &str, age: Duration) {
             let time = SystemTime::now() - age;
             for entry in std::fs::read_dir(self.dir(name)).unwrap() {
@@ -382,9 +386,10 @@ mod tests {
         }
 
         fn left(&self) -> Vec<String> {
-            let mut names = std::fs::read_dir(self.0.path().join("runs"))
+            let mut names = switchy_fs::sync::read_dir_sorted(self.0.path().join("runs"))
                 .unwrap()
-                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .into_iter()
+                .map(|entry| entry.file_name().into_string().unwrap())
                 .collect::<Vec<_>>();
             names.sort();
             names
@@ -392,7 +397,7 @@ mod tests {
     }
 
     /// The process id of a child that ended.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     fn ended_pid() -> u32 {
         let starting = crate::tests::process_starts();
         let mut child = switchy_process::Command::new("true").spawn().unwrap();
@@ -402,7 +407,7 @@ mod tests {
     }
 
     // Directories cannot be given a time on Windows with std alone.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[test]
     fn a_live_run_stays_however_old_and_a_dead_one_goes_though_its_pid_is_in_use() {
         let _no_starts = crate::tests::process_starts();
@@ -420,7 +425,7 @@ mod tests {
         assert_eq!(runs.left(), [""; 0]);
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[test]
     fn a_run_from_before_the_lock_is_known_by_its_process() {
         let runs = Runs::new();
@@ -434,10 +439,10 @@ mod tests {
     #[test]
     fn a_run_being_made_is_not_dead() {
         let runs = Runs::new();
-        std::fs::create_dir_all(runs.dir("made")).unwrap();
-        std::fs::create_dir_all(runs.dir("unlocked")).unwrap();
-        std::fs::write(runs.dir("unlocked").join(LOCK_FILE_NAME), "").unwrap();
-        std::fs::write(runs.dir("unlocked").join("test_000000.log"), "started").unwrap();
+        switchy_fs::sync::create_dir_all(runs.dir("made")).unwrap();
+        switchy_fs::sync::create_dir_all(runs.dir("unlocked")).unwrap();
+        switchy_fs::sync::write(runs.dir("unlocked").join(LOCK_FILE_NAME), "").unwrap();
+        switchy_fs::sync::write(runs.dir("unlocked").join("test_000000.log"), "started").unwrap();
         runs.prune(Some(DAY), 1);
         assert_eq!(runs.left(), ["made", "unlocked"]);
     }
@@ -445,22 +450,23 @@ mod tests {
     #[test]
     fn a_run_left_half_deleted_goes_at_the_next_pruning() {
         let runs = Runs::new();
-        std::fs::create_dir_all(runs.dir("half.deleted")).unwrap();
-        std::fs::write(runs.dir("half.deleted").join("test_000000.log"), "rest").unwrap();
+        switchy_fs::sync::create_dir_all(runs.dir("half.deleted")).unwrap();
+        switchy_fs::sync::write(runs.dir("half.deleted").join("test_000000.log"), "rest").unwrap();
         runs.prune(None, 1);
         assert_eq!(runs.left(), [""; 0]);
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[test]
     fn a_run_left_half_made_goes_after_a_day() {
         let runs = Runs::new();
-        std::fs::create_dir_all(runs.dir("left")).unwrap();
+        switchy_fs::sync::create_dir_all(runs.dir("left")).unwrap();
         runs.set_age("left", DAY * 2);
         runs.prune(Some(DAY), 0);
         assert_eq!(runs.left(), [""; 0]);
     }
 
+    #[cfg(not(feature = "simulator"))]
     #[test]
     fn the_run_written_to_last_stays_longest() {
         let _no_starts = crate::tests::process_starts();

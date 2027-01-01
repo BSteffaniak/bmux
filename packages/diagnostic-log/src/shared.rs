@@ -288,9 +288,7 @@ fn hidden_path(path: &Path, suffix: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BackgroundWriter, QueueLimit};
     use std::collections::BTreeMap;
-    use std::time::Duration;
 
     const SMALL: SegmentLimit = SegmentLimit {
         bytes: 10,
@@ -299,9 +297,10 @@ mod tests {
 
     /// The names and contents of the files at `directory`, but for the lock.
     fn files(directory: &Path) -> BTreeMap<String, String> {
-        std::fs::read_dir(directory)
+        fs::read_dir_sorted(directory)
             .unwrap()
-            .map(|entry| entry.unwrap().path())
+            .into_iter()
+            .map(|entry| entry.path())
             .filter(|path| path.extension().is_none_or(|extension| extension != "lock"))
             .map(|path| {
                 let name = path.file_name().unwrap().to_str().unwrap().to_owned();
@@ -318,10 +317,10 @@ mod tests {
 
     #[test]
     fn a_full_segment_is_left_for_a_new_one_and_the_oldest_removed() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let temp = switchy_fs::tempdir().unwrap();
         let directory = temp.path().join("made/by/the/first/write");
         let mut log = SharedLog::new(directory.join("events.jsonl"), SMALL);
-        assert!(!directory.exists());
+        assert!(!switchy_fs::exists(&directory));
         log.write_all(b"1234\n").unwrap();
         log.write_all(b"6789\n").unwrap();
         assert_eq!(
@@ -349,7 +348,7 @@ mod tests {
 
     #[test]
     fn a_crash_while_carrying_over_loses_and_repeats_nothing() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let temp = switchy_fs::tempdir().unwrap();
         let path = temp.path().join("events.jsonl");
         // Before the new segment had its name.
         fs::write(&path, "1st\n2nd 5\n3rd\n").unwrap();
@@ -369,11 +368,11 @@ mod tests {
         assert_eq!(files(temp.path()), after);
     }
 
-    // Windows would fill the hole.
-    #[cfg(unix)]
+    // Windows would fill the hole, and a simulated file is all in memory.
+    #[cfg(all(unix, not(feature = "simulator")))]
     #[test]
     fn only_the_end_of_an_oversized_file_is_read() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let temp = switchy_fs::tempdir().unwrap();
         let path = temp.path().join("events.jsonl");
         let mut file = File::create(&path).unwrap();
         // Sparse, so it takes no space. Read whole, it would not fit memory.
@@ -411,7 +410,7 @@ mod tests {
             ),
             ("no line at all", expected([("events.jsonl", "new\n")])),
         ] {
-            let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+            let temp = switchy_fs::tempdir().unwrap();
             let path = temp.path().join("events.jsonl");
             fs::write(&path, old).unwrap();
             let mut log = SharedLog::new(path, SMALL);
@@ -422,7 +421,7 @@ mod tests {
 
     #[test]
     fn only_the_logs_own_segments_are_touched() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let temp = switchy_fs::tempdir().unwrap();
         let others = [
             "events.01.jsonl",
             "events.0.jsonl",
@@ -446,7 +445,7 @@ mod tests {
 
     #[test]
     fn writers_follow_each_other_to_new_segments() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let temp = switchy_fs::tempdir().unwrap();
         let path = temp.path().join("events.jsonl");
         let mut one = SharedLog::new(path.clone(), SMALL);
         let mut other = SharedLog::new(path, SMALL);
@@ -465,7 +464,7 @@ mod tests {
 
     #[test]
     fn a_log_removed_under_its_writer_is_begun_anew() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let temp = switchy_fs::tempdir().unwrap();
         let directory = temp.path().join("diagnostics");
         let path = directory.join("events.jsonl");
         let mut log = SharedLog::new(path.clone(), SMALL);
@@ -483,130 +482,138 @@ mod tests {
         assert_eq!(files(&directory), expected([("events.jsonl", "4\n")]));
     }
 
-    const CHILD_PATH: &str = "BMUX_TEST_SHARED_LOG_PATH";
-    const CHILD_NAME: &str = "BMUX_TEST_SHARED_LOG_NAME";
-    const CHILD_SEGMENTS: &str = "BMUX_TEST_SHARED_LOG_SEGMENTS";
-    const PROCESSES: usize = 3;
-    const LINES: usize = 2000;
-    const OLD_LINES: usize = 3000;
-    const SEGMENT_BYTES: u64 = 8 * 1024;
+    // Not in simulator builds: these are real processes.
+    #[cfg(not(feature = "simulator"))]
+    mod processes {
+        use super::*;
+        use crate::{BackgroundWriter, QueueLimit};
+        use std::time::Duration;
 
-    fn line(process: usize, number: usize) -> String {
-        format!("{process} {number} {}\n", "x".repeat(number % 50))
-    }
+        const CHILD_PATH: &str = "BMUX_TEST_SHARED_LOG_PATH";
+        const CHILD_NAME: &str = "BMUX_TEST_SHARED_LOG_NAME";
+        const CHILD_SEGMENTS: &str = "BMUX_TEST_SHARED_LOG_SEGMENTS";
+        const PROCESSES: usize = 3;
+        const LINES: usize = 2000;
+        const OLD_LINES: usize = 3000;
+        const SEGMENT_BYTES: u64 = 8 * 1024;
 
-    /// Not a test of its own: what each process of
-    /// [`processes_share_a_log_without_losing_or_mixing_lines`] runs.
-    #[test]
-    fn shared_log_child() {
-        let Some(path) = std::env::var_os(CHILD_PATH) else {
-            return;
-        };
-        let process = std::env::var(CHILD_NAME).unwrap().parse().unwrap();
-        let limit = SegmentLimit {
-            bytes: SEGMENT_BYTES,
-            segments: std::env::var(CHILD_SEGMENTS).unwrap().parse().unwrap(),
-        };
-        // As the runtime does it, so writes hold one line or many.
-        let (writer, guard) = BackgroundWriter::start(
-            "test-log",
-            QueueLimit::default(),
-            SharedLog::new(PathBuf::from(path), limit),
-            |count| format!("dropped {count}\n").into_bytes(),
-        )
-        .unwrap();
-        for number in 0..LINES {
-            writer.write_line(line(process, number));
-            if number % 20 == 0 {
-                assert!(writer.flush(Duration::from_secs(60)));
-            }
+        fn line(process: usize, number: usize) -> String {
+            format!("{process} {number} {}\n", "x".repeat(number % 50))
         }
-        assert!(writer.flush(Duration::from_secs(60)));
-        drop(guard);
-    }
 
-    /// Runs the processes at once, and returns the segments they left.
-    fn run_processes(directory: &Path, segments_kept: usize) -> Vec<Segment> {
-        let path = directory.join("events.jsonl");
-        // From before the limit, with lines like those of another process.
-        let old: String = (0..OLD_LINES)
-            .map(|number| line(PROCESSES, number))
-            .collect();
-        assert!(old.len() as u64 > 4 * SEGMENT_BYTES);
-        fs::write(&path, old).unwrap();
-        let children: Vec<_> = (0..PROCESSES)
-            .map(|name| {
-                let _starting = crate::tests::process_starts();
-                switchy_process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", "shared::tests::shared_log_child"])
-                    .env(CHILD_PATH, &path)
-                    .env(CHILD_NAME, name.to_string())
-                    .env(CHILD_SEGMENTS, segments_kept.to_string())
-                    .stdout(switchy_process::Stdio::null())
-                    .spawn()
+        /// Not a test of its own: what each process of
+        /// [`processes_share_a_log_without_losing_or_mixing_lines`] runs.
+        #[test]
+        fn shared_log_child() {
+            let Some(path) = std::env::var_os(CHILD_PATH) else {
+                return;
+            };
+            let process = std::env::var(CHILD_NAME).unwrap().parse().unwrap();
+            let limit = SegmentLimit {
+                bytes: SEGMENT_BYTES,
+                segments: std::env::var(CHILD_SEGMENTS).unwrap().parse().unwrap(),
+            };
+            // As the runtime does it, so writes hold one line or many.
+            let (writer, guard) = BackgroundWriter::start(
+                "test-log",
+                QueueLimit::default(),
+                SharedLog::new(PathBuf::from(path), limit),
+                |count| format!("dropped {count}\n").into_bytes(),
+            )
+            .unwrap();
+            for number in 0..LINES {
+                writer.write_line(line(process, number));
+                if number % 20 == 0 {
+                    assert!(writer.flush(Duration::from_secs(60)));
+                }
+            }
+            assert!(writer.flush(Duration::from_secs(60)));
+            drop(guard);
+        }
+
+        /// Runs the processes at once, and returns the segments they left.
+        fn run_processes(directory: &Path, segments_kept: usize) -> Vec<Segment> {
+            let path = directory.join("events.jsonl");
+            // From before the limit, with lines like those of another process.
+            let old: String = (0..OLD_LINES)
+                .map(|number| line(PROCESSES, number))
+                .collect();
+            assert!(old.len() as u64 > 4 * SEGMENT_BYTES);
+            fs::write(&path, old).unwrap();
+            let children: Vec<_> = (0..PROCESSES)
+                .map(|name| {
+                    let _starting = crate::tests::process_starts();
+                    switchy_process::Command::new(std::env::current_exe().unwrap())
+                        .args(["--exact", "shared::tests::processes::shared_log_child"])
+                        .env(CHILD_PATH, &path)
+                        .env(CHILD_NAME, name.to_string())
+                        .env(CHILD_SEGMENTS, segments_kept.to_string())
+                        .stdout(switchy_process::Stdio::null())
+                        .spawn()
+                        .unwrap()
+                })
+                .collect();
+            for mut child in children {
+                assert!(child.wait().unwrap().success());
+            }
+            let left = segments(&path).unwrap();
+            assert!(left.iter().all(|segment| segment.bytes <= SEGMENT_BYTES));
+            assert!(left.first().unwrap().number > 0, "the old file was kept");
+            left
+        }
+
+        /// The numbers of each process's lines, in the order of the log, and last
+        /// those of the old file's. Fails on a line that is not as it was written.
+        fn lines_by_process(segments: &[Segment]) -> Vec<Vec<usize>> {
+            let mut lines = vec![Vec::new(); PROCESSES + 1];
+            for segment in segments {
+                for read in fs::read_to_string(&segment.path)
                     .unwrap()
-            })
-            .collect();
-        for mut child in children {
-            assert!(child.wait().unwrap().success());
+                    .split_inclusive('\n')
+                {
+                    let mut words = read.split(' ');
+                    let process: usize = words.next().unwrap().parse().unwrap();
+                    let number: usize = words.next().unwrap().parse().unwrap();
+                    assert_eq!(read, line(process, number));
+                    lines[process].push(number);
+                }
+            }
+            lines
         }
-        let left = segments(&path).unwrap();
-        assert!(left.iter().all(|segment| segment.bytes <= SEGMENT_BYTES));
-        assert!(left.first().unwrap().number > 0, "the old file was kept");
-        left
-    }
 
-    /// The numbers of each process's lines, in the order of the log, and last
-    /// those of the old file's. Fails on a line that is not as it was written.
-    fn lines_by_process(segments: &[Segment]) -> Vec<Vec<usize>> {
-        let mut lines = vec![Vec::new(); PROCESSES + 1];
-        for segment in segments {
-            for read in fs::read_to_string(&segment.path)
-                .unwrap()
-                .split_inclusive('\n')
-            {
-                let mut words = read.split(' ');
-                let process: usize = words.next().unwrap().parse().unwrap();
-                let number: usize = words.next().unwrap().parse().unwrap();
-                assert_eq!(read, line(process, number));
-                lines[process].push(number);
+        #[test]
+        fn processes_share_a_log_without_losing_or_mixing_lines() {
+            let temp = switchy_fs::tempdir().unwrap();
+            let left = run_processes(temp.path(), usize::MAX);
+            assert!(left.len() > 10, "{left:?}");
+            let mut lines = lines_by_process(&left);
+            // Carried over once, whichever process came first: the newest lines,
+            // and as many as fit.
+            let carried = lines.pop().unwrap();
+            assert_eq!(carried, (carried[0]..OLD_LINES).collect::<Vec<_>>());
+            let bytes: usize = carried
+                .iter()
+                .map(|number| line(PROCESSES, *number).len())
+                .sum();
+            let one_more = bytes + line(PROCESSES, carried[0] - 1).len();
+            assert!(bytes as u64 <= SEGMENT_BYTES && one_more as u64 > SEGMENT_BYTES);
+            for lines in lines {
+                assert_eq!(lines, (0..LINES).collect::<Vec<_>>());
             }
         }
-        lines
-    }
 
-    #[test]
-    fn processes_share_a_log_without_losing_or_mixing_lines() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let left = run_processes(temp.path(), usize::MAX);
-        assert!(left.len() > 10, "{left:?}");
-        let mut lines = lines_by_process(&left);
-        // Carried over once, whichever process came first: the newest lines,
-        // and as many as fit.
-        let carried = lines.pop().unwrap();
-        assert_eq!(carried, (carried[0]..OLD_LINES).collect::<Vec<_>>());
-        let bytes: usize = carried
-            .iter()
-            .map(|number| line(PROCESSES, *number).len())
-            .sum();
-        let one_more = bytes + line(PROCESSES, carried[0] - 1).len();
-        assert!(bytes as u64 <= SEGMENT_BYTES && one_more as u64 > SEGMENT_BYTES);
-        for lines in lines {
-            assert_eq!(lines, (0..LINES).collect::<Vec<_>>());
-        }
-    }
-
-    #[test]
-    fn processes_that_share_a_log_keep_it_within_its_limit() {
-        let temp = switchy_fs::standard::temp_dir::tempdir().unwrap();
-        let left = run_processes(temp.path(), 2);
-        assert_eq!(left.len(), 2, "{left:?}");
-        assert_eq!(left[0].number + 1, left[1].number);
-        let lines = lines_by_process(&left);
-        // The newest lines are the ones kept.
-        assert!(lines.iter().any(|lines| lines.last() == Some(&(LINES - 1))));
-        for lines in lines {
-            assert!(lines.is_sorted_by(|one, next| one + 1 == *next));
+        #[test]
+        fn processes_that_share_a_log_keep_it_within_its_limit() {
+            let temp = switchy_fs::tempdir().unwrap();
+            let left = run_processes(temp.path(), 2);
+            assert_eq!(left.len(), 2, "{left:?}");
+            assert_eq!(left[0].number + 1, left[1].number);
+            let lines = lines_by_process(&left);
+            // The newest lines are the ones kept.
+            assert!(lines.iter().any(|lines| lines.last() == Some(&(LINES - 1))));
+            for lines in lines {
+                assert!(lines.is_sorted_by(|one, next| one + 1 == *next));
+            }
         }
     }
 }
