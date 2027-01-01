@@ -47,8 +47,9 @@ use bmux_text::font::MonospaceFont;
 
 pub use self::dom::NativeDom;
 use self::dom::ext;
+pub use self::images::Image;
 pub use self::images::svg_image_size;
-use self::images::{Images, Loaded, Wish};
+use self::images::{Images, Wish};
 use self::parse::PausingParser;
 use self::style::{Generated, Styles, generated_key};
 use crate::assets::AssetLoader;
@@ -609,7 +610,7 @@ impl NativePage {
     }
 
     /// The image of the `<img>` element `id`, if it names one (see [`Images::get`]).
-    fn image_of(&mut self, id: Id) -> Option<Loaded> {
+    fn image_of(&mut self, id: Id) -> Option<Image> {
         let attr = |name: &str| self.native.dom.get_attribute(id, name);
         let src = attr("src").filter(|src| !src.trim().is_empty())?;
         let crossorigin = attr("crossorigin");
@@ -654,7 +655,7 @@ impl NativePage {
                 // Image sizes are far below f32 precision limits.
                 let natural = loaded
                     .as_ref()
-                    .and_then(Loaded::size)
+                    .and_then(Image::size)
                     .map(|size| ReplacedContent::sized(size.width as f32, size.height as f32));
                 natural.unwrap_or_else(|| {
                     let alt = self.native.dom.get_attribute(id, "alt").unwrap_or_default();
@@ -3361,11 +3362,11 @@ impl Page for NativePage {
         }
         let src = dom.get_attribute(id, "src").ok_or_else(missing)?;
         match self.images.peek(&self.assets, &src) {
-            Some(Loaded::Raster(image)) => Ok(IslandContent::Pixels(image.clone())),
+            Some(Image::Raster(image)) => Ok(IslandContent::Pixels(image.clone())),
             #[cfg(feature = "svg-raster")]
-            Some(Loaded::Svg(svg, _)) => Ok(IslandContent::PreparedSvg(svg.clone())),
+            Some(Image::Svg(svg, _)) => Ok(IslandContent::PreparedSvg(svg.clone())),
             #[cfg(not(feature = "svg-raster"))]
-            Some(Loaded::Svg(source, _)) => Ok(IslandContent::Svg {
+            Some(Image::Svg(source, _)) => Ok(IslandContent::Svg {
                 source: source.clone(),
             }),
             _ => Err(HtmlError::new(

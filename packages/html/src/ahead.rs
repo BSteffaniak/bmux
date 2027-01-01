@@ -41,6 +41,10 @@ const IMAGES_MEANWHILE: usize = 8;
 const MAX_KEPT: usize = 2048;
 /// The bytes kept for elements that did not take them yet.
 const MAX_KEPT_BYTES: usize = 96 * 1024 * 1024;
+/// The bytes of pixels kept for images that did not take them yet. Those past it decode theirs
+/// when they are laid out.
+#[cfg(feature = "native")]
+const MAX_KEPT_PIXELS: usize = 128 * 1024 * 1024;
 
 /// What an element asks for: the absolute URL, for what, and in which CORS mode.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,6 +73,16 @@ pub struct Loaded {
     pub result: Result<Asset, NetworkError>,
     /// The policies it was loaded under (`csp_generation`).
     pub generation: u64,
+    /// What an image shows, when it was prepared beside the page.
+    #[cfg(feature = "native")]
+    pub image: Option<Box<crate::native::Image>>,
+}
+
+#[cfg(feature = "native")]
+impl Loaded {
+    fn pixel_bytes(&self) -> usize {
+        self.image.as_ref().map_or(0, |image| image.pixel_bytes())
+    }
 }
 
 /// Ends a load early.
@@ -145,6 +159,8 @@ struct Store {
     /// What each module here imports, as it is written there.
     imports: BTreeMap<Key, Arc<[String]>>,
     kept_bytes: usize,
+    #[cfg(feature = "native")]
+    kept_pixels: usize,
     /// How many loads ended, and pieces of the source came.
     arrivals: u64,
 }
@@ -278,13 +294,25 @@ impl Ahead {
     }
 
     /// The load of `key` ended. `imports`: what the module it is imports.
-    pub fn finish(&self, key: &Key, loaded: Loaded, imports: Option<Vec<String>>) {
+    pub fn finish(
+        &self,
+        key: &Key,
+        #[cfg_attr(not(feature = "native"), allow(unused_mut))] mut loaded: Loaded,
+        imports: Option<Vec<String>>,
+    ) {
         lock(&self.flights).remove(key);
         let tasks = {
             let mut store = lock(&self.store);
             let urgency = key.urgency();
             store.running[urgency] = store.running[urgency].saturating_sub(1);
             store.kept_bytes += loaded.result.as_ref().map_or(0, |asset| asset.bytes.len());
+            #[cfg(feature = "native")]
+            {
+                if store.kept_pixels + loaded.pixel_bytes() > MAX_KEPT_PIXELS {
+                    loaded.image = None;
+                }
+                store.kept_pixels += loaded.pixel_bytes();
+            }
             store.arrivals += 1;
             if let Some(imports) = imports {
                 store.imports.insert(key.clone(), imports.into());
@@ -335,6 +363,10 @@ impl Ahead {
         };
         let bytes = loaded.result.as_ref().map_or(0, |asset| asset.bytes.len());
         store.kept_bytes = store.kept_bytes.saturating_sub(bytes);
+        #[cfg(feature = "native")]
+        {
+            store.kept_pixels = store.kept_pixels.saturating_sub(loaded.pixel_bytes());
+        }
         drop(store);
         Some(*loaded)
     }
@@ -497,5 +529,37 @@ mod tests {
         assert_eq!(style_imports(css), ["a.css", "b.css", "c;d.css"]);
         assert_eq!(style_imports("p{}"), Vec::<String>::new());
         assert_eq!(style_imports("@import \"open"), Vec::<String>::new());
+    }
+
+    /// Pixels past the bound are not kept; the file is.
+    #[cfg(feature = "native")]
+    #[test]
+    fn kept_pixels_are_bounded() {
+        use crate::models::{PixelSize, RasterImage};
+        let ahead = Ahead::new(Arc::new(|_| {}), None);
+        let key = |at: usize| Key {
+            url: format!("https://a.test/{at}"),
+            destination: Destination::Image,
+            cors: None,
+        };
+        let pixels: Arc<[u8]> = vec![0; MAX_KEPT_PIXELS / 2].into();
+        let load = |at: usize| {
+            let image = crate::native::Image::Raster(RasterImage {
+                size: PixelSize::new(1, 1),
+                rgba: pixels.clone(),
+            });
+            let loaded = Loaded {
+                result: Err(NetworkError::new(NetworkErrorKind::Transport, "none")),
+                generation: 0,
+                image: Some(Box::new(image)),
+            };
+            ahead.finish(&key(at), loaded, None);
+        };
+        let is_kept = |at| ahead.take(&key(at)).unwrap().image.is_some();
+        (0..3).for_each(load);
+        assert_eq!([0, 1, 2].map(is_kept), [true, true, false]);
+        load(3);
+        assert!(is_kept(3));
+        assert_eq!(lock(&ahead.store).kept_pixels, 0);
     }
 }

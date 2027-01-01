@@ -209,31 +209,32 @@ impl SourceIndex {
     fn new(source: std::sync::Arc<str>) -> Self {
         let mut marks = vec![(0, 0, 0)];
         let (mut line, mut col, mut since) = (0u32, 0u32, 0usize);
-        let mut chars = source.char_indices().peekable();
-        while let Some((i, c)) = chars.next() {
-            let terminator = match c {
-                '\r' => {
-                    if chars.peek().is_some_and(|&(_, n)| n == '\n') {
-                        chars.next();
-                    }
-                    true
+        let mut at = 0;
+        while at < source.len() {
+            let end = source.len().min(at + CHECKPOINT_BYTES - since);
+            let plain = plain_bytes(&source.as_bytes()[at..end]);
+            at += plain;
+            since += plain;
+            col += to_u32(plain);
+            if since < CHECKPOINT_BYTES {
+                let Some(c) = source[at..].chars().next() else {
+                    break;
+                };
+                at += c.len_utf8();
+                if matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}') {
+                    at += usize::from(c == '\r' && source[at..].starts_with('\n'));
+                    line += 1;
+                    col = 0;
+                    since = 0;
+                    marks.push((to_u32(at), line, 0));
+                    continue;
                 }
-                '\n' | '\u{2028}' | '\u{2029}' => true,
-                _ => false,
-            };
-            if terminator {
-                line += 1;
-                col = 0;
-                since = 0;
-                let next = chars.peek().map_or(source.len(), |&(j, _)| j);
-                marks.push((to_u32(next), line, 0));
-                continue;
+                col += to_u32(c.len_utf16());
+                since += c.len_utf8();
             }
-            col += to_u32(c.len_utf16());
-            since += c.len_utf8();
             if since >= CHECKPOINT_BYTES {
                 since = 0;
-                marks.push((to_u32(i + c.len_utf8()), line, col));
+                marks.push((to_u32(at), line, col));
             }
         }
         Self { source, marks }
@@ -244,12 +245,35 @@ impl SourceIndex {
         let at = self.marks.partition_point(|m| m.0 <= offset).max(1) - 1;
         let (start, line, col) = self.marks[at];
         let end = (offset as usize).min(self.source.len());
-        let extra = self
-            .source
-            .get(start as usize..end)
-            .map_or(0, |s| s.encode_utf16().count());
+        let extra = self.source.get(start as usize..end).map_or(0, |s| {
+            if s.is_ascii() {
+                s.len()
+            } else {
+                s.encode_utf16().count()
+            }
+        });
         (line + 1, col + to_u32(extra) + 1)
     }
+}
+
+/// How many bytes at the start of `bytes` are ASCII characters that end no line: most of a script,
+/// which is a megabyte for some.
+fn plain_bytes(bytes: &[u8]) -> usize {
+    let is_plain = |b: u8| !matches!(b, b'\n' | b'\r' | 0x80..);
+    let (blocks, _) = bytes.as_chunks::<32>();
+    // (All of a block are looked at, which takes an instruction or two.)
+    let plain = blocks
+        .iter()
+        .take_while(|block| {
+            block
+                .iter()
+                .fold(0, |other, &b| other | u8::from(!is_plain(b)))
+                == 0
+        })
+        .count()
+        * 32;
+    let rest = &bytes[plain..];
+    plain + rest.iter().take_while(|&&b| is_plain(b)).count()
 }
 
 fn to_u32(n: usize) -> u32 {
@@ -623,5 +647,41 @@ mod tests {
         let idx = SourceIndex::new(std::sync::Arc::from(src.as_str()));
         assert!(idx.marks.len() > 2);
         assert_eq!(idx.position(2 * 9_000), (1, 9_001));
+    }
+
+    /// The same as counting from the start, wherever lines, blocks and checkpoints end.
+    #[test]
+    fn positions_are_those_of_counting() {
+        let mut source = String::new();
+        let mut random = 7_u32;
+        while source.len() < 30_000 {
+            random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let text = ["\n", "\r", "\r\n", "\u{2029}", "é", "\u{1F600}"];
+            source.push_str(&"x".repeat((random >> 16) as usize % 90));
+            if random % 3 == 0 {
+                source.push_str(text[(random >> 8) as usize % text.len()]);
+            }
+            if random % 97 == 0 {
+                source.push_str(&"y".repeat(9_000));
+            }
+        }
+        let index = SourceIndex::new(std::sync::Arc::from(source.as_str()));
+        let (mut line, mut col) = (1, 1);
+        let mut before = ' ';
+        for (at, c) in source.char_indices() {
+            if before == '\r' && c == '\n' {
+                // (The line ends after it.)
+                (line, col) = (line - 1, 0);
+            }
+            if col > 0 {
+                let at = u32::try_from(at).unwrap();
+                assert_eq!(index.position(at), (line, col), "at {at}");
+            }
+            col += u32::try_from(c.len_utf16()).unwrap();
+            if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                (line, col) = (line + 1, 1);
+            }
+            before = c;
+        }
     }
 }

@@ -1,9 +1,10 @@
-//! Scripts compiled, and stylesheets parsed, beside the pages that will use them.
+//! Scripts compiled, stylesheets parsed and images decoded beside the pages that will use them.
 //!
-//! A script or stylesheet that loads beside its page ([`crate::ahead`]) is prepared when its
+//! What loads beside its page ([`crate::ahead`]) is prepared when its
 //! download ends, on threads that all documents of the process share, before the page is told
-//! that it is there. The page then takes the code from the process's code cache, and the sheet
-//! from [`crate::native::sheets`], instead of parsing while nothing else of it runs.
+//! that it is there. The page then takes the code from the process's code cache, the sheet from
+//! [`crate::native::sheets`], and the image from the load itself ([`crate::ahead::Loaded`]),
+//! instead of preparing them while nothing else of it runs.
 //!
 //! Threads start when there is something to do, and end when there is nothing more: a process
 //! that loads no page has none. All functions of a script are compiled, about twice the size of
@@ -24,18 +25,28 @@ const STACK_BYTES: usize = 32 * 1024 * 1024;
 /// What of it the parser and compiler of scripts may use, the same as on a page's thread.
 #[cfg(feature = "bmux_js")]
 const SCRIPT_STACK_BYTES: usize = 8 * 1024 * 1024;
-/// How much may wait for a thread. Pages do the rest themselves.
+/// How much of an urgency may wait for a thread. Pages do the rest themselves.
 const MAX_WAITING: usize = 64;
 
 type Job = Box<dyn FnOnce() + Send>;
 
+/// What is done first: nothing is shown without stylesheets, and images are shown last.
+#[derive(Clone, Copy)]
+enum Urgency {
+    Style,
+    #[cfg(feature = "bmux_js")]
+    Script,
+    Image,
+}
+
 struct Queue {
-    waiting: VecDeque<Job>,
+    /// By urgency.
+    waiting: [VecDeque<Job>; 3],
     threads: usize,
 }
 
 static QUEUE: Mutex<Queue> = Mutex::new(Queue {
-    waiting: VecDeque::new(),
+    waiting: [const { VecDeque::new() }; 3],
     threads: 0,
 });
 
@@ -53,7 +64,7 @@ pub fn compile(
     done: impl FnOnce() + Send + 'static,
 ) {
     let compile = move || bmux_web_api::bmux_js::compile_ahead(&source, &name, is_module);
-    run(compile, done, false);
+    run(compile, done, Urgency::Script);
 }
 
 /// Parses the stylesheet `source` for [`crate::native::sheets`] on another thread, before any
@@ -63,7 +74,7 @@ pub fn compile(
 pub fn parse(source: String, done: impl FnOnce() + Send + 'static) {
     let parts = match Parts::of(source) {
         Ok(parts) => Arc::new(parts),
-        Err(source) => return run(move || parse_ahead(&source), done, true),
+        Err(source) => return run(move || parse_ahead(&source), done, Urgency::Style),
     };
     let left = Arc::new(AtomicUsize::new(parts.count()));
     let done = Arc::new(Mutex::new(Some(done)));
@@ -80,13 +91,39 @@ pub fn parse(source: String, done: impl FnOnce() + Send + 'static) {
                 done();
             }
         };
-        run(move || part.parse(at), end, true);
+        run(move || part.parse(at), end, Urgency::Style);
     }
 }
 
-fn run(work: impl FnOnce() + Send + 'static, done: impl FnOnce() + Send + 'static, is_first: bool) {
+/// Prepares an image with `image` on another thread, after what is more urgent, then calls
+/// `done` as [`compile`] does: with `None` when there is no room for it.
+pub fn prepare<T: Send + 'static>(
+    image: impl FnOnce() -> Option<T> + Send + 'static,
+    done: impl FnOnce(Option<T>) + Send + 'static,
+) {
+    let prepared = Arc::new(Mutex::new(None));
+    let given = Arc::clone(&prepared);
+    let work = move || {
+        let image = image();
+        *given.lock().unwrap_or_else(PoisonError::into_inner) = image;
+    };
+    let done = move || {
+        let image = prepared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        done(image);
+    };
+    run(work, done, Urgency::Image);
+}
+
+fn run(
+    work: impl FnOnce() + Send + 'static,
+    done: impl FnOnce() + Send + 'static,
+    urgency: Urgency,
+) {
     let mut queue = queue();
-    if queue.waiting.len() >= MAX_WAITING {
+    if queue.waiting[urgency as usize].len() >= MAX_WAITING {
         drop(queue);
         done();
         return;
@@ -96,11 +133,7 @@ fn run(work: impl FnOnce() + Send + 'static, done: impl FnOnce() + Send + 'stati
         let _ = catch_unwind(AssertUnwindSafe(work));
         done();
     });
-    if is_first {
-        queue.waiting.push_front(job);
-    } else {
-        queue.waiting.push_back(job);
-    }
+    queue.waiting[urgency as usize].push_back(job);
     let starts = queue.threads < MAX_THREADS;
     queue.threads += usize::from(starts);
     drop(queue);
@@ -124,7 +157,7 @@ fn run(work: impl FnOnce() + Send + 'static, done: impl FnOnce() + Send + 'stati
 fn drain() {
     loop {
         let mut queue = queue();
-        let Some(job) = queue.waiting.pop_front() else {
+        let Some(job) = queue.waiting.iter_mut().find_map(VecDeque::pop_front) else {
             queue.threads -= 1;
             return;
         };
@@ -167,6 +200,29 @@ mod tests {
         all.sort_unstable();
         all.dedup_by_key(|(at, _)| *at);
         assert_eq!(all.len(), SCRIPTS);
+    }
+
+    /// Each page is told once: with its image, or without the one that failed or had no room.
+    #[test]
+    fn every_image_is_told() {
+        const IMAGES: usize = 3 * MAX_WAITING;
+        let (told, tells) = channel();
+        for at in 0..IMAGES {
+            let told = told.clone();
+            let image = move || {
+                assert!(at != 1, "an image that cannot be prepared");
+                Some(at)
+            };
+            prepare(image, move |image| told.send((at, image)).unwrap());
+        }
+        let mut all: Vec<_> = (0..IMAGES)
+            .map(|_| tells.recv_timeout(Duration::from_mins(1)).unwrap())
+            .collect();
+        all.sort_unstable();
+        assert!(all.iter().map(|(at, _)| *at).eq(0..IMAGES));
+        assert_eq!(all[0].1, Some(0));
+        assert_eq!(all[1].1, None);
+        assert!(all.iter().all(|(at, image)| image.is_none_or(|i| i == *at)));
     }
 
     /// The page finds the sheet of a long text when it is told, as if it was parsed at once.

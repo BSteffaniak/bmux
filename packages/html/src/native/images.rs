@@ -21,7 +21,7 @@ pub type SvgImage = Arc<str>;
 
 /// A loaded image.
 #[derive(Debug, Clone)]
-pub enum Loaded {
+pub enum Image {
     /// Decoded pixels.
     Raster(RasterImage),
     /// An SVG document with its natural size, when known.
@@ -30,7 +30,35 @@ pub enum Loaded {
     Failed,
 }
 
-impl Loaded {
+impl Image {
+    /// What the file `bytes` shows, on any thread.
+    pub fn prepare(bytes: &[u8]) -> Self {
+        let is_raster = SIGNATURES
+            .iter()
+            .any(|signature| bytes.starts_with(signature))
+            || bmux_raster::webp::is_webp(bytes);
+        if !is_raster {
+            return load_svg(bytes);
+        }
+        bmux_raster::decode(bytes, MAX_SIDE, MAX_SIDE, MAX_DECODED_BYTES).map_or(
+            Self::Failed,
+            |raster| {
+                Self::Raster(RasterImage {
+                    size: PixelSize::new(raster.width, raster.height),
+                    rgba: raster.rgba.into(),
+                })
+            },
+        )
+    }
+
+    /// The bytes its pixels take.
+    pub fn pixel_bytes(&self) -> usize {
+        match self {
+            Self::Raster(image) => image.rgba.len(),
+            _ => 0,
+        }
+    }
+
     /// The natural pixel size.
     pub const fn size(&self) -> Option<PixelSize> {
         match self {
@@ -44,7 +72,7 @@ impl Loaded {
 /// Images by resolved URL.
 #[derive(Debug, Default)]
 pub struct Images {
-    loaded: BTreeMap<String, Loaded>,
+    loaded: BTreeMap<String, Image>,
     /// Bumped when an image finishes loading.
     pub completions: u64,
     /// Those a layout went on without.
@@ -79,7 +107,7 @@ const MAX_DECODED_BYTES: u64 = 256 * 1024 * 1024;
 impl Images {
     /// The image at `src` (relative to the page), loading it on first use as its element
     /// wishes.
-    pub fn get(&mut self, assets: &AssetLoader, src: &str, wish: Wish<'_>) -> &Loaded {
+    pub fn get(&mut self, assets: &AssetLoader, src: &str, wish: Wish<'_>) -> &Image {
         let url = assets.resolve_href(src);
         self.later.remove(&wish.element);
         if !self.loaded.contains_key(&url) {
@@ -93,7 +121,7 @@ impl Images {
                     priority,
                 };
                 self.later.insert(wish.element, later);
-                return &Loaded::Failed;
+                return &Image::Failed;
             }
             if !assets.load_ahead_with(
                 &url,
@@ -107,9 +135,9 @@ impl Images {
                     bmux_web_fetch::Destination::Image,
                     crossorigin,
                 ));
-                return &Loaded::Failed;
+                return &Image::Failed;
             }
-            let loaded = load(assets, &url, crossorigin);
+            let loaded = assets.image(&url, crossorigin);
             self.completions += 1;
             self.loaded.insert(url.clone(), loaded);
         }
@@ -148,45 +176,22 @@ impl Images {
     }
 
     /// The image at `src`, if it was loaded.
-    pub fn peek(&self, assets: &AssetLoader, src: &str) -> Option<&Loaded> {
+    pub fn peek(&self, assets: &AssetLoader, src: &str) -> Option<&Image> {
         self.loaded.get(&assets.resolve_href(src))
     }
 }
 
-fn load(assets: &AssetLoader, url: &str, crossorigin: Option<&str>) -> Loaded {
-    let Ok(bytes) = assets.fetch_element(url, bmux_web_fetch::Destination::Image, crossorigin)
-    else {
-        return Loaded::Failed;
-    };
-    if SIGNATURES
-        .iter()
-        .any(|signature| bytes.starts_with(signature))
-        || bmux_raster::webp::is_webp(&bytes)
-    {
-        return bmux_raster::decode(&bytes, MAX_SIDE, MAX_SIDE, MAX_DECODED_BYTES).map_or(
-            Loaded::Failed,
-            |raster| {
-                Loaded::Raster(RasterImage {
-                    size: PixelSize::new(raster.width, raster.height),
-                    rgba: raster.rgba.into(),
-                })
-            },
-        );
-    }
-    load_svg(&bytes)
-}
-
 /// An SVG image (text, or gzip-compressed `.svgz`), parsed by `bmux_svg`.
 #[cfg(feature = "svg-raster")]
-fn load_svg(bytes: &[u8]) -> Loaded {
+fn load_svg(bytes: &[u8]) -> Image {
     let compressed = bytes.starts_with(&[0x1f, 0x8b]);
     let text = String::from_utf8_lossy(bytes);
     let head = text.trim_start_matches('\u{feff}').trim_start();
     if !compressed && (!head.starts_with('<') || !text.contains("<svg")) {
-        return Loaded::Failed;
+        return Image::Failed;
     }
     let Ok(svg) = crate::svg_raster::prepare_data(bytes) else {
-        return Loaded::Failed;
+        return Image::Failed;
     };
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     // Positive, finite pixel sizes.
@@ -201,26 +206,26 @@ fn load_svg(bytes: &[u8]) -> Loaded {
     } else {
         svg_size(&text)
     };
-    Loaded::Svg(svg, size)
+    Image::Svg(svg, size)
 }
 
 /// An SVG image kept as source (drawing it needs the `svg-raster` feature).
 #[cfg(not(feature = "svg-raster"))]
-fn load_svg(bytes: &[u8]) -> Loaded {
+fn load_svg(bytes: &[u8]) -> Image {
     let text = String::from_utf8_lossy(bytes);
     let head = text.trim_start_matches('\u{feff}').trim_start();
     if head.starts_with('<') && text.contains("<svg") {
         let size = svg_size(&text);
-        return Loaded::Svg(text.into_owned().into(), size);
+        return Image::Svg(text.into_owned().into(), size);
     }
-    Loaded::Failed
+    Image::Failed
 }
 
 /// The size of the SVG image `bytes`, if it is one: its natural size, or that of replaced
 /// elements without one.
 pub fn svg_image_size(bytes: &[u8]) -> Option<PixelSize> {
     match load_svg(bytes) {
-        Loaded::Svg(_, size) => Some(size.unwrap_or_else(|| PixelSize::new(300, 150))),
+        Image::Svg(_, size) => Some(size.unwrap_or_else(|| PixelSize::new(300, 150))),
         _ => None,
     }
 }

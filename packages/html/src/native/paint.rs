@@ -11,7 +11,7 @@ use bmux_layout::input::NodeKey;
 use bmux_paint::{ControlContent, IslandContent, PaintSource, Pseudo, Resolved, Semantics};
 
 use super::dom::{NativeDom, ext};
-use super::images::{Images, Loaded};
+use super::images::{Image, Images};
 use super::style::{Generated, Styles, split_key};
 use crate::assets::AssetLoader;
 use crate::models::{FocusRole, IslandKind, IslandSource, NodeId};
@@ -166,13 +166,13 @@ impl PaintSource for PageSource<'_> {
                 .get_attribute(id, "src")
                 .and_then(|src| self.images.peek(self.assets, &src))
             {
-                Some(Loaded::Raster(image)) => {
+                Some(Image::Raster(image)) => {
                     (IslandKind::Image, Some(image.size), IslandSource::Lazy)
                 }
-                Some(Loaded::Svg(_, size)) if svg_raster => {
+                Some(Image::Svg(_, size)) if svg_raster => {
                     (IslandKind::Svg, *size, IslandSource::Lazy)
                 }
-                Some(Loaded::Svg(_, size)) => (
+                Some(Image::Svg(_, size)) => (
                     IslandKind::Svg,
                     *size,
                     unavailable("SVG needs the svg-raster feature"),

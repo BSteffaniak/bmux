@@ -1389,7 +1389,9 @@ impl AssetLoader {
         let url = self.resolve_href(url);
         let cors = crossorigin.map(cors_mode);
         if let Some(asset) = self.take_ahead(&url, destination, cors) {
-            return asset.map(|asset| asset.bytes).map_err(|e| error(&url, &e));
+            return (asset.result)
+                .map(|asset| asset.bytes)
+                .map_err(|e| error(&url, &e));
         }
         let fetcher = self.fetcher_for(&url);
         let result = cors.map_or_else(
@@ -1397,6 +1399,25 @@ impl AssetLoader {
             |credentials| fetcher.fetch_cors_asset(&url, destination, credentials),
         );
         result.map(|asset| asset.bytes).map_err(|e| error(&url, &e))
+    }
+
+    /// The image at `url` as [`Self::fetch_element`] fetches it, prepared if that did not happen
+    /// beside the page.
+    #[cfg(feature = "native")]
+    pub(crate) fn image(&self, url: &str, crossorigin: Option<&str>) -> crate::native::Image {
+        use crate::native::Image;
+        let url = self.resolve_href(url);
+        let loaded = self.take_ahead(&url, Destination::Image, crossorigin.map(cors_mode));
+        let bytes = match loaded {
+            Some(Loaded {
+                image: Some(image), ..
+            }) => return *image,
+            Some(loaded) => loaded.result.ok().map(|asset| asset.bytes),
+            None => self
+                .fetch_element(&url, Destination::Image, crossorigin)
+                .ok(),
+        };
+        bytes.map_or(Image::Failed, |bytes| Image::prepare(&bytes))
     }
 
     fn fetcher_for(&self, url: &str) -> PageFetcher<SharedTransport> {
@@ -1421,7 +1442,7 @@ impl AssetLoader {
         url: &str,
         destination: Destination,
         cors: Option<bmux_web_fetch::CredentialsMode>,
-    ) -> Option<Result<bmux_web_fetch::page::Asset, NetworkError>> {
+    ) -> Option<Loaded> {
         let ahead = self.ahead.as_ref()?;
         let key = Key {
             url: url.to_string(),
@@ -1438,7 +1459,7 @@ impl AssetLoader {
                 return None;
             }
         }
-        Some(loaded.result)
+        Some(loaded)
     }
 
     /// Whether subresources load beside the page (see [`NetworkHooks::spawn`]).
@@ -1959,9 +1980,36 @@ impl LoadsAhead {
                 .map(|asset| String::from_utf8_lossy(&asset.bytes).into_owned());
             #[cfg(feature = "native")]
             let (is_style, name) = (key.destination == Destination::Style, key.url.clone());
+            #[cfg(feature = "native")]
+            if key.destination == Destination::Image
+                && let Ok(asset) = &result
+            {
+                let bytes = asset.bytes.clone();
+                let is_wanted = ahead.clone();
+                let prepare = move || {
+                    (is_wanted.strong_count() > 0).then(|| crate::native::Image::prepare(&bytes))
+                };
+                return crate::beside::prepare(prepare, move |image| {
+                    if let Some(ahead) = ahead.upgrade() {
+                        let image = image.map(Box::new);
+                        let loaded = Loaded {
+                            result,
+                            generation,
+                            image,
+                        };
+                        ahead.finish(&key, loaded, None);
+                    }
+                });
+            }
             let finish = move || {
                 if let Some(ahead) = ahead.upgrade() {
-                    ahead.finish(&key, Loaded { result, generation }, followed);
+                    let loaded = Loaded {
+                        result,
+                        generation,
+                        #[cfg(feature = "native")]
+                        image: None,
+                    };
+                    ahead.finish(&key, loaded, followed);
                 }
             };
             #[cfg(feature = "native")]
