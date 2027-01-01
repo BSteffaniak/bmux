@@ -18,7 +18,10 @@
 //! `BMUX_LIVE_PLUGIN_EDITION`, read when the crate is built, names the
 //! library, so tests can tell one build from another. Two names misbehave on
 //! purpose: `broken` fails to activate and `stuck` never lets go. Only
-//! `listening` handles the host's events, and names each on standard error.
+//! `listening` handles the host's events, and names each on standard error. It
+//! keeps the list of sessions: it reads all of it when the server started,
+//! when one comes or goes and when the host says that events were missed, and
+//! says how many there are.
 //! The one without a name has nothing to do and never wakes; all others tick,
 //! so that a reload has work to end.
 #![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
@@ -32,6 +35,10 @@ pub mod declaration {
             attach_input: {
                 schema: ::bmux_attach_input_protocol::export_schema,
                 crate_path: ::bmux_attach_input_protocol,
+            },
+            sessions: {
+                schema: ::bmux_sessions_plugin_api::export_schema,
+                crate_path: ::bmux_sessions_plugin_api,
             },
         },
     }
@@ -48,9 +55,11 @@ use bmux_plugin_sdk::host_points::host_plugins_commands;
 use bmux_plugin_ui::{Effects, Element, Mount, MountedUi, PluginUi, ViewCx};
 use declaration::commands::{EDITION as EDITION_COMMAND, EditionArgs};
 use declaration::provides::{live_commands, live_events, live_state};
+use declaration::requires::sessions_state;
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// The edition this library was built as.
@@ -120,6 +129,8 @@ fn say(what: &str) {
 pub struct Live {
     value: AtomicU64,
     label: Mutex<String>,
+    /// Whom to ask for the sessions, and those it knows of.
+    sessions: Mutex<(Option<sessions_state::v1::Client>, BTreeSet<String>)>,
     /// The panel of the attachment that keeps this instance.
     panel: KeptSlot<MountedUi<Panel>>,
 }
@@ -129,10 +140,43 @@ impl Live {
         *self.label.lock().unwrap_or_else(PoisonError::into_inner) = label;
     }
 
-    #[allow(clippy::unused_async)] // As handlers are written.
     async fn heard(&self, event: PluginEvent) -> author::Result<()> {
         say(&format!("heard {}", event.kind));
+        match event.kind.as_str() {
+            // Everything the server starts with is there now, also what it
+            // restored, which no event tells one by one.
+            "bmux.core/server_started"
+            | "bmux.core/session_created"
+            | "bmux.core/session_removed" => self.read_sessions().await,
+            _ => Ok(()),
+        }
+    }
+
+    /// The host may have lost events, or something was replaced as a whole.
+    async fn missed(&self, count: u64) -> author::Result<()> {
+        say(&format!("missed {count}"));
+        self.read_sessions().await
+    }
+
+    /// Read all that it keeps, whatever it knew.
+    async fn read_sessions(&self) -> author::Result<()> {
+        let client = self.sessions().0.clone();
+        let Some(client) = client else {
+            return Ok(());
+        };
+        let listed = client.list_sessions().await?;
+        let mut sessions = self.sessions();
+        sessions.1 = listed
+            .into_iter()
+            .map(|session| session.id.to_string())
+            .collect();
+        say(&format!("knows {} sessions", sessions.1.len()));
+        drop(sessions);
         Ok(())
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, (Option<sessions_state::v1::Client>, BTreeSet<String>)> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     #[allow(clippy::unused_async)] // As handlers are written.
@@ -208,9 +252,10 @@ impl Plugin for Live {
             .emits::<live_events::v1::Counted>()
             .command(EDITION_COMMAND, edition)
             .extend::<presentation_v1::Point>()
+            .require::<sessions_state::v1::Client>()
             .on_settings(Self::settings_changed);
         if EDITION == "listening" {
-            d.on_event(Self::heard);
+            d.on_event(Self::heard).on_events_missed(Self::missed);
         }
     }
 
@@ -220,6 +265,9 @@ impl Plugin for Live {
         }
         let label = label(cx.settings())?;
         self.set_label(label.clone());
+        if EDITION == "listening" {
+            self.sessions().0 = Some(cx.service()?);
+        }
         if EDITION == "stuck" {
             // Blocking work cannot be cancelled, only waited for.
             drop(bmux_plugin_sdk::rt::spawn_blocking(|| {

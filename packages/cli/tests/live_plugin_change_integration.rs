@@ -99,6 +99,15 @@ impl Fixture {
         std::fs::write(&self.manifest, packaging::sidecar(edition)).expect("write sidecar");
     }
 
+    /// Sessions with a shell that starts fast and reads nothing of its user's.
+    fn with_quiet_shells(&mut self) {
+        self.server.isolate_shell_config();
+        self.server.write_config(&format!(
+            "{}[general]\ndefault_shell = \"/bin/sh\"\n",
+            self.config
+        ));
+    }
+
     async fn connect(&self, name: &str) -> BmuxClient {
         connect(&self.server, name).await
     }
@@ -615,6 +624,103 @@ async fn a_plugin_hears_that_the_server_started_before_anything_else() {
         }
     }
     fixture.server.finish();
+}
+
+/// Every session a server restored is there when its plugins hear that it
+/// started, however many: nothing else tells of them.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plugin_reads_what_was_restored_when_the_server_started() {
+    restored_at_the_start(3).await;
+}
+
+/// The same with more of them than events wait for a plugin.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plugin_reads_what_was_restored_when_that_is_a_lot() {
+    restored_at_the_start(300).await;
+}
+
+async fn restored_at_the_start(sessions: usize) {
+    let mut fixture = Fixture::new("live-plugin-restore");
+    let listening = package("listening", &fixture.editions);
+    fixture.with_quiet_shells();
+    fixture.install(&listening);
+    fixture.server.start();
+    let mut client = fixture.connect("live-plugin-test").await;
+    create_sessions(&mut client, sessions).await;
+    until_known(&fixture.server, sessions).await;
+    drop(client);
+    fixture.server.stop();
+
+    fixture.server.start();
+    let all = format!("knows {sessions} sessions");
+    until_said(&fixture.server, &all).await;
+    let told = said(&fixture.server);
+    let start = [
+        "heard bmux.core/server_starting",
+        "heard bmux.core/server_started",
+        &all,
+    ];
+    assert_eq!(told[..3], start, "{told:?}");
+
+    // One that takes its place later hears of the start, too.
+    let mut client = fixture.connect("live-plugin-test").await;
+    assert_eq!(sync(&mut client, true).await, Change::Replaced);
+    switchy_async::time::timeout(support::HANG_GUARD, async {
+        while said(&fixture.server)
+            .windows(3)
+            .filter(|told| **told == start)
+            .count()
+            < 2
+        {
+            switchy_async::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("not read again: {:?}", said(&fixture.server)));
+    drop(client);
+    fixture.server.finish();
+}
+
+async fn create_sessions(client: &mut BmuxClient, count: usize) {
+    use bmux_sessions_plugin_api::sessions_commands;
+    for number in 0..count {
+        sessions_commands::client::new_session(client, Some(format!("s{number}")))
+            .await
+            .expect("answer")
+            .expect("session");
+    }
+}
+
+/// What the `listening` plugin of this server's log said, in order.
+fn said(server: &support::ServerEnv) -> Vec<String> {
+    let output = server.server_output();
+    output
+        .lines()
+        .filter_map(|line| line.strip_prefix("live: listening "))
+        .map(str::to_owned)
+        .collect()
+}
+
+async fn until_said(server: &support::ServerEnv, line: &str) {
+    switchy_async::time::timeout(support::HANG_GUARD, async {
+        while !said(server).iter().any(|said| said == line) {
+            switchy_async::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{line} is not among {:?}", said(server)));
+}
+
+/// Wait until the plugin last read that there are `sessions`.
+async fn until_known(server: &support::ServerEnv, sessions: usize) {
+    let all = format!("knows {sessions} sessions");
+    switchy_async::time::timeout(support::HANG_GUARD, async {
+        while said(server).iter().rfind(|line| line.starts_with("knows ")) != Some(&all) {
+            switchy_async::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("not {all}: {:?}", said(server)));
 }
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
