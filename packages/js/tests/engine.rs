@@ -2317,3 +2317,70 @@ for (const hay of hays) for (const needle of needles) {
 wrong.slice(0, 3).join(' ') || 'right'";
     check(code, "right");
 }
+
+/// What a `for`-`in` loop gives: what is inherited after what is the object's own, nothing twice,
+/// nothing that is hidden or went meanwhile.
+#[test]
+fn for_in_loops() {
+    let keys = |object: &str, body: &str| {
+        format!(
+            "(() => {{ const o = {object}, seen = []; for (const k in o) {{ seen.push(k); {body} }} return seen.join(); }})()"
+        )
+    };
+    let cases = [
+        ("({ b: 1, a: 2, 1: 0, [Symbol.iterator]: 3 })", "", "1,b,a"),
+        ("({})", "", ""),
+        ("[]", "", ""),
+        ("[4, , 5]", "", "0,2"),
+        ("Object.assign([4], { x: 1 })", "", "0,x"),
+        ("'ab'", "", "0,1"),
+        ("new Uint8Array(2)", "", "0,1"),
+        (
+            "Object.create({ a: 1, b: 2 }, { c: { enumerable: true }, a: { value: 1 } })",
+            "",
+            "c,b",
+        ),
+        (
+            "Object.create(Object.create({ a: 1, b: 2 }, { a: { value: 1 } }))",
+            "",
+            "b",
+        ),
+        (
+            "Object.create({ a: 1, b: 2, c: 3 })",
+            "delete Object.getPrototypeOf(o).b;",
+            "a,c",
+        ),
+        ("({ a: 1, b: 2, c: 3 })", "delete o.b; o.d = 1;", "a,c"),
+        (
+            "({ a: 1, b: 2, c: 3 })",
+            "Object.defineProperty(o, 'b', { enumerable: false });",
+            "a,c",
+        ),
+        (
+            "({ a: 1, b: 2, __proto__: { b: 1, c: 1 } })",
+            "delete o.b;",
+            "a,c",
+        ),
+        ("new (class { x = 1; get y() {} #z = 1 })", "", "x"),
+        (
+            "new (function F() { this.x = 1; F.prototype.y = 1; })",
+            "",
+            "x,y",
+        ),
+        (
+            "Object.create(new Proxy({ a: 1, b: 2 }, { ownKeys: () => ['b', 'a'] }), { a: {} })",
+            "",
+            "b",
+        ),
+        ("Object.freeze({ a: 1, b: 2 })", "", "a,b"),
+        ("null", "", ""),
+    ];
+    for (object, body, expected) in cases {
+        check(&keys(object, body), expected);
+    }
+    check(
+        "(() => { Object.prototype.q = 1; const seen = []; for (const k in { a: 1 }) seen.push(k);
+            delete Object.prototype.q; for (const k in { a: 1 }) seen.push(k); return seen.join(); })()",
+        "a,q,a",
+    );
+}

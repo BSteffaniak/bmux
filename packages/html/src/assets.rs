@@ -10,6 +10,7 @@
 //! * `http(s)` requests the page policy permits go to the host's transport
 //!   ([`NetworkHooks::transport`]) or, without one, to the [`AssetResolver`] as before.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -1977,7 +1978,7 @@ impl LoadsAhead {
                     key.destination == Destination::Style
                         || cfg!(feature = "bmux_js") && key.destination == Destination::Script
                 })
-                .map(|asset| String::from_utf8_lossy(&asset.bytes).into_owned());
+                .map(|asset| text_of(&asset.bytes).into_owned());
             #[cfg(feature = "native")]
             let (is_style, name) = (key.destination == Destination::Style, key.url.clone());
             #[cfg(feature = "native")]
@@ -2030,7 +2031,7 @@ impl LoadsAhead {
             Some(base.join(href).ok()?.into_string())
         };
         if key.destination == Destination::Style {
-            for url in crate::ahead::style_imports(&String::from_utf8_lossy(bytes)) {
+            for url in crate::ahead::style_imports(&text_of(bytes)) {
                 if let Some(url) = join(&url) {
                     self.start(
                         &Key {
@@ -2045,7 +2046,7 @@ impl LoadsAhead {
         }
         #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
         if how.is_module {
-            let imports = bmux_web_api::static_imports(&String::from_utf8_lossy(bytes));
+            let imports = bmux_web_api::static_imports(&text_of(bytes));
             for specifier in &imports {
                 // (The page resolves the others with its import map.)
                 if ["/", "./", "../"]
@@ -2100,6 +2101,12 @@ pub fn script_request(
         },
         integrity: integrity.to_string(),
     }
+}
+
+/// `bytes` as text, with U+FFFD for what is none. (Most are valid, which is told much faster than
+/// errors are found.)
+pub fn text_of(bytes: &[u8]) -> Cow<'_, str> {
+    std::str::from_utf8(bytes).map_or_else(|_| String::from_utf8_lossy(bytes), Cow::Borrowed)
 }
 
 fn percent_decode(text: &str) -> String {

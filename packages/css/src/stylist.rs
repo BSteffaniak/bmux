@@ -170,11 +170,19 @@ struct RuleEntry {
     layer: LayerPosition,
     layer_node: Option<usize>,
     containers: Option<ContainerConditions>,
-    /// Whether the declarations set `content` (only such rules can make `::before` /
-    /// `::after` generate boxes).
-    sets_content: bool,
+    /// What [`Stylist::keep_rules_about`] has to know of its selector, again and again.
+    about: about::Traits,
     /// Whether it is of a user-agent sheet that the host added.
     is_host: bool,
+}
+
+impl RuleEntry {
+    /// Whether the declarations set `content` (only such rules can make `::before` / `::after`
+    /// generate boxes).
+    fn sets_content(&self) -> bool {
+        let mut declarations = self.declarations.iter();
+        declarations.any(|(declaration, _)| declaration.id() == Some(LonghandId::Content))
+    }
 }
 
 /// Something that an element which a compound matches has.
@@ -1088,9 +1096,6 @@ impl Collector<'_> {
         }
         let root = self.layer_root(origin);
         let layer_node = layer.filter(|&node| node != root);
-        let sets_content = declarations
-            .iter()
-            .any(|(declaration, _)| declaration.id() == Some(LonghandId::Content));
         for (place, selector) in selectors.selectors().iter().enumerate() {
             let index = u32::try_from(self.data.entries.len()).unwrap_or(u32::MAX);
             if !self.is_brief {
@@ -1140,7 +1145,11 @@ impl Collector<'_> {
                 layer: LayerPosition::Unlayered,
                 layer_node,
                 containers: containers.cloned(),
-                sets_content,
+                about: if self.is_brief {
+                    about::Traits::default()
+                } else {
+                    about::Traits::of(selector)
+                },
                 is_host: self.is_host,
             });
             self.order += 1;
@@ -2698,7 +2707,7 @@ impl Stylist {
                     // `content: normal` and generate nothing: skip their cascade.
                     let has_content = |rules: &[u32]| {
                         !matches!(pseudo, PseudoElement::Before | PseudoElement::After)
-                            || rules.iter().any(|index| entry(index).sets_content)
+                            || rules.iter().any(|index| entry(index).sets_content())
                     };
                     let among: Vec<u32> = candidates.iter().filter(its).copied().collect();
                     if among.is_empty()
@@ -2935,7 +2944,7 @@ impl Stylist {
                 }
             }
             if matches!(pseudo, PseudoElement::Before | PseudoElement::After)
-                && !entries.iter().any(|(entry, _)| entry.sets_content)
+                && !entries.iter().any(|(entry, _)| entry.sets_content())
             {
                 continue;
             }

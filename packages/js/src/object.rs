@@ -1048,10 +1048,15 @@ pub enum IterKind {
 pub struct ForInData {
     /// The object being enumerated (changes as the prototype chain is walked).
     pub object: Option<Gc>,
-    /// String keys of the current object not yet visited (in reverse order).
+    /// String keys of the current object.
     pub pending: Vec<PropertyKey>,
-    /// Keys already seen (to skip shadowed names).
+    /// How many of them were visited.
+    pub at: usize,
+    /// Keys of the objects before (to skip shadowed names).
     pub visited: std::collections::BTreeSet<PropertyKey>,
+    /// The shape of the current object when its keys were loaded, if it says that all those with
+    /// a name are enumerable.
+    pub shape: Option<ShapeId>,
     /// Whether the current object's keys have been loaded.
     pub loaded: bool,
 }
@@ -1990,6 +1995,36 @@ impl Object {
             keys.retain(|&(_, a)| a & shape::PRIVATE == 0);
         }
         keys
+    }
+
+    /// Whether an own property is enumerable, or may be: one whose key is a symbol counts, and so
+    /// does any with an index.
+    #[must_use]
+    pub fn has_enumerable(&self, shapes: &Shapes) -> bool {
+        let has_elements = match self.elements.view() {
+            ElemsRef::Dense(v) => !v.is_empty(),
+            ElemsRef::Sparse(m) => !m.is_empty(),
+        };
+        let is_one = |attrs: Attrs| attrs & shape::ENUMERABLE != 0;
+        has_elements
+            || match &self.props {
+                Props::Shaped(_) => shapes.any(self.meta.shape(), is_one),
+                Props::Dict(d) => (d.entries.iter().flatten()).any(|&(_, _, attrs)| is_one(attrs)),
+            }
+    }
+
+    /// The shape, if it says what the properties with a name are and all of them are enumerable.
+    #[must_use]
+    pub fn enumerable_shape(&self, shapes: &Shapes) -> Option<ShapeId> {
+        let id = self.meta.shape();
+        let is_not = |attrs: Attrs| attrs & shape::ENUMERABLE == 0;
+        (matches!(self.props, Props::Shaped(_)) && !shapes.any(id, is_not)).then_some(id)
+    }
+
+    /// Whether the shape is still `id`.
+    #[must_use]
+    pub const fn is_shaped(&self, id: ShapeId) -> bool {
+        matches!(self.props, Props::Shaped(_)) && self.meta.shape() == id
     }
 
     /// Own private element `name` (a private name's atom): its index, as for `get_named`, and

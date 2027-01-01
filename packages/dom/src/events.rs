@@ -999,7 +999,7 @@ impl Dispatcher {
             if event.stop_immediate_propagation {
                 self.position = self.listeners.len();
             }
-            while let Some(listener) = self.listeners.get(self.position).cloned() {
+            while let Some(listener) = self.listeners.get(self.position) {
                 self.position += 1;
                 let Some(current) = self.current else {
                     break;
@@ -1103,7 +1103,15 @@ impl Dispatcher {
             event.current_target = Some(current);
             self.current = Some(current);
             self.invoke_phase = phase;
-            self.listeners = dom.listeners.get(&current).cloned().unwrap_or_default();
+            // (Most of those of a document are for other events.)
+            let (name, legacy) = (&*event.event_type, legacy_type(&event.event_type));
+            let is_for_it = |listener: &&Listener| {
+                listener.event_type == name || Some(&*listener.event_type) == legacy
+            };
+            if let Some(listeners) = dom.listeners.get(&current) {
+                self.listeners
+                    .extend(listeners.iter().filter(is_for_it).cloned());
+            }
             return true;
         }
     }

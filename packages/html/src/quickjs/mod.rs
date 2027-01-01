@@ -139,7 +139,7 @@ impl PageHost {
         match self.waits.of(|| self.assets.fetch_frame(&url)) {
             Ok((url, bytes, response)) => match framing_allowed(&url, &response, ancestors) {
                 Ok(()) => FrameSource {
-                    html: String::from_utf8_lossy(&bytes).into_owned(),
+                    html: crate::assets::text_of(&bytes).into_owned(),
                     url,
                     inherit: false,
                     refused: false,

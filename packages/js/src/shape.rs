@@ -279,6 +279,19 @@ impl Shapes {
         out
     }
 
+    /// Whether the attributes of one of the properties are what `is_one` says.
+    pub fn any(&self, id: ShapeId, is_one: impl Fn(Attrs) -> bool) -> bool {
+        let mut cur = id;
+        while !is_root(cur) {
+            let s = &self.shapes[cur as usize];
+            if is_one(s.attrs) {
+                return true;
+            }
+            cur = s.parent;
+        }
+        false
+    }
+
     /// Marks `id` and its ancestors in `marks` (indexed by shape id) and calls `key` for the
     /// key of each newly marked shape.
     pub fn mark_chain(&self, id: ShapeId, marks: &mut [bool], mut key: impl FnMut(Atom)) {

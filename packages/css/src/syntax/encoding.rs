@@ -64,7 +64,11 @@ impl Encoding {
     #[must_use]
     pub fn decode(self, bytes: &[u8]) -> String {
         match self {
-            Self::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+            // (Most texts are valid, which is told much faster than errors are found.)
+            Self::Utf8 => std::str::from_utf8(bytes).map_or_else(
+                |_| String::from_utf8_lossy(bytes).into_owned(),
+                str::to_owned,
+            ),
             Self::Utf16Le | Self::Utf16Be => {
                 let units = bytes.chunks(2).map(|pair| match pair {
                     [a, b] if self == Self::Utf16Le => Some(u16::from_le_bytes([*a, *b])),

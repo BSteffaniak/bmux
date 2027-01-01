@@ -200,7 +200,7 @@ impl Stylist {
         }
         let full = map.full;
         let (mut stats, split) = self.restyle_tree(root, map, containers, with_host, split);
-        let parts = split.map(|split| split.parts).unwrap_or_default();
+        let parts = split.map_or_default(|split| split.parts);
         if parts.is_empty() {
             return stats;
         }

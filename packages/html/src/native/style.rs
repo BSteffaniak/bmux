@@ -466,7 +466,7 @@ impl ImportResolver for Imports<'_> {
             .assets
             .fetch_for(&resolved, bmux_web_fetch::Destination::Style)
             .ok()?;
-        Some(String::from_utf8_lossy(&bytes).into_owned())
+        Some(crate::assets::text_of(&bytes).into_owned())
     }
 }
 
@@ -2487,7 +2487,7 @@ fn linked_sheet(
     let bytes = assets
         .fetch_element(url, bmux_web_fetch::Destination::Style, crossorigin)
         .ok()?;
-    let text = String::from_utf8_lossy(&bytes);
+    let text = crate::assets::text_of(&bytes);
     let mut imports = Imports {
         assets,
         base: url.to_string(),

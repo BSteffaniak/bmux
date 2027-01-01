@@ -7,6 +7,25 @@ use crate::selectors::{
     attribute_value_matches, matches_type,
 };
 
+/// What of a selector does not depend on the element that changed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Traits {
+    /// [`has_inner_combinators`].
+    is_of_others: bool,
+    /// Whether [`asks_what_is_beside`] holds for a part other than the subject.
+    asks_beside: bool,
+}
+
+impl Traits {
+    /// Those of `selector`.
+    pub fn of(selector: &Selector) -> Self {
+        Self {
+            is_of_others: has_inner_combinators(selector),
+            asks_beside: (selector.compounds.iter().skip(1)).any(asks_what_is_beside),
+        }
+    }
+}
+
 /// What an element had before it changed, for [`Stylist::keep_rules_about`].
 #[derive(Debug, Clone, Default)]
 pub struct Former {
@@ -50,14 +69,17 @@ impl Stylist {
         rules.sort_unstable();
         rules.dedup();
         rules.retain(|&rule| {
-            let selector = &self.data.entries[rule as usize].selector;
-            let compounds = &selector.compounds;
+            let entry = &self.data.entries[rule as usize];
+            if entry.about.is_of_others || is_beside && !entry.about.asks_beside {
+                return entry.about.is_of_others;
+            }
+            let compounds = &entry.selector.compounds;
             let is_it = |at: usize| {
                 (!is_beside || asks_what_is_beside(&compounds[at]))
                     && is_or_was(&compounds[at], element, former(element), quirks)
                     && is_in(&compounds[at..], element, former, quirks)
             };
-            (1..compounds.len()).any(is_it) || has_inner_combinators(selector)
+            (1..compounds.len()).any(is_it)
         });
     }
 }

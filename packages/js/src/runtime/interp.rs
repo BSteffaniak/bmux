@@ -2777,7 +2777,9 @@ impl Runtime {
                         ForInData {
                             object: target,
                             pending: Vec::new(),
+                            at: 0,
                             visited: std::collections::BTreeSet::new(),
+                            shape: None,
                             loaded: false,
                         },
                         ObjectKind::ForIn,
@@ -5438,6 +5440,20 @@ impl Runtime {
         g
     }
 
+    /// Whether `object`, or one that it inherits from, can have enumerable properties. (Most
+    /// inherit from `Object.prototype` and the like alone, which have none.)
+    fn may_enumerate_from(&self, object: Gc) -> bool {
+        let mut at = Some(object);
+        while let Some(object) = at {
+            let o = self.heap.obj(object);
+            if !ic_kind_ok_to_set(&o.kind) || o.has_enumerable(&self.shapes) {
+                return true;
+            }
+            at = o.proto;
+        }
+        false
+    }
+
     fn for_in_next(&mut self, it: Gc) -> JsResult<Option<Value>> {
         loop {
             let (object, loaded) = match &self.heap.obj(it).kind {
@@ -5455,21 +5471,32 @@ impl Runtime {
                 return Ok(None);
             };
             if !loaded {
+                if !self.may_enumerate_from(obj) {
+                    if let ObjectKind::ForIn(d) = &mut self.heap.obj_mut(it).kind {
+                        d.object = None;
+                    }
+                    continue;
+                }
                 let mut keys = self.own_property_keys(obj)?;
                 keys.retain(|k| !self.key_is_symbol(*k));
-                keys.reverse();
                 // The keys to come, and each again among those seen.
                 crate::heap::external::note(3 * keys.len() * size_of::<PropertyKey>());
+                let o = self.heap.obj(obj);
+                let shape = (ic_kind_ok(&o.kind) && !has_own_length(&o.kind, names::LENGTH))
+                    .then(|| o.enumerable_shape(&self.shapes))
+                    .flatten();
                 if let ObjectKind::ForIn(d) = &mut self.heap.obj_mut(it).kind {
-                    d.pending = keys;
+                    let d: &mut ForInData = d;
+                    d.visited.extend(std::mem::replace(&mut d.pending, keys));
+                    d.at = 0;
+                    d.shape = shape;
                     d.loaded = true;
                 }
             }
-            let next = match &mut self.heap.obj_mut(it).kind {
-                ObjectKind::ForIn(d) => d.pending.pop(),
-                _ => None,
+            let ObjectKind::ForIn(d) = &mut self.heap.obj_mut(it).kind else {
+                return Ok(None);
             };
-            let Some(k) = next else {
+            let Some(&k) = d.pending.get(d.at) else {
                 let proto = self.get_prototype_of(obj)?;
                 if let ObjectKind::ForIn(d) = &mut self.heap.obj_mut(it).kind {
                     d.object = proto;
@@ -5477,12 +5504,15 @@ impl Runtime {
                 }
                 continue;
             };
-            let first = match &mut self.heap.obj_mut(it).kind {
-                ObjectKind::ForIn(d) => d.visited.insert(k),
-                _ => false,
-            };
-            if !first {
+            d.at += 1;
+            if !d.visited.is_empty() && d.visited.contains(&k) {
                 continue;
+            }
+            let shape = d.shape;
+            if matches!(k, PropertyKey::Atom(_))
+                && shape.is_some_and(|shape| self.heap.obj(obj).is_shaped(shape))
+            {
+                return Ok(Some(self.key_to_value(k)));
             }
             // Ordinary storage answers enumerability without building a descriptor.
             let o = self.heap.obj(obj);
