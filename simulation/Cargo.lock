@@ -2531,6 +2531,7 @@ dependencies = [
  "bmux_config_composition",
  "bmux_decoration_plugin_api",
  "bmux_ipc",
+ "bmux_marketplace_plugin_api",
  "bmux_plugin",
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
@@ -2540,6 +2541,7 @@ dependencies = [
  "bmux_scene_protocol",
  "bmux_shaders_plugin_api",
  "bmux_snapshot_plugin_api",
+ "bmux_tab_bar_plugin_api",
  "bmux_terminal_protocol",
  "bmux_text_edit",
  "bmux_theme_plugin_api",
@@ -4901,7 +4903,7 @@ dependencies = [
  "mlua-sys",
  "num-traits",
  "parking_lot",
- "rustc-hash 2.1.3",
+ "rustc-hash",
 ]
 
 [[package]]
