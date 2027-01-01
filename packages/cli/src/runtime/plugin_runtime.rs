@@ -2008,14 +2008,7 @@ pub(super) fn plugin_command_context(
         settings: config.plugin_settings(declaration.id.as_str()),
         plugin_settings_map: config.plugin_settings_map(),
         caller_client_id,
-        invocation_source: if invocation_source
-            == bmux_plugin_sdk::NativeCommandInvocationSource::Cli
-            && caller_client_id.is_none()
-        {
-            bmux_plugin_sdk::NativeCommandInvocationSource::LocalProcess
-        } else {
-            invocation_source
-        },
+        invocation_source,
         host_kernel_bridge: Some(bmux_plugin_sdk::HostKernelBridge::from_fn(
             host_kernel_bridge,
         )),
@@ -3467,6 +3460,22 @@ impl CommandArguments<'_> {
     }
 }
 
+/// Where a command comes from, told apart whether a person ran it on their own
+/// command line or another plugin did there.
+fn command_source(
+    source: bmux_plugin_sdk::NativeCommandInvocationSource,
+    caller_client_id: Option<switchy_uuid::Uuid>,
+    dispatch: Option<&super::plugin_kernel::CommandDispatch>,
+) -> bmux_plugin_sdk::NativeCommandInvocationSource {
+    use bmux_plugin_sdk::NativeCommandInvocationSource::{Cli, LocalProcess};
+    let by_a_person = dispatch.is_none_or(super::plugin_kernel::CommandDispatch::by_a_person);
+    if source == Cli && caller_client_id.is_none() && by_a_person {
+        LocalProcess
+    } else {
+        source
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // Command execution context is assembled from separate runtime subsystems.
 fn run_plugin_command_internal_with_state(
     provided_state: Option<&RuntimeCommandState>,
@@ -3516,6 +3525,11 @@ fn run_plugin_command_internal_with_state(
     let args = args.as_slice();
     let lookup_us = lookup_started.elapsed().as_micros();
 
+    let invocation_source = command_source(
+        invocation_source,
+        caller_client_id,
+        command_dispatch.as_ref(),
+    );
     let context_started = Instant::now();
     let context = plugin_command_context(
         config,
@@ -4177,7 +4191,8 @@ mod tests {
                         selected_command_state().unwrap().paths.runtime_dir,
                         nested.paths.runtime_dir
                     );
-                    let _executor = super::super::plugin_kernel::scoped_cli_executor().unwrap();
+                    let _executor =
+                        super::super::plugin_kernel::scoped_cli_executor("test.plugin").unwrap();
                 }
                 assert_eq!(
                     selected_command_state().unwrap().paths.runtime_dir,

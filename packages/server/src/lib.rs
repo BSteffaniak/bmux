@@ -1277,22 +1277,27 @@ fn service_output_response(result: Result<ServiceInvokeOutput>) -> Response {
     }
 }
 
-/// Plugin attribution a stream may assert with
-/// [`Request::InvokeServiceAsPlugin`]: only same-user local streams, which
-/// are already inside the host trust boundary. Anything else is dropped so
-/// the call is dispatched exactly like a plain, host-attributed request.
+/// Whom a call is from that names its plugin ([`Request::InvokeServiceAsPlugin`]).
+///
+/// The name holds on same-user local streams, which are inside the host trust
+/// boundary. On any other it only says that the call is a plugin's, not a
+/// person's (see [`bmux_plugin_sdk::remote_caller`]), and is never taken for
+/// a plugin of this host.
 fn accepted_caller_plugin_attribution(
     state: &ServerState,
     client_id: ClientId,
     caller_plugin_id: &str,
 ) -> Option<Arc<str>> {
     let caller_plugin_id = caller_plugin_id.trim();
-    (!caller_plugin_id.is_empty()
-        && matches!(
-            state.stream_provenance.lookup(client_id.0),
-            bmux_plugin::stream_admission::StreamProvenance::Local
-        ))
-    .then(|| Arc::from(caller_plugin_id))
+    if matches!(
+        state.stream_provenance.lookup(client_id.0),
+        bmux_plugin::stream_admission::StreamProvenance::Local
+    ) {
+        return (!caller_plugin_id.is_empty()).then(|| Arc::from(caller_plugin_id));
+    }
+    let named = bmux_plugin::PluginId::new(caller_plugin_id);
+    let named = named.as_ref().map_or("", bmux_plugin::PluginId::as_str);
+    Some(bmux_plugin_sdk::remote_caller(named).into())
 }
 
 async fn invoke_service_output_as(
@@ -4058,7 +4063,7 @@ async fn handle_connection(
         let request_decode_us = request_decode_started.elapsed().as_micros();
         // Admitted streams get the full protocol, each request checked against
         // its access class before any effect. `InvokeServiceAsPlugin` is
-        // classed by its route; its plugin attribution is dropped (see
+        // classed by its route; its plugin is one of another machine (see
         // `accepted_caller_plugin_attribution`).
         if let Some(binding) = &admitted
             && let Err(message) = authorize_admitted_request(&state, binding, &request).await
@@ -7282,9 +7287,14 @@ mod tests {
         assert_eq!(call(local_id, plain.clone()).await, invoked("<host>"));
         assert_eq!(call(local_id, attributed("  ")).await, invoked("<host>"));
 
-        // Streams without valid local provenance never get an attribution.
+        // Without valid local provenance a name is never one of this host's,
+        // and the call never the host's own.
         let unknown = ClientId::new();
-        assert!(accepted_caller_plugin_attribution(&server.state, unknown, "x").is_none());
+        let named = |name| accepted_caller_plugin_attribution(&server.state, unknown, name);
+        assert_eq!(named(" x.y ").as_deref(), Some("x.y@remote"));
+        for name in ["", " ", "bmux.core", "x@remote", "../x"] {
+            assert_eq!(named(name).as_deref(), Some("@remote"), "{name:?}");
+        }
         assert!(!matches!(
             call(unknown, attributed("example.native")).await,
             Response::Ok(_)

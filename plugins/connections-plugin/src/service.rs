@@ -642,7 +642,11 @@ impl connections_commands::v1::ConnectionsCommands for ConnectionsInstance {
             .cancellation()
             .cloned()
             .unwrap_or_else(bmux_plugin_sdk::ServiceCancellation::none);
-        Ok(crate::invoke::invoke(&paths, &cancellation, invocation).await)
+        // Who asks is told there, or a plugin would pass for a person.
+        let caller = cx
+            .caller_plugin_id()
+            .filter(|caller| *caller != bmux_plugin_sdk::HOST_CALLER);
+        Ok(crate::invoke::invoke(&paths, &cancellation, caller, invocation).await)
     }
 }
 

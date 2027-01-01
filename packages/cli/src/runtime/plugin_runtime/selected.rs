@@ -460,9 +460,12 @@ impl KernelServices {
                 ));
             }
         };
-        crate::runtime::plugin_kernel::scoped_cli_executor_with_dispatch(Some(route))
-            .map_err(|error| failure(error.to_string()))?
-            .invoke(request)
+        crate::runtime::plugin_kernel::scoped_cli_executor_with_dispatch(
+            self.declaration.id.as_str(),
+            Some(route.run_by(self.declaration.id.as_str())),
+        )
+        .map_err(|error| failure(error.to_string()))?
+        .invoke(request)
     }
 }
 
@@ -1039,9 +1042,10 @@ impl ProductionPlugin {
             capability.as_str() == bmux_plugin_sdk::CORE_CLI_COMMAND_CAPABILITY
         }) {
             Some(
-                crate::runtime::plugin_kernel::scoped_cli_executor().map_err(|error| {
-                    failure(format!("selected CLI executor binding failed: {error:#}"))
-                })?,
+                crate::runtime::plugin_kernel::scoped_cli_executor(self.declaration.id.as_str())
+                    .map_err(|error| {
+                        failure(format!("selected CLI executor binding failed: {error:#}"))
+                    })?,
             )
         } else {
             None

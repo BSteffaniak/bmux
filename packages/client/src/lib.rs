@@ -629,20 +629,42 @@ impl BmuxClient {
         operation: impl Into<String>,
         payload: Vec<u8>,
     ) -> Result<Vec<u8>> {
+        self.invoke_service_raw_as(None, capability, kind, interface_id, operation, payload)
+            .await
+    }
+
+    /// [`Self::invoke_service_raw`] for the plugin `caller`, which the server
+    /// is told of (see [`attribute_service_request`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the request fails transport/protocol validation.
+    pub async fn invoke_service_raw_as(
+        &mut self,
+        caller: Option<&str>,
+        capability: impl Into<String>,
+        kind: InvokeServiceKind,
+        interface_id: impl Into<String>,
+        operation: impl Into<String>,
+        payload: Vec<u8>,
+    ) -> Result<Vec<u8>> {
         let capability = capability.into();
         let interface_id = interface_id.into();
         let operation = operation.into();
         let payload_len = payload.len();
         let total_timer = PhaseTimer::start();
-        let response = self
-            .request(Request::InvokeService {
+        let request = attribute_service_request(
+            self.negotiated_protocol(),
+            Request::InvokeService {
                 capability: capability.clone(),
                 kind,
                 interface_id: interface_id.clone(),
                 operation: operation.clone(),
                 payload,
-            })
-            .await?;
+            },
+            caller,
+        );
+        let response = self.request(request).await?;
         match response {
             ResponsePayload::ServiceInvoked { payload } => {
                 emit_phase_timing(
@@ -1031,6 +1053,46 @@ fn validate_checked_payload(interface_id: &str, payload: &[u8]) -> Result<()> {
             code: ErrorCode::UnsupportedRepresentation,
             message: error.to_string(),
         })
+}
+
+/// Name the plugin that makes a typed service request, when the connected
+/// server negotiated [`bmux_ipc::CAPABILITY_SERVICE_CALLER_PLUGIN_V1`]. Others
+/// get the plain request, which they attribute to the host.
+///
+/// `caller` must come from host state bound to an admitted invocation scope
+/// (the selected instance's declaration), never from plugin payloads.
+#[must_use]
+pub fn attribute_service_request(
+    negotiated: Option<&NegotiatedProtocol>,
+    request: Request,
+    caller: Option<&str>,
+) -> Request {
+    let supported = negotiated.is_some_and(|protocol| {
+        protocol
+            .capabilities
+            .iter()
+            .any(|capability| capability == bmux_ipc::CAPABILITY_SERVICE_CALLER_PLUGIN_V1)
+    });
+    match (caller, request) {
+        (
+            Some(caller_plugin_id),
+            Request::InvokeService {
+                capability,
+                kind,
+                interface_id,
+                operation,
+                payload,
+            },
+        ) if supported => Request::InvokeServiceAsPlugin {
+            caller_plugin_id: caller_plugin_id.to_string(),
+            capability,
+            kind,
+            interface_id,
+            operation,
+            payload,
+        },
+        (_, request) => request,
+    }
 }
 
 impl TypedDispatchClient for BmuxClient {

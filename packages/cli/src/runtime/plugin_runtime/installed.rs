@@ -55,6 +55,24 @@ pub(super) fn register(
     problems
 }
 
+/// Bundled plugins that act for a person: what they ask for, a person asked for. An installed
+/// plugin never stands in for one, not even in a bmux built without it.
+const FOR_A_PERSON: [&str; 2] = [
+    "bmux.marketplace",
+    crate::runtime::plugin_kernel::PLUGIN_CLI,
+];
+
+/// Whether an installed plugin may have this id.
+fn may_use(registry: &PluginRegistry, plugin_id: &str) -> std::result::Result<(), String> {
+    if registry.get(plugin_id).is_some() {
+        return Err("bmux already has a plugin with this id, which is used instead".to_string());
+    }
+    if FOR_A_PERSON.contains(&plugin_id) {
+        return Err("this id belongs to a part of bmux".to_string());
+    }
+    Ok(())
+}
+
 /// The plugin to register, or `None` when none of its versions is active.
 fn usable_plugin(
     registry: &PluginRegistry,
@@ -63,9 +81,7 @@ fn usable_plugin(
     if plugin.active.is_empty() {
         return Ok(None);
     }
-    if registry.get(&plugin.plugin_id).is_some() {
-        return Err("bmux already has a plugin with this id, which is used instead".to_string());
-    }
+    may_use(registry, &plugin.plugin_id)?;
     plugin.check_compatibility()?;
     RegisteredPlugin::from_installed(&plugin.active)
         .map(Some)
@@ -176,6 +192,24 @@ mod tests {
             frontend: None,
         };
         (id.to_string(), plugin)
+    }
+
+    #[test]
+    fn an_installed_plugin_does_not_stand_in_for_one_that_acts_for_a_person() {
+        // A bmux built without them, or none of its plugins on.
+        let registry = PluginRegistry::new();
+        for id in FOR_A_PERSON {
+            let refused = may_use(&registry, id).expect_err(id);
+            assert_eq!(refused, "this id belongs to a part of bmux");
+        }
+        let mut registry = PluginRegistry::new();
+        for plugin in FOR_A_PERSON.map(|id| plugin(id, &[]).1) {
+            registry.register(plugin).expect("registers");
+        }
+        for id in FOR_A_PERSON {
+            let refused = may_use(&registry, id).expect_err(id);
+            assert!(refused.contains("is used instead"), "{refused}");
+        }
     }
 
     #[test]

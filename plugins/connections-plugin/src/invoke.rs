@@ -74,9 +74,13 @@ async fn open(
 
 /// Runs `invocation` until it is done or cancelled. A server that stops cancels it, and waits
 /// for it: a dial to a host that is gone would hold that up until its timeout.
+///
+/// The target is told of `caller`, the plugin that asks, if one does. One too old to know of
+/// callers takes the call for a person's.
 pub async fn invoke(
     paths: &bmux_config::ConfigPaths,
     cancellation: &ServiceCancellation,
+    caller: Option<&str>,
     invocation: ServiceInvocation,
 ) -> Result<Vec<u8>, ConnectionError> {
     let target = invocation.target.trim().to_owned();
@@ -86,13 +90,14 @@ pub async fn invoke(
         () = std::future::poll_fn(|cx| cancelled.poll_cancelled(cx)) => {
             Err(ConnectionError::Cancelled { target })
         }
-        done = invoke_uncancelled(paths, target.clone(), invocation) => done,
+        done = invoke_uncancelled(paths, target.clone(), caller, invocation) => done,
     }
 }
 
 async fn invoke_uncancelled(
     paths: &bmux_config::ConfigPaths,
     target: String,
+    caller: Option<&str>,
     invocation: ServiceInvocation,
 ) -> Result<Vec<u8>, ConnectionError> {
     let options = normalized(invocation.options.as_ref());
@@ -146,7 +151,8 @@ async fn invoke_uncancelled(
     };
     match bmux_plugin_sdk::rt::time::timeout(
         remaining,
-        client.invoke_service_raw(
+        client.invoke_service_raw_as(
+            caller,
             &invocation.capability,
             kind,
             &invocation.interface_id,
@@ -200,7 +206,13 @@ mod tests {
             options: None,
         };
         assert_eq!(
-            invoke(&paths, &ServiceCancellation::new(), invocation.clone()).await,
+            invoke(
+                &paths,
+                &ServiceCancellation::new(),
+                None,
+                invocation.clone()
+            )
+            .await,
             Err(ConnectionError::TargetNotFound {
                 target: "nowhere".into()
             })
@@ -208,7 +220,7 @@ mod tests {
         let cancelled = ServiceCancellation::new();
         cancelled.cancel();
         assert!(matches!(
-            invoke(&paths, &cancelled, invocation).await,
+            invoke(&paths, &cancelled, None, invocation).await,
             Err(ConnectionError::Cancelled { .. })
         ));
     }

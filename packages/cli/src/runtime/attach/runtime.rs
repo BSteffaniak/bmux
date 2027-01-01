@@ -10396,7 +10396,7 @@ async fn run_session_attach_with_host_inner<T: AttachHost + ?Sized>(
                         interface_id: request.interface_id.clone(), operation: request.operation.clone(),
                         payload: std::mem::take(&mut request.payload),
                     };
-                    let invoke = super::super::plugin_kernel::attribute_kernel_request(
+                    let invoke = bmux_client::attribute_service_request(
                         client.negotiated_protocol(),
                         invoke,
                         request.caller_plugin_id.as_deref(),

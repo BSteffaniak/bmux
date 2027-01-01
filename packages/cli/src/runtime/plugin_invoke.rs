@@ -157,12 +157,17 @@ fn plugin_manifest(state: &RuntimeCommandState, plugin_id: &str) -> Result<Strin
     })
 }
 
-/// Run `plugin invoke` on the selected command state.
+/// Run `plugin invoke` on the selected command state, for the plugin `caller`
+/// or a person.
 ///
 /// # Errors
 /// Invalid arguments, an unknown plugin or service, a refused request, or a
 /// failed invocation.
-pub(super) fn run(state: &RuntimeCommandState, arguments: &[String]) -> Result<i32> {
+pub(super) fn run(
+    state: &RuntimeCommandState,
+    arguments: &[String],
+    caller: Option<&str>,
+) -> Result<i32> {
     let arguments = parse_arguments(arguments)?;
     let manifest = plugin_manifest(state, &arguments.plugin)?;
     let request = request_json(arguments.payload.as_deref())?;
@@ -185,7 +190,8 @@ pub(super) fn run(state: &RuntimeCommandState, arguments: &[String]) -> Result<i
             _ => bmux_ipc::InvokeServiceKind::Command,
         };
         client
-            .invoke_service_raw(
+            .invoke_service_raw_as(
+                caller,
                 prepared.service.capability.clone(),
                 kind,
                 arguments.interface.clone(),

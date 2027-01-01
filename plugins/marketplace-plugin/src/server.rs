@@ -13,7 +13,9 @@ use bmux_plugin_sdk::host_points::host_plugins_types::{Change, RunningPlugin};
 use bmux_plugin_sdk::host_points::{
     host_plugin_problems, host_plugins_commands, host_plugins_state,
 };
-use bmux_plugin_sdk::{HostServiceOwnedRequest, PluginHostServices, ServiceKind};
+use bmux_plugin_sdk::{
+    HOST_CALLER, HostServiceOwnedRequest, PluginHostServices, ServiceKind, remote_caller,
+};
 use switchy_thread::sync::Arc;
 use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 
@@ -23,9 +25,6 @@ use crate::declaration::provides::{
     marketplace_state,
 };
 use crate::installer::{Host, HostFuture, Installer, Job};
-
-/// What the host names itself as when no plugin makes a call.
-const HOST: &str = "bmux.core";
 
 /// How long the host may take to replace a plugin: work under way ends first,
 /// and an operating system may take minutes to check a library it has not seen.
@@ -152,10 +151,13 @@ impl Host for Server {
 type Answer<T> = author::Result<Result<T, MarketplaceError>>;
 
 /// Refuse a call another plugin makes. A person's own client, and this
-/// plugin's part in it, may ask.
+/// plugin's part in it, may ask, also from another machine: there its host
+/// keeps the other plugins from using that name, and the connection was let
+/// in to manage this one.
 fn for_a_person(cx: &Call) -> Result<(), MarketplaceError> {
     match cx.caller_plugin_id() {
-        Some(HOST | crate::PLUGIN_ID) => Ok(()),
+        Some(HOST_CALLER | crate::PLUGIN_ID) => Ok(()),
+        Some(caller) if caller == remote_caller(crate::PLUGIN_ID) => Ok(()),
         _ => Err(MarketplaceError::NotAllowed),
     }
 }

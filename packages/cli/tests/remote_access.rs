@@ -13,6 +13,9 @@
 #[allow(dead_code)] // Shared process fixture; this target uses the host-runtime part.
 mod support;
 
+#[cfg(feature = "bundled-plugin-marketplace")]
+#[path = "remote_access/callers.rs"]
+mod callers;
 #[cfg(feature = "bundled-plugin-cluster")]
 #[path = "remote_access/cluster.rs"]
 mod cluster;

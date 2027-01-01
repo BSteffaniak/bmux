@@ -23,7 +23,8 @@ mod suggest;
 use bmux_plugin::HostRuntimeApi;
 use bmux_plugin_sdk::author::{self, Call, Declarations, Plugin};
 use bmux_plugin_sdk::{
-    CoreCliCommandRequest, CoreCliCommandResponse, NativeCommandContext, PluginCommandError,
+    CoreCliCommandRequest, CoreCliCommandResponse, INVOKE_FOR_PLUGIN, NativeCommandContext,
+    NativeCommandInvocationSource, PluginCommandError,
     perf_telemetry::{PhaseChannel, PhasePayload, emit as emit_perf_phase},
 };
 use serde::Serialize;
@@ -148,9 +149,17 @@ fn run_core_proxy_command(
     context: &NativeCommandContext,
     command_path: &[&str],
 ) -> Result<i32, PluginCommandError> {
+    let mut arguments = context.arguments.clone();
+    // Another plugin can run this command too: a service it then calls is not
+    // to take it for a person.
+    if context.command == "invoke"
+        && context.invocation_source != NativeCommandInvocationSource::LocalProcess
+    {
+        arguments.insert(0, INVOKE_FOR_PLUGIN.to_owned());
+    }
     let request = CoreCliCommandRequest::new(
         command_path.iter().map(ToString::to_string).collect(),
-        context.arguments.clone(),
+        arguments,
     );
     let response: CoreCliCommandResponse =
         context
