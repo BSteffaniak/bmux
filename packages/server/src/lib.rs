@@ -46,9 +46,11 @@ use bmux_performance_state::{
 };
 use bmux_recording_runtime::RollingRecordingSettings;
 
+mod host_events;
 mod performance_settings_port;
 mod repeated_errors;
 mod request_scope;
+pub use host_events::{HostEvent, HostEvents};
 
 const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const ATTACH_TOKEN_TTL: Duration = Duration::from_secs(10);
@@ -328,6 +330,8 @@ struct ServerState {
     event_hub: Mutex<EventHub>,
     /// Broadcast channel for pushing events to streaming clients.
     event_broadcast: switchy_async::sync::broadcast::Sender<Event>,
+    /// The events for the program this server runs in.
+    host_channel: host_events::HostChannel,
     event_push_clients: AsyncMutex<BTreeSet<ClientId>>,
     retained_wire_events: Arc<RetainedWireEvents>,
     client_principals: Arc<Mutex<BTreeMap<ClientId, Uuid>>>,
@@ -2032,6 +2036,7 @@ impl BmuxServer {
                 operation_lock: AsyncMutex::new(()),
                 event_hub: Mutex::new(EventHub::new(1024)),
                 event_broadcast: event_broadcast_tx,
+                host_channel: host_events::HostChannel::default(),
                 event_push_clients: AsyncMutex::new(BTreeSet::new()),
                 retained_wire_events: Arc::new(RetainedWireEvents::default()),
                 route_access: Mutex::default(),
@@ -4833,6 +4838,7 @@ async fn select_device_seal_broker_client(state: &Arc<ServerState>) -> Option<Cl
 }
 
 fn emit_event(state: &Arc<ServerState>, event: Event) -> Result<()> {
+    state.host_channel.offer(&event);
     // A device-seal broker request is addressed to one local client and may
     // carry key material, so it goes only to that client's push stream (the
     // push task drops it for every other client) and never into the polled

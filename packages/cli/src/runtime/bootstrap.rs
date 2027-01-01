@@ -30,8 +30,8 @@ use super::plugin_kernel::RuntimeLoggingHandle;
 use super::{
     ConnectionContext, ConnectionPolicyScope, EFFECTIVE_LOG_LEVEL, LOG_CONTROL, STARTING_WAIT,
     activate_loaded_plugins, active_runtime_name, announce_stop_requested, cleanup_stale_pid_file,
-    deactivate_loaded_plugins, dispatch_event, dispatch_stopping_event, event_level,
-    load_enabled_plugins, map_client_connect_error, plugin_event_bridge_loop, plugin_system_event,
+    deactivate_loaded_plugins, deliver_host_events, dispatch_event, dispatch_stopping_event,
+    event_level, load_enabled_plugins, map_client_connect_error, plugin_system_event,
     remove_server_pid_file, resolve_log_level, run_session_attach_with_client,
     scan_available_plugins, server_is_running, validate_enabled_plugins, write_server_pid_file,
     write_server_runtime_metadata,
@@ -469,10 +469,9 @@ fn server_start_future_size_diagnostic() {
     switchy_process::eprintln!(
         "plugin_bridge bytes={}",
         super::dispatch::future_size(|| {
-            let (_, rx) = switchy_async::sync::watch::channel(false);
-            plugin_event_bridge_loop(
+            deliver_host_events(
                 crate::runtime::plugin_runtime::LivePlugins::new(Vec::new()),
-                rx,
+                BmuxServer::new(bmux_ipc::IpcEndpoint::unix_socket("size")).host_events(|_| true),
             )
         })
     );
@@ -847,6 +846,7 @@ async fn run_server_start_inner(
         plugin_host.refusals(),
     )?;
     register_express_interactive_service_routes(&server)?;
+    let host_events = super::plugin_runtime::plugin_host_events(&server, &live_plugins);
     let left_out = Box::pin(activate_loaded_plugins(
         &loaded_plugins,
         &loaded_plugins,
@@ -998,11 +998,11 @@ async fn run_server_start_inner(
         }
         std::future::pending::<Result<()>>().await
     };
-    let (plugins_stopping_tx, plugin_bridge_shutdown_rx) =
+    let (plugins_stopping_tx, mut plugin_changes_shutdown_rx) =
         switchy_async::sync::watch::channel(false);
-    let mut plugin_changes_shutdown_rx = plugins_stopping_tx.subscribe();
-    let plugin_bridge = plugin_event_bridge_loop(live_plugins.clone(), plugin_bridge_shutdown_rx);
-    switchy_async::pin!(plugin_bridge);
+    // Every plugin was told that the server started; the rest follows that.
+    let host_events = deliver_host_events(live_plugins.clone(), host_events);
+    switchy_async::pin!(host_events);
     // Changes since the configuration was read are found, too.
     let config_watch = super::config_watch::watch(config_files)
         .inspect_err(|error| warn!("configuration changes need a restart: {error}"))
@@ -1014,7 +1014,7 @@ async fn run_server_start_inner(
         () = &mut owner_exit => unreachable!("owner watcher remains pending after shutdown request"),
         () = &mut stop_when_signalled => unreachable!("remains pending after shutdown request"),
         result = &mut server_loop => result,
-        result = &mut plugin_bridge => result,
+        () = &mut host_events => unreachable!("host events are delivered until shutdown"),
         () = &mut plugin_changes => unreachable!("plugin changes are served until shutdown"),
     };
     let _ = plugins_stopping_tx.send(true);

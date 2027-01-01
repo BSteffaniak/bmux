@@ -1,6 +1,6 @@
 use crate::connection::{
-    ConnectionContext, ConnectionPolicyScope, ServerRuntimeMetadata, connect_raw,
-    connect_raw_with_context, connect_with_context, current_cli_build_id, map_client_connect_error,
+    ConnectionContext, ConnectionPolicyScope, ServerRuntimeMetadata, connect_raw_with_context,
+    connect_with_context, current_cli_build_id, map_client_connect_error,
     read_server_runtime_metadata, remove_server_runtime_metadata_file,
     write_server_runtime_metadata,
 };
@@ -116,11 +116,10 @@ use plugin_kernel::{
 };
 use plugin_runtime::{
     STARTING_WAIT, activate_loaded_plugins, announce_stop_requested, command_accepts_repeat,
-    compose_runtime_command_state, deactivate_loaded_plugins, dispatch_event,
+    compose_runtime_command_state, deactivate_loaded_plugins, deliver_host_events, dispatch_event,
     dispatch_stopping_event, effective_enabled_plugins, install_enabled_client_adapters,
-    load_enabled_plugins, plugin_command_policy_hints, plugin_event_bridge_loop,
-    plugin_host_metadata, plugin_system_event, resolve_plugin_search_paths,
-    run_external_plugin_command, run_plugin_keybinding_command,
+    load_enabled_plugins, plugin_command_policy_hints, plugin_host_metadata, plugin_system_event,
+    resolve_plugin_search_paths, run_external_plugin_command, run_plugin_keybinding_command,
     run_plugin_keybinding_command_with_state, scan_available_plugins, validate_enabled_plugins,
 };
 pub use prompt::{

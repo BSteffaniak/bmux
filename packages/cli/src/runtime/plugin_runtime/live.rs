@@ -26,11 +26,6 @@ impl LivePlugins {
         Arc::clone(&self.0.borrow())
     }
 
-    /// Follow the set as it changes.
-    pub fn subscribe(&self) -> watch::Receiver<PluginSnapshot> {
-        self.0.subscribe()
-    }
-
     /// The running instance of `plugin_id`, or `None` when this host runs none.
     pub fn get(&self, plugin_id: &str) -> Option<LivePlugin> {
         let snapshot = self.snapshot();

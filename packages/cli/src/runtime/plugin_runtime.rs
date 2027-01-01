@@ -21,6 +21,7 @@ mod selected;
 pub(super) use selected::{HostSelection, ProductionPlugin};
 
 use bmux_attach_input_protocol::extension_points::presentation_v1 as presentation_point;
+use bmux_client::ServerEvent;
 use bmux_config::{BmuxConfig, ConfigPaths, PluginSourceConfig};
 use bmux_error::{Context, Result};
 use bmux_plugin::{PluginManifest, PluginRegistry, PluginRuntime, load_process_plugin};
@@ -31,20 +32,21 @@ use bmux_plugin_sdk::{
     PluginEventKind, RegisteredService,
     perf_telemetry::{PhaseChannel, PhasePayload, emit as emit_phase_timing},
 };
+use bmux_server::HostEvent;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
-use switchy_log::{debug, warn};
+use switchy_log::warn;
 use switchy_time::Instant;
 
 use super::{
     KernelClientFactory, available_capability_providers, available_service_descriptors,
-    connect_raw, core_provided_capabilities, enter_host_kernel_client_factory,
-    enter_host_kernel_connection, host_kernel_bridge, plugin_commands::PluginCommandRegistry,
-    plugin_host, server_event_name, service_descriptors_from_declarations,
+    core_provided_capabilities, enter_host_kernel_client_factory, enter_host_kernel_connection,
+    host_kernel_bridge, plugin_commands::PluginCommandRegistry, plugin_host, server_event_name,
+    service_descriptors_from_declarations,
 };
 
 /// One explicitly resolved command runtime. Its runtime owner is supplied by
@@ -2706,97 +2708,64 @@ pub(super) async fn announce_stop_requested(
     dispatch_event(loaded_plugins, event, event_queue::STOP_ANNOUNCEMENT_LIMIT).await;
 }
 
-pub(super) async fn plugin_event_bridge_loop(
+/// What the server reports for the plugins that handle events, from now on.
+/// Made before they activate, so that what one reads while it activates and
+/// what it hears afterwards leave no gap.
+pub(super) fn plugin_host_events(
+    server: &bmux_server::BmuxServer,
+    live_plugins: &LivePlugins,
+) -> bmux_server::HostEvents {
+    let live_plugins = live_plugins.clone();
+    server.host_events(move |event| reaches_plugins(&live_plugins, event))
+}
+
+/// Whether `event` may reach a plugin. Asked for every event, so what no plugin
+/// subscribes to costs little and what never goes to plugins takes no room.
+fn reaches_plugins(live_plugins: &LivePlugins, event: &ServerEvent) -> bool {
+    let kind = PluginEvent {
+        kind: plugin_event_kind_from_server_event(event),
+        payload: bmux_plugin_sdk::PluginEventPayload::Null,
+    };
+    event_queue::is_received(&live_plugins.snapshot(), &kind) && !is_kept_from_plugins(event)
+}
+
+/// Whether no plugin gets `event`, also one that subscribes to everything: the
+/// host itself tells them that the server starts and stops, and waits for them;
+/// pane output is news to clients that show it.
+fn is_kept_from_plugins(event: &ServerEvent) -> bool {
+    matches!(
+        event,
+        ServerEvent::ServerStarted | ServerEvent::ServerStopping
+    ) || is_pane_output_plugin_event(event)
+}
+
+/// Queue what the server reports for the plugins that handle events. Never
+/// ends: the server's own run does. Begun after `server_started`, which every
+/// plugin so hears first.
+pub(super) async fn deliver_host_events(
     live_plugins: LivePlugins,
-    mut shutdown_rx: switchy_async::sync::watch::Receiver<bool>,
-) -> Result<()> {
-    // Nobody to deliver to, so no connection either, until a plugin starts.
-    let mut plugins = live_plugins.subscribe();
-    while plugins.borrow_and_update().is_empty() {
-        switchy_async::select! {
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
-                    return Ok(());
-                }
-            }
-            changed = plugins.changed() => {
-                if changed.is_err() {
-                    return Ok(());
-                }
-            }
-        }
-    }
-
-    loop {
-        if *shutdown_rx.borrow() {
-            return Ok(());
-        }
-
-        let client = loop {
-            match connect_raw("bmux-plugin-event-bridge").await {
-                Ok(client) => break client,
-                Err(error) => {
-                    debug!(%error, "plugin event bridge connection failed; retrying");
-                    switchy_async::select! {
-                        _ = shutdown_rx.changed() => {
-                            if *shutdown_rx.borrow() {
-                                return Ok(());
-                            }
-                        }
-                        () = switchy_async::time::sleep(Duration::from_millis(100)) => {}
-                    }
-                }
+    mut events: bmux_server::HostEvents,
+) {
+    while let Some(event) = events.next().await {
+        let event = match event {
+            HostEvent::Reported(event) => event,
+            HostEvent::Missed(count) => {
+                warn!(
+                    count,
+                    "events of the server were lost before plugins got them"
+                );
+                event_queue::queue_missed(&live_plugins.snapshot(), count);
+                continue;
             }
         };
-
-        // Upgrade to streaming client for server-push event delivery. A bridge
-        // disconnect is not a server-lifetime signal: reconnect until explicit
-        // shutdown so transient IPC failures cannot stop the server.
-        let Ok(mut streaming_client) = bmux_client::StreamingBmuxClient::from_client(client) else {
-            warn!("plugin event bridge streaming upgrade failed; retrying");
-            switchy_async::select! {
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
-                        return Ok(());
-                    }
-                }
-                () = switchy_async::time::sleep(Duration::from_millis(100)) => {}
+        match plugin_event_from_server_event(&event) {
+            Ok(event) => {
+                event_queue::queue_event(&live_plugins.snapshot(), event);
             }
-            continue;
-        };
-        if let Err(error) = streaming_client.subscribe_events().await {
-            warn!(%error, "plugin event bridge subscription failed; retrying");
-            continue;
-        }
-        if let Err(error) = streaming_client.enable_event_push().await {
-            warn!(%error, "plugin event bridge event-push enable failed; retrying");
-            continue;
-        }
-
-        loop {
-            switchy_async::select! {
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
-                        return Ok(());
-                    }
-                }
-                event = streaming_client.event_receiver().recv() => {
-                    let Some(event) = event else {
-                        warn!("plugin event bridge disconnected; retrying");
-                        break;
-                    };
-                    // Skip high-frequency pane output notifications for plugins.
-                    if is_pane_output_plugin_event(&event) {
-                        continue;
-                    }
-                    match plugin_event_from_server_event(&event) {
-                        Ok(event) => event_queue::queue_event(&live_plugins.snapshot(), event),
-                        Err(error) => warn!(%error, "server event does not reach plugins"),
-                    }
-                }
-            }
+            Err(error) => warn!(%error, "server event does not reach plugins"),
         }
     }
+    std::future::pending::<()>().await;
 }
 
 /// What this thread's commands resolve against, if it was initialized.
@@ -6100,6 +6069,39 @@ allow_hyphen_values=true
             event.payload,
             serde_json::to_value(server_event).expect("server event should encode")
         );
+    }
+
+    #[test]
+    fn pane_output_and_the_servers_own_start_are_kept_from_plugins() {
+        use bmux_pane_runtime_plugin_api::pane_runtime_events::{EVENT_KIND, PaneEvent};
+        let pane = |event: &PaneEvent| ServerEvent::PluginBusEvent {
+            kind: EVENT_KIND.as_str().to_owned(),
+            payload: serde_json::to_vec(event).unwrap(),
+        };
+        let (session_id, pane_id) = (switchy_uuid::Uuid::nil(), switchy_uuid::Uuid::nil());
+        for kept in [
+            ServerEvent::ServerStarted,
+            ServerEvent::ServerStopping,
+            pane(&PaneEvent::OutputAvailable {
+                session_id,
+                pane_id,
+            }),
+        ] {
+            assert!(is_kept_from_plugins(&kept), "{kept:?}");
+        }
+        for told in [
+            pane(&PaneEvent::Exited {
+                session_id,
+                pane_id,
+                reason: None,
+            }),
+            ServerEvent::PluginBusEvent {
+                kind: "example.live/live-events".to_owned(),
+                payload: b"{}".to_vec(),
+            },
+        ] {
+            assert!(!is_kept_from_plugins(&told), "{told:?}");
+        }
     }
 
     #[test]

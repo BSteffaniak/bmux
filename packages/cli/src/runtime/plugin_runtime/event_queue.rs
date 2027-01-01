@@ -96,6 +96,16 @@ pub(super) enum Stuck {
     Asked,
 }
 
+impl Queue {
+    fn miss(&mut self, count: u64, state: Arc<Option<RuntimeCommandState>>) {
+        let before = self.missed.take().map_or(0, |missed| missed.count);
+        self.missed = Some(Missed {
+            count: before.saturating_add(count),
+            state,
+        });
+    }
+}
+
 impl EventQueue {
     fn lock(&self) -> MutexGuard<'_, Queue> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -147,6 +157,29 @@ pub(in crate::runtime) fn queue_event<T: EventTarget>(plugins: &[T], event: Plug
                 handled: None,
             },
         );
+    }
+}
+
+/// Whether a plugin receives `event`.
+pub(in crate::runtime) fn is_received<T: EventTarget>(plugins: &[T], event: &PluginEvent) -> bool {
+    plugins.iter().any(|plugin| plugin.receives(event))
+}
+
+/// Tell every plugin that handles events that up to `count` were lost before
+/// they reached the queues.
+pub(in crate::runtime) fn queue_missed<T: EventTarget>(plugins: &[T], count: u64) {
+    let state = Arc::new(current_command_state());
+    let told = PluginEvent::events_missed(count);
+    for plugin in plugins.iter().filter(|plugin| plugin.receives(&told)) {
+        miss(plugin, count, &state);
+    }
+}
+
+fn miss<T: EventTarget>(plugin: &T, count: u64, state: &Arc<Option<RuntimeCommandState>>) {
+    let mut queue = plugin.queue().lock();
+    if !queue.closed {
+        queue.miss(count, Arc::clone(state));
+        start_delivery(plugin, queue);
     }
 }
 
@@ -280,11 +313,9 @@ fn enqueue<T: EventTarget>(plugin: &T, queued: Queued) {
             .position(|waiting| waiting.handled.is_none())
     {
         let first = queue.missed.is_none();
-        let count = queue.missed.take().map_or(0, |missed| missed.count);
-        queue.missed = queue.waiting.remove(oldest).map(|dropped| Missed {
-            count: count + 1,
-            state: dropped.state,
-        });
+        if let Some(dropped) = queue.waiting.remove(oldest) {
+            queue.miss(1, dropped.state);
+        }
         if first {
             warn!(
                 plugin_id = plugin.plugin_id(),
@@ -294,6 +325,11 @@ fn enqueue<T: EventTarget>(plugin: &T, queued: Queued) {
         }
     }
     queue.waiting.push_back(queued);
+    start_delivery(plugin, queue);
+}
+
+/// Deliver what is in `queue`, that of `plugin`, unless a task already does.
+fn start_delivery<T: EventTarget>(plugin: &T, mut queue: MutexGuard<'_, Queue>) {
     let start = !std::mem::replace(&mut queue.delivering, true);
     drop(queue);
     if start {
@@ -671,9 +707,20 @@ mod tests {
     }
 
     #[switchy_async::test]
+    async fn events_lost_before_the_queues_are_news_to_an_idle_plugin_too() {
+        let plugins = [Fake::new("idle")];
+        queue_missed(&plugins, 5);
+        plugins[0].until_got("missed 5").await;
+        queue_event(&plugins, event("later"));
+        plugins[0].until_got("later").await;
+        assert_eq!(plugins[0].got(), ["missed 5", "later"]);
+    }
+
+    #[switchy_async::test]
     async fn nothing_follows_the_stopping_event() {
         let plugins = [Fake::new("stopping")];
         dispatch_stopping_event(&plugins).await;
+        queue_missed(&plugins, 1);
         queue_event(&plugins, event("late"));
         let failures = dispatch_event(&plugins, event("later"), LONG).await;
         assert_eq!(failures[0].reason, "it takes no more events");
