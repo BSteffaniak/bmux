@@ -233,6 +233,12 @@ verdict = "not-run"
 reason = "Linked through resvg, with which the recording plugin exports recordings as pictures; none of it runs in a run: no line ran in 150 runs of server with recording on macOS (2026-12-27), and `cargo sim server --coverage` checks that."
 
 [[audit]]
+name = "byteorder"
+version = "^1.5"
+verdict = "not-run"
+reason = "Linked through listeners and bmux_ports_discovery, which reads the sockets of the real machine; none of it runs in a run: the marketplace takes its machine's name from the simulated one, and `cargo sim bmux --coverage` checks that."
+
+[[audit]]
 name = "byteorder-lite"
 version = "=0.1.0"
 verdict = "not-run"
@@ -1119,6 +1125,12 @@ name = "litemap"
 version = "=0.8.3"
 verdict = "pure"
 reason = "Scanned clean by `switchy_cargo --scan-external` (2026-11-22, the simulations' features): its compiled code reaches no clock, randomness, thread, file, environment or process-wide state, and declares no foreign functions."
+
+[[audit]]
+name = "listeners"
+version = "^0.6"
+verdict = "not-run"
+reason = "Linked through bmux_ports_discovery, which reads the sockets of the real machine; none of it runs in a run: the marketplace takes its machine's name from the simulated one, and `cargo sim bmux --coverage` checks that."
 
 [[audit]]
 name = "lock_api"

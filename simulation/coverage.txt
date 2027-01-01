@@ -10,6 +10,7 @@ simulated bmux_attach_pipeline
 simulated bmux_attach_pipeline_models
 simulated bmux_attach_token_state
 simulated bmux_attach_view_protocol
+simulated bmux_boat_plugin
 simulated bmux_broadcast_plugin_api
 simulated bmux_cell_geometry
 simulated bmux_cli
@@ -38,6 +39,7 @@ simulated bmux_connections_plugin_client
 simulated bmux_context_state
 simulated bmux_contexts_plugin
 simulated bmux_contexts_plugin_api
+simulated bmux_control_catalog_plugin
 simulated bmux_control_catalog_plugin_api
 simulated bmux_cpu_dispatch
 simulated bmux_decoration_plugin
@@ -54,11 +56,16 @@ simulated bmux_ipc
 simulated bmux_keybind
 simulated bmux_keyboard
 simulated bmux_local_terminal
+simulated bmux_machines_plugin
+simulated bmux_machines_plugin_api
+simulated bmux_marketplace_plugin
+simulated bmux_marketplace_plugin_api
 simulated bmux_pane_runtime_plugin
 simulated bmux_pane_runtime_plugin_api
 simulated bmux_pane_runtime_plugin_client
 simulated bmux_pane_runtime_state
 simulated bmux_perf_telemetry
+simulated bmux_performance_plugin
 simulated bmux_performance_plugin_api
 simulated bmux_performance_state
 simulated bmux_permissions_plugin
@@ -69,6 +76,7 @@ simulated bmux_playbook_plugin_api
 simulated bmux_plugin
 simulated bmux_plugin_cli_plugin
 simulated bmux_plugin_ident
+simulated bmux_plugin_repository
 partial bmux_plugin_runtime
 simulated bmux_plugin_schema
 simulated bmux_plugin_sdk
@@ -98,12 +106,14 @@ simulated bmux_session_state
 simulated bmux_session_terminal
 simulated bmux_sessions_plugin
 simulated bmux_sessions_plugin_api
+simulated bmux_shaders_plugin
 simulated bmux_shaders_plugin_api
 simulated bmux_sidebar_plugin
 simulated bmux_snapshot_plugin
 partial bmux_snapshot_plugin_api
 simulated bmux_snapshot_protocol
 simulated bmux_snapshot_runtime
+simulated bmux_ssh_plugin
 simulated bmux_start_screen
 simulated bmux_start_screen_cells
 simulated bmux_start_sessions

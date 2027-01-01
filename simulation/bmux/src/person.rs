@@ -12,7 +12,7 @@ use switchy_pty::PtySize;
 use crate::{
     Invariant, Violations, clipboard, closing, draw, effects, finder,
     machine::{Machine, PROMPT, Ran},
-    one_in, sidebar, tabs, themes,
+    one_in, plugins, sidebar, tabs, themes,
     trouble::{self, Relays, Trouble},
     whole,
     window::Window,
@@ -84,6 +84,8 @@ pub struct Person<'a> {
     wholes: u32,
     /// The theme windows start with.
     theme: themes::Kept,
+    /// What they did with plugins.
+    plugins: plugins::Published,
 }
 
 impl<'a> Person<'a> {
@@ -99,12 +101,18 @@ impl<'a> Person<'a> {
             lines: 0,
             wholes: 0,
             theme: None,
+            plugins: plugins::Published::NONE,
         }
     }
 
     /// The name of the machine.
     pub const fn name(&self) -> &'static str {
         self.machine.name()
+    }
+
+    /// The machine they use.
+    pub const fn machine(&self) -> &Machine {
+        self.machine
     }
 
     /// The tabs of its server.
@@ -139,6 +147,9 @@ impl<'a> Person<'a> {
                 4 | 5 => self.attach().await?,
                 _ => self.list().await?,
             }
+            if plugins::wanted() {
+                self.plugins = plugins::goes_on(self, self.plugins).await?;
+            }
         }
         self.alone(HERE).await?;
         if one_in(3) {
@@ -162,10 +173,11 @@ impl<'a> Person<'a> {
         self.says(&["server", "start", "--daemon"], "started")
             .await?;
         if let Some(crashed) = self.crashed.take() {
-            self.recover(crashed).await
+            self.recover(crashed).await?;
         } else {
-            self.list().await
+            self.list().await?;
         }
+        plugins::stands(self, self.plugins).await
     }
 
     /// Note that the tab `id`, called `name`, was just created or killed.

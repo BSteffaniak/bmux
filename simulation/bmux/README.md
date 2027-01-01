@@ -30,6 +30,9 @@ finder, which they open by its key or from the command palette, or name it in th
 of an action they configured (`src/finder.rs`). They open and close the sidebar, and click
 tabs there too (`src/sidebar.rs`).
 
+Some publish files of their own as a signed plugin repository, in a folder, and install,
+update and remove what it offers (`src/plugins.rs`).
+
 Where there are several machines, one of them then lets someone at another use its
 `bmux` (`src/visit.rs`): they pair as people do, looking at both screens, and the
 guest uses the host's tabs over the simulated network until the host revokes that.
@@ -92,3 +95,5 @@ Invariants checked:
     and is then on no tab bar and in no sidebar.)
 17. Someone who closes the tab they are in comes to another one, as it was left, and the closed
     one is gone. Who thinks better of it stays where they were.
+18. The plugins someone installed from a repository are those `bmux` lists, in the version
+    they last chose, also after the server was started again or its machine lost power.

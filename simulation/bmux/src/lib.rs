@@ -53,6 +53,7 @@ mod finder;
 mod gathering;
 mod machine;
 mod person;
+mod plugins;
 mod sidebar;
 mod ssh;
 mod tabs;
@@ -108,6 +109,8 @@ pub enum Invariant {
     Lists,
     /// 17.
     Closes,
+    /// 18.
+    Plugins,
 }
 
 impl sim_support::invariants::Invariant for Invariant {
@@ -129,6 +132,7 @@ impl sim_support::invariants::Invariant for Invariant {
         Self::Finds,
         Self::Lists,
         Self::Closes,
+        Self::Plugins,
     ];
 
     fn statement(self) -> &'static str {
@@ -152,6 +156,7 @@ impl sim_support::invariants::Invariant for Invariant {
                 "the sidebar stays open or closed, lists the tabs, and shows the one clicked"
             }
             Self::Closes => "who closes the tab they are in comes to another one",
+            Self::Plugins => "the plugins someone installed are those there are",
         }
     }
 
