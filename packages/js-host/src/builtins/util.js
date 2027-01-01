@@ -2,7 +2,7 @@
 // files of their own, read when a script first uses them.
 (function (natives, require, process) {
   "use strict";
-  const { promisedNames, fail, invalidType, outOfRange, wantFunction, wantOneOf, wantString } = require("internal/errors");
+  const { promisedNames, fail, invalidType, outOfRange, wantBoolean, wantFunction, wantInteger, wantObject, wantOneOf, wantString } = require("internal/errors");
   const { inspect } = require("internal/inspect");
   const { defineProperty, getOwnPropertyDescriptors, defineProperties, getPrototypeOf, setPrototypeOf } = Object;
 
@@ -207,6 +207,31 @@
     return 128 + signals[signalCode];
   }
 
+  // The engine does not number scripts: those of one name have one number.
+  const scriptIds = new Map();
+  function getCallSites(frameCount = 10, options) {
+    if (options === undefined && typeof frameCount === "object") [frameCount, options] = [10, frameCount];
+    if (options !== undefined) wantObject(options, "options");
+    wantInteger(frameCount, "frameCount", 1, 200);
+    if (options?.sourceMap !== undefined) wantBoolean(options.sourceMap, "options.sourceMap");
+    const findSourceMap = (options?.sourceMap ?? natives.startsWithSourceMaps) ? require("internal/source-maps").findSourceMap : () => undefined;
+    const told = natives.callSites(frameCount);
+    const sites = [];
+    for (let at = 0; at < told.length; at += 4) {
+      const scriptName = told[at + 1];
+      if (!scriptIds.has(scriptName)) scriptIds.set(scriptName, `${scriptIds.size + 1}`);
+      const lineNumber = told[at + 2], column = told[at + 3];
+      const from = findSourceMap(scriptName)?.findEntry(lineNumber - 1, column - 1);
+      if (from?.originalSource) {
+        const column = from.originalColumn + 1;
+        sites.push({ __proto__: null, functionName: from.name ?? "", scriptName: from.originalSource, lineNumber: from.originalLine + 1, column, columnNumber: column });
+      } else {
+        sites.push({ __proto__: null, functionName: told[at], scriptId: scriptIds.get(scriptName), scriptName, lineNumber, columnNumber: column, column });
+      }
+    }
+    return sites;
+  }
+
   // What the timers do for `promisify`.
   require("timers");
 
@@ -226,6 +251,7 @@
     format,
     styleText,
     formatWithOptions,
+    getCallSites,
     getSystemErrorMap,
     getSystemErrorName,
     getSystemErrorMessage,

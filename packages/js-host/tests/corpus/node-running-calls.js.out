@@ -1,0 +1,54 @@
+getCallSites 0
+functionName: string,scriptId: string,scriptName: string,lineNumber: number,columnNumber: number,column: number true false
+true true true
+## names
+constructor   | node-running-calls.js | 23 | 13 ; K | node-running-calls.js | 16 | 42 ;  | node-running-calls.js | 23 | 1
+constructor  K | node-running-calls.js | 16 | 42 ;  | node-running-calls.js | 24 | 1
+method       method | node-running-calls.js | 17 | 29 ;  | node-running-calls.js | 24 | 21
+static       of | node-running-calls.js | 18 | 32 ;  | node-running-calls.js | 24 | 33
+constructor  K | node-running-calls.js | 16 | 42 ;  | node-running-calls.js | 24 | 39
+getter       get it | node-running-calls.js | 19 | 29 ;  | node-running-calls.js | 24 | 59
+constructor  K | node-running-calls.js | 16 | 42 ;  | node-running-calls.js | 24 | 63
+private      #hidden | node-running-calls.js | 20 | 31 ; hidden | node-running-calls.js | 21 | 26 ;  | node-running-calls.js | 24 | 83
+arrow         | node-running-calls.js | 25 | 22 ;  | node-running-calls.js | 25 | 38
+named        named | node-running-calls.js | 26 | 35 ;  | node-running-calls.js | 26 | 54
+held         f | node-running-calls.js | 27 | 25 ;  | node-running-calls.js | 28 | 19
+computed     x1 | node-running-calls.js | 27 | 73 ;  | node-running-calls.js | 28 | 47
+number       5 | node-running-calls.js | 27 | 105 ;  | node-running-calls.js | 28 | 76
+renamed      other | node-running-calls.js | 29 | 29
+of sort      each | node-running-calls.js | 32 | 53
+bound        other | node-running-calls.js | 29 | 29
+eval         eval |  | 1 | 14 ;  | node-running-calls.js | 34 | 1
+vm            | node-running-calls.js | 35 | 104 ; inVm | other.js | 2 | 9 ;  | node-running-calls.js | 35 | 97
+## how many
+10 3 20 10
+5
+0
+## arguments
+RangeError ERR_OUT_OF_RANGE The value of "frameCount" is out of range. It must be >= 1 && <= 200. Received 0
+RangeError ERR_OUT_OF_RANGE The value of "frameCount" is out of range. It must be >= 1 && <= 200. Received 201
+3
+1
+RangeError ERR_OUT_OF_RANGE The value of "frameCount" is out of range. It must be an integer. Received 1.5
+RangeError ERR_OUT_OF_RANGE The value of "frameCount" is out of range. It must be >= 1 && <= 200. Received -1
+RangeError ERR_OUT_OF_RANGE The value of "frameCount" is out of range. It must be an integer. Received NaN
+TypeError ERR_INVALID_ARG_TYPE The "frameCount" argument must be of type number. Received type string ('2')
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+3
+3
+3
+3
+2
+TypeError ERR_INVALID_ARG_TYPE The "options.sourceMap" property must be of type boolean. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.sourceMap" property must be of type boolean. Received type string ('x')
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (3)
+2
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+2
+TypeError ERR_INVALID_ARG_TYPE The "frameCount" argument must be of type number. Received function 
+tick          | node-running-calls.js | 55 | 37
+job           | node-running-calls.js | 56 | 56
+async         | node-running-calls.js | 56 | 96
+timer        later | node-running-calls.js | 54 | 45

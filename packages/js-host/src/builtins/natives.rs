@@ -117,6 +117,21 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         let all = all.iter().map(|one| rt.string_value(one)).collect();
         Ok(list(rt, all))
     });
+    let key = rt.key("startsWithSourceMaps");
+    let starts = Value::Bool(state.threads.like.source_maps);
+    let _ = rt.create_data_property(natives, key, starts);
+    // `(count)`: the function, script, line and column of each of the innermost calls, in turn.
+    rt.define_function(natives, "callSites", 1, |rt, _, args| {
+        let count = integer(rt, args, 0)?.unwrap_or_default();
+        let calls = rt.running_calls(usize::try_from(count).unwrap_or_default())?;
+        let mut all = Vec::with_capacity(calls.len() * 4);
+        for call in calls {
+            all.push(rt.string_value(&call.function));
+            all.push(rt.string_value(&call.script));
+            all.extend([call.line, call.column].map(|at| Value::Number(at.into())));
+        }
+        Ok(list(rt, all))
+    });
     // Whether this program was started with a channel.
     let own = Rc::clone(state);
     rt.define_function(natives, "isForked", 0, move |_, _, _| {

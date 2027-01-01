@@ -33,6 +33,19 @@ pub struct CallSite {
     pub(crate) function: Option<Gc>,
 }
 
+/// A call that runs, as [`Runtime::running_calls`] tells of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningCall {
+    /// The name of the function; empty if it has none.
+    pub function: String,
+    /// The name of its script; empty for code from `eval`.
+    pub script: Arc<str>,
+    /// The line of the call, from 1.
+    pub line: u32,
+    /// The column of the call, from 1.
+    pub column: u32,
+}
+
 /// Where `Error`'s own properties are that creating an error reads, for its shape.
 #[derive(Debug, Clone, Copy)]
 pub struct ErrorSlots {
@@ -207,6 +220,36 @@ impl Runtime {
         let key = self.key(PREPARE);
         let prepare = self.native_fn("ErrorPrepareStackTrace", 2, default_prepare, false);
         self.define_value(error, key, Value::Object(prepare), WRITABLE | CONFIGURABLE);
+    }
+
+    /// The innermost `count` calls that run now, without hidden scripts
+    /// ([`Self::hide_in_stacks`]). Neither `Error.stackTraceLimit` nor `Error.prepareStackTrace`
+    /// has a say in it, and no script runs for it.
+    ///
+    /// # Errors
+    ///
+    /// * The time for the script is over.
+    pub fn running_calls(&mut self, count: usize) -> JsResult<Vec<RunningCall>> {
+        let sites: Vec<_> = self.capture_sites(self.frames.len(), count).collect();
+        let mut calls = Vec::with_capacity(sites.len());
+        for site in sites {
+            let code = &site.frame.code;
+            let (line, column) = self.code_position(code, site.frame.pc).unwrap_or_default();
+            let is_eval = site.frame.is_eval();
+            let script = if is_eval {
+                "".into()
+            } else {
+                code.script_name().clone()
+            };
+            let function = self.site_function_name(&site)?.unwrap_or_default();
+            calls.push(RunningCall {
+                function,
+                script,
+                line,
+                column,
+            });
+        }
+        Ok(calls)
     }
 
     /// The slots of `Error`'s own properties, found anew only when its shape changed; `None`

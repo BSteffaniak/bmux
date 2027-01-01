@@ -73,3 +73,14 @@ fn an_uncaught_error_is_told_with_its_source() {
     assert!(told.contains("uncaught.mjs:1:29"), "{told}");
     assert!(!told.contains("u.ts"), "{told}");
 }
+
+/// `util.getCallSites` tells of the source without being asked. (For the rest see the corpus of
+/// `bmux_js_host`.)
+#[test]
+fn running_calls_are_told_with_their_source() {
+    let file = "../../../js-host/tests/corpus/node-calls-in-sources.js";
+    let output = run(&[OPTION, file], "");
+    let keys = "functionName,scriptName,lineNumber,column,columnNumber";
+    let expected = format!("before {keys}  src.ts 6 19 19\nbefore {keys}  src.ts 3 10 10\n");
+    assert!(output.starts_with(&expected), "{output}");
+}

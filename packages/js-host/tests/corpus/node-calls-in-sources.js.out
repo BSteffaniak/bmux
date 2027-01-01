@@ -1,0 +1,14 @@
+before functionName,scriptId,scriptName,lineNumber,columnNumber,column inner before.cjs 9 53 53
+before functionName,scriptId,scriptName,lineNumber,columnNumber,column outer before.cjs 7 12 12
+loaded before functionName,scriptId,scriptName,lineNumber,columnNumber,column inner before.cjs 9 53 53
+loaded before functionName,scriptId,scriptName,lineNumber,columnNumber,column outer before.cjs 7 12 12
+nothing said functionName,scriptId,scriptName,lineNumber,columnNumber,column inner after.cjs 9 53 53
+nothing said functionName,scriptId,scriptName,lineNumber,columnNumber,column outer after.cjs 7 12 12
+true functionName,scriptName,lineNumber,column,columnNumber  src.ts 6 19 19
+true functionName,scriptName,lineNumber,column,columnNumber  src.ts 3 10 10
+false functionName,scriptId,scriptName,lineNumber,columnNumber,column inner after.cjs 9 53 53
+false functionName,scriptId,scriptName,lineNumber,columnNumber,column outer after.cjs 7 12 12
+three functionName,scriptName,lineNumber,column,columnNumber  src.ts 6 19 19
+three functionName,scriptName,lineNumber,column,columnNumber  src.ts 3 10 10
+three functionName,scriptId,scriptName,lineNumber,columnNumber,column  node-calls-in-sources.js 23 17 17
+here functionName,scriptId,scriptName,lineNumber,columnNumber,column  node-calls-in-sources.js 24 16 16

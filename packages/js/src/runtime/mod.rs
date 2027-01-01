@@ -1,7 +1,7 @@
 //! The runtime: heap, VM state, intrinsics and the embedding API.
 
 mod call;
-pub(crate) mod call_sites;
+pub mod call_sites;
 mod callee;
 pub(crate) mod code_paths;
 mod context;

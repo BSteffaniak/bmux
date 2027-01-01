@@ -53,6 +53,15 @@ pub struct CapturedFrame {
 }
 
 impl CapturedFrame {
+    /// The call that `frame` is at.
+    fn of(frame: &Frame) -> Self {
+        Self {
+            code: frame.code.clone(),
+            pc: to_u32(frame.pc.saturating_sub(1)),
+            construct: frame.construct,
+        }
+    }
+
     /// Its code came from `eval` or `new Function`.
     pub(crate) fn is_eval(&self) -> bool {
         &**self.code.script_name() == "eval"
@@ -360,25 +369,31 @@ impl Runtime {
                 .rposition(|fr| fr.callee == Some(f))
                 .unwrap_or(0)
         });
-        let frames = self.frames[..top]
-            .iter()
-            .rev()
-            .filter(|fr| !self.traces.hidden.contains(fr.code.script_name()))
-            .take(limit);
-        let captured = |fr: &Frame| CapturedFrame {
-            code: fr.code.clone(),
-            pc: to_u32(fr.pc.saturating_sub(1)),
-            construct: fr.construct,
-        };
+        let frames = self.shown_frames(top).take(limit);
         if !self.wants_call_sites(prepare.as_ref()) {
-            return ErrorStack::Frames(frames.map(captured).collect());
+            return ErrorStack::Frames(frames.map(CapturedFrame::of).collect());
         }
-        let sites = frames.map(|fr| CallSite {
-            frame: captured(fr),
-            this: fr.this.get(),
-            function: fr.callee,
-        });
-        ErrorStack::Sites(sites.collect())
+        ErrorStack::Sites(self.capture_sites(top, limit).collect())
+    }
+
+    /// The innermost `limit` of the first `top` frames, with what call sites tell.
+    pub(crate) fn capture_sites(
+        &self,
+        top: usize,
+        limit: usize,
+    ) -> impl Iterator<Item = CallSite> + '_ {
+        let sites = self.shown_frames(top).take(limit);
+        sites.map(|frame| CallSite {
+            frame: CapturedFrame::of(frame),
+            this: frame.this.get(),
+            function: frame.callee,
+        })
+    }
+
+    /// The first `top` frames from the innermost on, without hidden scripts.
+    fn shown_frames(&self, top: usize) -> impl Iterator<Item = &Frame> {
+        let frames = self.frames[..top].iter().rev();
+        frames.filter(|frame| !self.traces.hidden.contains(frame.code.script_name()))
     }
 
     /// The `stack` of error object `o`, made on first read; `None` when it has no captured
