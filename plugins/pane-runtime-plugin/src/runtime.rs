@@ -5310,16 +5310,26 @@ if [[ -z "${__BMUX_RESURRECTION_HOOK_INSTALLED:-}" ]]; then
     printf '%s' "$1" | base64 | tr -d '\r\n'
   }
 
+  # A directory as programs outside this shell know it: those of MSYS and Cygwin
+  # are their own (`/tmp`, `/c/Users`), and bmux is a Windows program.
+  __bmux_dir_b64() {
+    local dir="$1"
+    case "${OSTYPE:-}" in
+      msys*|cygwin*) dir="$(cygpath -ml "$1" 2>/dev/null)" || dir="$1" ;;
+    esac
+    __bmux_b64 "$dir"
+  }
+
   __bmux_emit_start() {
     local cmd_b64 cwd_b64
     cmd_b64="$(__bmux_b64 "$1")"
-    cwd_b64="$(__bmux_b64 "$2")"
+    cwd_b64="$(__bmux_dir_b64 "$2")"
     printf '\033]633;bmux;%sstart;%s;%s\007' "$__BMUX_MARKER" "$cmd_b64" "$cwd_b64"
   }
 
   __bmux_emit_prompt() {
     local cwd_b64
-    cwd_b64="$(__bmux_b64 "$1")"
+    cwd_b64="$(__bmux_dir_b64 "$1")"
     printf '\033]633;bmux;%sprompt;%s\007' "$__BMUX_MARKER" "$cwd_b64"
   }
 
@@ -5438,16 +5448,26 @@ if [[ -z "${__BMUX_RESURRECTION_HOOK_INSTALLED:-}" ]]; then
     printf '%s' "$1" | base64 | tr -d '\r\n'
   }
 
+  # A directory as programs outside this shell know it: those of MSYS and Cygwin
+  # are their own (`/tmp`, `/c/Users`), and bmux is a Windows program.
+  __bmux_dir_b64() {
+    local dir="$1"
+    case "${OSTYPE:-}" in
+      msys*|cygwin*) dir="$(cygpath -ml "$1" 2>/dev/null)" || dir="$1" ;;
+    esac
+    __bmux_b64 "$dir"
+  }
+
   __bmux_emit_start() {
     local cmd_b64 cwd_b64
     cmd_b64="$(__bmux_b64 "$1")"
-    cwd_b64="$(__bmux_b64 "$2")"
+    cwd_b64="$(__bmux_dir_b64 "$2")"
     printf '\033]633;bmux;%sstart;%s;%s\007' "$__BMUX_MARKER" "$cmd_b64" "$cwd_b64"
   }
 
   __bmux_emit_prompt() {
     local cwd_b64
-    cwd_b64="$(__bmux_b64 "$1")"
+    cwd_b64="$(__bmux_dir_b64 "$1")"
     printf '\033]633;bmux;%sprompt;%s\007' "$__BMUX_MARKER" "$cwd_b64"
   }
 
@@ -5501,14 +5521,23 @@ if not set -q __bmux_resurrection_hook_installed
     printf '%s' "$value" | base64 | string replace -ra '\n|\r' '' | string join ''
   end
 
+  # A directory as programs outside this shell know it: those of MSYS and Cygwin
+  # are their own (`/tmp`, `/c/Users`), and bmux is a Windows program.
+  function __bmux_dir_b64 --argument-names dir
+    if command -q cygpath
+      set -l native (cygpath -ml "$dir" 2>/dev/null); and set dir "$native"
+    end
+    __bmux_b64 "$dir"
+  end
+
   function __bmux_emit_start --argument-names cmd cwd
     set -l cmd_b64 (__bmux_b64 "$cmd")
-    set -l cwd_b64 (__bmux_b64 "$cwd")
+    set -l cwd_b64 (__bmux_dir_b64 "$cwd")
     printf '\e]633;bmux;%sstart;%s;%s\a' "$__bmux_marker" "$cmd_b64" "$cwd_b64"
   end
 
   function __bmux_emit_prompt --argument-names cwd
-    set -l cwd_b64 (__bmux_b64 "$cwd")
+    set -l cwd_b64 (__bmux_dir_b64 "$cwd")
     printf '\e]633;bmux;%sprompt;%s\a' "$__bmux_marker" "$cwd_b64"
   end
 
@@ -29458,6 +29487,39 @@ exit 7"#
             "{text:?}"
         );
         assert_eq!(text.matches("633;bmux;prompt;").count(), 1);
+    }
+
+    /// A Bash of MSYS or Cygwin has directories of its own (`/tmp`), which bmux, a Windows
+    /// program, would not find. Elsewhere a directory is reported as it is.
+    // Runs a Unix bash from PATH.
+    #[cfg(unix)]
+    #[test]
+    fn bash_reports_directories_as_programs_outside_it_know_them() {
+        let reported = |system: &str, cygpath: &str| {
+            let script = shell_integration_bash_rcfile()
+                .replace("if [[ -f \"${HOME}/.bashrc\" ]]; then", "if false; then");
+            let output = std::process::Command::new("bash")
+                .args(["--noprofile", "--norc", "-c"])
+                .arg(format!(
+                    "{cygpath}\nOSTYPE={system}\n{script}\n\
+                     __BMUX_EMIT_GUARD=1\n__bmux_emit_prompt /tmp/work\n"
+                ))
+                .env_remove("BMUX_SHELL_MARKER")
+                .env_remove("BMUX_ROOT_SHELL_PID")
+                .output()
+                .unwrap();
+            let text = String::from_utf8(output.stdout).unwrap();
+            let directory = text
+                .split_once("633;bmux;prompt;")
+                .and_then(|(_, rest)| rest.split_once('\x07'))
+                .and_then(|(field, _)| decode_shell_metadata_field(field));
+            directory.unwrap_or_else(|| panic!("{text:?}"))
+        };
+        let cygpath = "cygpath() { printf 'C:/Temp%s' \"${2#/tmp}\"; }";
+        assert_eq!(reported("msys", cygpath), "C:/Temp/work");
+        assert_eq!(reported("cygwin", cygpath), "C:/Temp/work");
+        assert_eq!(reported("linux-gnu", cygpath), "/tmp/work");
+        assert_eq!(reported("msys", "cygpath() { return 1; }"), "/tmp/work");
     }
 
     /// Startup files that replace `XDG_DATA_DIRS` do not cost nested shells their hooks.
