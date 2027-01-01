@@ -46,7 +46,8 @@ mod runtime;
 pub use host::{
     CDATA_SECTION_NODE, COMMENT_NODE, DOCUMENT_FRAGMENT_NODE, DOCUMENT_NODE, DOCUMENT_TYPE_NODE,
     ELEMENT_NODE, FetchRequest, FetchResponse, FrameDocument, LoadedImage,
-    PROCESSING_INSTRUCTION_NODE, TEXT_NODE, TextMetrics, UrlChange, WebHost,
+    PROCESSING_INSTRUCTION_NODE, StorageEvent, StorageKind, TEXT_NODE, TextMetrics, UrlChange,
+    WebHost,
 };
 pub use imports::static_imports;
 pub use natives::{content_type, key_code};

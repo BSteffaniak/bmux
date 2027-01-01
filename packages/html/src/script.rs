@@ -1,10 +1,10 @@
-//! Host hooks for scripted pages: bridge objects, the console sink, and
-//! `localStorage` persistence. These are engine-neutral; any
+//! Host hooks for scripted pages: bridge objects, the console sink, and web
+//! storage. These are engine-neutral; any
 //! [`crate::ScriptEngine`] honors them.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::WebStorage;
 use crate::models::ConsoleMessage;
 
 /// Answers bridge calls synchronously.
@@ -68,14 +68,6 @@ pub trait ConsoleSink: Send + Sync {
     fn message(&self, base: &str, message: &ConsoleMessage);
 }
 
-/// Persists `localStorage` for a document origin (its base URL).
-pub trait StorageHook: Send + Sync {
-    /// The stored entries when a document loads.
-    fn load(&self, base: &str) -> BTreeMap<String, String>;
-    /// The entries after a change.
-    fn store(&self, base: &str, entries: &BTreeMap<String, String>);
-}
-
 /// The host hooks scripts use.
 #[derive(Clone, Default)]
 pub struct ScriptHooks {
@@ -83,9 +75,10 @@ pub struct ScriptHooks {
     pub bridges: Vec<BridgeConfig>,
     /// Receives console output.
     pub console: Option<Arc<dyn ConsoleSink>>,
-    /// Persists `localStorage`; without it storage lives as long as the
-    /// document.
-    pub storage: Option<Arc<dyn StorageHook>>,
+    /// What `localStorage` is in; without it, it lasts as long as the document.
+    pub storage: Option<Arc<WebStorage>>,
+    /// What `sessionStorage` is in; without it, it lasts as long as the document.
+    pub session_storage: Option<Arc<WebStorage>>,
 }
 
 impl std::fmt::Debug for ScriptHooks {
@@ -93,7 +86,8 @@ impl std::fmt::Debug for ScriptHooks {
         f.debug_struct("ScriptHooks")
             .field("bridges", &self.bridges)
             .field("console", &self.console.is_some())
-            .field("storage", &self.storage.is_some())
+            .field("storage", &self.storage)
+            .field("session_storage", &self.session_storage)
             .finish()
     }
 }

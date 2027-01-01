@@ -12,6 +12,7 @@
 
 pub mod requests;
 pub mod sockets;
+mod storage;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -19,8 +20,8 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use bmux_web_api::{
-    BodyRead, FetchAnswer, FrameDocument, LoadedImage, PageRequests, Stopped, TextMetrics,
-    UrlChange, WebHost, WebPlatform,
+    BodyRead, FetchAnswer, FrameDocument, LoadedImage, PageRequests, Stopped, StorageEvent,
+    StorageKind, TextMetrics, UrlChange, WebHost, WebPlatform,
 };
 
 use crate::assets::{AssetLoader, DocumentResponse};
@@ -308,7 +309,7 @@ pub struct PageHost {
     /// What the page asked the host for (shared with its frames).
     pub activations: Rc<RefCell<Vec<Activation>>>,
     pub requests: RefCell<Vec<ScriptRequest>>,
-    pub storage: RefCell<BTreeMap<String, String>>,
+    pub storage: storage::PageStorage,
     pub images: RefCell<Images>,
     #[cfg(feature = "canvas")]
     pub canvases: RefCell<BTreeMap<NodeId, crate::canvas::Canvas2d>>,
@@ -486,12 +487,6 @@ impl PageHost {
             // Image handles are small positive integers.
             let handle = source.clamp(0.0, f64::from(u32::MAX)) as u32;
             self.images.borrow().get(handle).cloned()
-        }
-    }
-
-    fn store(&self, storage: &BTreeMap<String, String>) {
-        if let Some(hook) = &self.hooks.storage {
-            hook.store(self.assets.base(), storage);
         }
     }
 }
@@ -1262,7 +1257,7 @@ impl WebHost for PageHost {
             frame_ids: Rc::clone(&self.frame_ids),
             activations: Rc::clone(&self.activations),
             requests: RefCell::new(Vec::new()),
-            storage: RefCell::new(BTreeMap::new()),
+            storage: storage::PageStorage::default(),
             images: RefCell::new(Images::default()),
             memory: MemoryShare::new(Rc::clone(&self.memory.page)),
             canvas_bytes: Cell::new(0),
@@ -1660,40 +1655,50 @@ impl WebHost for PageHost {
         self.assets.revoke_blob(url);
     }
 
-    fn storage_get(&self, key: &str) -> Option<String> {
-        self.storage.borrow().get(key).cloned()
+    fn has_storage(&self) -> bool {
+        // (The host's own documents may have none of the usual origins.)
+        self.origin != "null" || self.ancestors.is_empty()
     }
 
-    fn storage_set(&self, key: &str, value: &str) -> bool {
-        let mut storage = self.storage.borrow_mut();
-        let used: usize = storage
-            .iter()
-            .filter(|(k, _)| *k != key)
-            .map(|(k, v)| k.len() + v.len())
-            .sum();
-        if (used + key.len() + value.len()) as u64 > self.limits.storage_bytes {
-            return false;
+    fn storage_get(&self, kind: StorageKind, key: &str) -> Option<String> {
+        self.storage_area(kind).get(key)
+    }
+
+    fn storage_set(&self, kind: StorageKind, key: &str, value: &str) -> bool {
+        let max_bytes = self.limits.storage_bytes;
+        (self.storage_area(kind)).set(key, value, max_bytes, self.storage_user(kind))
+    }
+
+    fn storage_remove(&self, kind: StorageKind, key: &str) {
+        self.storage_area(kind).remove(key, self.storage_user(kind));
+    }
+
+    fn storage_clear(&self, kind: StorageKind) {
+        self.storage_area(kind).clear(self.storage_user(kind));
+    }
+
+    fn storage_keys(&self, kind: StorageKind) -> Vec<String> {
+        self.storage_area(kind).keys()
+    }
+
+    fn storage_len(&self, kind: StorageKind) -> usize {
+        self.storage_area(kind).len()
+    }
+
+    fn watch_storage(&self) {
+        if self.has_storage() {
+            for kind in [StorageKind::Local, StorageKind::Session] {
+                (self.storage_area(kind)).watch(self.storage_user(kind).watcher);
+            }
         }
-        storage.insert(key.to_string(), value.to_string());
-        self.store(&storage);
-        true
     }
 
-    fn storage_remove(&self, key: &str) {
-        let mut storage = self.storage.borrow_mut();
-        if storage.remove(key).is_some() {
-            self.store(&storage);
-        }
+    fn has_storage_events(&self) -> bool {
+        self.storage.has_events()
     }
 
-    fn storage_clear(&self) {
-        let mut storage = self.storage.borrow_mut();
-        storage.clear();
-        self.store(&storage);
-    }
-
-    fn storage_keys(&self) -> Vec<String> {
-        self.storage.borrow().keys().cloned().collect()
+    fn take_storage_events(&self) -> Vec<StorageEvent> {
+        self.storage.take_events()
     }
 
     fn measure_text(&self, font: &str, text: &str) -> TextMetrics {
@@ -2110,14 +2115,14 @@ impl QuickJs {
     pub fn new(
         page: SharedPage,
         assets: AssetLoader,
-        hooks: ScriptHooks,
+        mut hooks: ScriptHooks,
         frame_pages: Option<FramePages>,
     ) -> Result<Self, HtmlError> {
+        // (The page shares it with its frames.)
+        (hooks.storage).get_or_insert_with(|| std::sync::Arc::new(crate::WebStorage::in_memory()));
+        (hooks.session_storage)
+            .get_or_insert_with(|| std::sync::Arc::new(crate::WebStorage::in_memory()));
         let limits = assets.policy().limits;
-        let storage = hooks
-            .storage
-            .as_ref()
-            .map_or_default(|hook| hook.load(assets.base()));
         let origin = serialized_origin(assets.base());
         let network =
             requests::Requests::new(limits.max_asset_bytes, assets.wake_host(), Rc::default());
@@ -2137,7 +2142,7 @@ impl QuickJs {
             frame_ids: Rc::new(Cell::new(0)),
             activations: Rc::new(RefCell::new(Vec::new())),
             requests: RefCell::new(Vec::new()),
-            storage: RefCell::new(storage),
+            storage: storage::PageStorage::default(),
             images: RefCell::new(Images::default()),
             memory: MemoryShare::new(PageMemory::new(limits.page_memory_bytes)),
             canvas_bytes: Cell::new(0),

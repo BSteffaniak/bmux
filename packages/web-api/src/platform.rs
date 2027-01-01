@@ -13,7 +13,7 @@ use bmux_html_models::{
     ScriptProgress,
 };
 
-use crate::host::WebHost;
+use crate::host::{StorageKind, WebHost};
 use crate::modules::PageModules;
 use crate::natives::{self, number};
 use crate::requests::PageRequests;
@@ -1566,6 +1566,7 @@ impl<E: JsEngine> WebPlatform<E> {
             }
         }
         self.run_answers(ms)?;
+        self.tell_storage_events()?;
         self.run_arrived()?;
         // A long-lived document offers what it compiled while it lives (paced: see
         // `OFFER_AFTER` and `OFFER_MIN_BYTES`).
@@ -1581,6 +1582,32 @@ impl<E: JsEngine> WebPlatform<E> {
         let mut all = vec![Rc::clone(&self.state)];
         all.extend(self.state.frame.frames.nested());
         all
+    }
+
+    /// Tells documents what others changed in storage, each change as a task of its own.
+    fn tell_storage_events(&mut self) -> Result<(), Stopped> {
+        for document in self.documents() {
+            if !document.host.has_storage_events() {
+                continue;
+            }
+            for event in document.host.take_storage_events() {
+                self.turn(|rt, _| {
+                    let text =
+                        |text: Option<&str>| text.map_or_else(|| Ok(rt.null()), |x| rt.string(x));
+                    let args = vec![
+                        rt.boolean(event.kind == StorageKind::Session),
+                        text(event.key.as_deref())?,
+                        text(event.old.as_deref())?,
+                        text(event.new.as_deref())?,
+                        rt.string(&event.url)?,
+                    ];
+                    crate::runtime::in_realm(rt, document.frame.realm, || {
+                        engine_call(rt, "storageChanged", args).map(|_| ())
+                    })
+                })?;
+            }
+        }
+        Ok(())
     }
 
     /// Hands over what came for the page's requests, each as a task of its own.
@@ -1908,7 +1935,10 @@ impl<E: JsEngine> WebPlatform<E> {
             return None;
         }
         let frames = self.state.frame.frames.nested();
-        let is_due = |state: &State| state.host.requests().is_some_and(PageRequests::is_due);
+        let is_due = |state: &State| {
+            state.host.requests().is_some_and(PageRequests::is_due)
+                || state.host.has_storage_events()
+        };
         if self.state.frame.frames.has_work()
             || is_due(&self.state)
             || frames.iter().any(|frame| is_due(frame))

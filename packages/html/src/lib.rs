@@ -78,6 +78,7 @@ mod raster;
 mod script;
 mod seams;
 pub mod snapshot;
+mod storage;
 mod streaming;
 mod svg_markup;
 
@@ -129,13 +130,16 @@ pub use early::{EarlyLoads, OpenDocument};
 pub use models::{SnapshotOffsets, SnapshotRequest, SnapshotText};
 pub use page_history::{HistoryPlace, PageHistory, SavedState};
 pub use raster::{PixelRasterizer, scale_pixels};
-pub use script::{BridgeConfig, ConsoleSink, HostBridge, ScriptHooks, StorageHook};
+pub use script::{BridgeConfig, ConsoleSink, HostBridge, ScriptHooks};
 pub use seams::{
     Dom, DomEvent, EventDetail, HTML_NAMESPACE, IslandContent, LayoutEngine, MATHML_NAMESPACE,
     NodeKind, Page, PrintSetup, PrintedPage, Rasterizer, SVG_NAMESPACE, ScriptEngine,
     ScriptRequest, ScrollAlign, ScrollPort, SharedPage, StyleEngine, script_stopped,
 };
 pub use snapshot::{DocumentMatch, DocumentTarget, FindMatch, FocusStep, HitTarget, ScrollTarget};
+pub use storage::{
+    StorageArea, StorageChange, StorageHook, StorageUser, StorageWatcher, WebStorage, origin_area,
+};
 pub use streaming::StreamingDocument;
 
 use models::{HtmlError, PagePolicy};
@@ -231,10 +235,23 @@ impl HtmlEngine {
         self
     }
 
-    /// Persist `localStorage` through `hook` (keyed by document base URL).
+    /// Persist `localStorage` through `hook`. The documents of this engine share what is there.
     #[must_use]
-    pub fn with_storage(mut self, hook: Arc<dyn StorageHook>) -> Self {
-        self.hooks.storage = Some(hook);
+    pub fn with_storage(self, hook: Arc<dyn StorageHook>) -> Self {
+        self.with_web_storage(Arc::new(WebStorage::kept_by(hook)))
+    }
+
+    /// Have documents keep their `localStorage` in `storage`, which engines can share.
+    #[must_use]
+    pub fn with_web_storage(mut self, storage: Arc<WebStorage>) -> Self {
+        self.hooks.storage = Some(storage);
+        self
+    }
+
+    /// Have documents keep their `sessionStorage` in `storage`: those of a tab share one.
+    #[must_use]
+    pub fn with_session_storage(mut self, storage: Arc<WebStorage>) -> Self {
+        self.hooks.session_storage = Some(storage);
         self
     }
 

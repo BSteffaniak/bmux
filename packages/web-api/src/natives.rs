@@ -11,10 +11,18 @@ use bmux_html_models::{
 };
 
 use crate::compression::Failure;
-use crate::host::UrlChange;
+use crate::host::{StorageKind, UrlChange};
 use crate::platform::{self, State};
 use crate::requests::{BodyRead, FetchAnswer, SocketMessage};
 use crate::runtime::{Call, JsResult, JsRuntime, ValueKind};
+
+const fn storage_kind(is_session: bool) -> StorageKind {
+    if is_session {
+        StorageKind::Session
+    } else {
+        StorageKind::Local
+    }
+}
 
 /// A node id as a script number. Ids are below 2^53 for every backend.
 #[allow(clippy::cast_precision_loss)]
@@ -1255,7 +1263,12 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             EventTargetId::Node(node) => {
                 crate::bindings::place_attribute_handler(s, node, &kind);
             }
-            EventTargetId::Window => crate::bindings::place_window_handler(rt, s, &kind)?,
+            EventTargetId::Window => {
+                if kind == "storage" {
+                    s.host.watch_storage();
+                }
+                crate::bindings::place_window_handler(rt, s, &kind)?;
+            }
         }
         JsResult::Ok(
             s.host
@@ -1267,7 +1280,11 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     native!("handler", |s, rt, a| {
         if let Some(target) = event_target(a.number(0)?) {
             let on = a.opt_string(2)?.map(|on| on == "true");
-            crate::bindings::set_handler(s, target, &a.string(1)?, on);
+            let kind = a.string(1)?;
+            if kind == "storage" && target == EventTargetId::Window && on.is_some() {
+                s.host.watch_storage();
+            }
+            crate::bindings::set_handler(s, target, &kind, on);
         }
         JsResult::Ok(())
     });
@@ -1833,23 +1850,32 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     });
 
     // ---- storage ----
+    native!("hasStorage", |s, rt, a| JsResult::Ok(s.host.has_storage()));
     native!("storageGet", |s, rt, a| JsResult::Ok(
-        s.host.storage_get(&a.string(0)?)
+        s.host
+            .storage_get(storage_kind(a.boolean(0)), &a.string(1)?)
     ));
-    native!("storageSet", |s, rt, a| JsResult::Ok(
-        s.host.storage_set(&a.string(0)?, &a.string(1)?)
-    ));
+    native!("storageSet", |s, rt, a| JsResult::Ok(s.host.storage_set(
+        storage_kind(a.boolean(0)),
+        &a.string(1)?,
+        &a.string(2)?
+    )));
     native!("storageRemove", |s, rt, a| {
-        s.host.storage_remove(&a.string(0)?);
+        s.host
+            .storage_remove(storage_kind(a.boolean(0)), &a.string(1)?);
         JsResult::Ok(())
     });
     native!("storageClear", |s, rt, a| {
-        s.host.storage_clear();
+        s.host.storage_clear(storage_kind(a.boolean(0)));
         JsResult::Ok(())
     });
     native!("storageKeys", |s, rt, a| JsResult::Ok(
-        s.host.storage_keys()
+        s.host.storage_keys(storage_kind(a.boolean(0)))
     ));
+    native!("storageLength", |s, rt, a| {
+        let length = s.host.storage_len(storage_kind(a.boolean(0)));
+        JsResult::Ok(f64::from(u32::try_from(length).unwrap_or(u32::MAX)))
+    });
 
     // ---- text and canvas ----
     native!("measure", |s, rt, a| {

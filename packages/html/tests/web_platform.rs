@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bmux_html::models::{Activation, CellPoint, InputEvent, PagePolicy, Viewport};
-use bmux_html::{AssetRequest, HistoryPlace, HtmlEngine, SavedState};
+use bmux_html::{AssetRequest, HistoryPlace, HtmlEngine, SavedState, WebStorage};
 
 const BASE: &str = "https://app.test/site/";
 
@@ -649,6 +649,39 @@ macro_rules! web_platform_suite {
                 let again = load("<body></body>");
                 again.set_history(HistoryPlace { saved: broken, ..place }).unwrap();
                 assert_eq!(eval(&again, "String(history.state)"), "null");
+            }
+
+            #[test]
+            fn documents_share_storage_and_hear_what_others_change() {
+                let storage = Arc::new(WebStorage::in_memory());
+                let open = |url: &str, session: &Arc<WebStorage>, source: &str| {
+                    let engine = $engine.with_web_storage(Arc::clone(&storage)).with_session_storage(Arc::clone(session));
+                    let document = engine.load(source, Some(url), PagePolicy::default()).unwrap();
+                    settle(&document);
+                    document
+                };
+                let listens = "<script>window.log = []; onstorage = (e) => log.push([e.key, e.oldValue, e.newValue, e.url, e.storageArea === localStorage].join());</script>";
+                let (one, two) = (Arc::new(WebStorage::in_memory()), Arc::new(WebStorage::in_memory()));
+                let first = open("https://a.test/1", &one, listens);
+                let second = open("https://a.test/2", &two, listens);
+                let other = open("https://b.test/", &two, listens);
+                eval(&first, "localStorage.k = 1; localStorage.setItem('k', '2'); localStorage.setItem('k', '2'); sessionStorage.s = 'one'; localStorage.clear(); localStorage.k = 3");
+                assert_eq!(second.next_wake().unwrap(), Some(second.time().unwrap()));
+                for document in [&first, &second, &other] {
+                    document.tick(Duration::from_secs(1)).unwrap();
+                }
+                assert_eq!(eval(&second, "log.join(' ')"), "k,,1,https://a.test/1,true k,1,2,https://a.test/1,true ,,,https://a.test/1,true k,,3,https://a.test/1,true");
+                assert_eq!(eval(&first, "log.length"), "0");
+                assert_eq!(eval(&other, "log.length + ':' + localStorage.length + ':' + localStorage.getItem('k')"), "0:0:null");
+                assert_eq!(eval(&second, "[localStorage.k, localStorage.length, localStorage.key(0), localStorage.key(1), sessionStorage.length].join()"), "3,1,k,,0");
+                // The next document of the tab has its session, too.
+                let next = open("https://a.test/3", &one, "");
+                assert_eq!(eval(&next, "[sessionStorage.s, Object.keys(localStorage), 'k' in localStorage].join()"), "one,k,true");
+                // A frame that is like no other origin has none.
+                let framed = open("https://a.test/4", &one, "<iframe sandbox='allow-scripts' srcdoc=\"<script>let seen; try { localStorage; seen = 'has'; } catch (e) { seen = e.name; } parent.postMessage(seen, '*')</script>\"></iframe><iframe srcdoc='<script>parent.postMessage(localStorage.k, \"*\")</script>'></iframe><script>window.log = []; onmessage = (e) => log.push(e.data);</script>");
+                framed.tick(Duration::from_secs(1)).unwrap();
+                framed.tick(Duration::from_secs(2)).unwrap();
+                assert_eq!(eval(&framed, "log.sort().join()"), "3,SecurityError");
             }
 
             #[test]

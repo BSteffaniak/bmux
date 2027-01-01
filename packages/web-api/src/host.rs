@@ -119,6 +119,30 @@ pub struct TextMetrics {
     pub descent: f64,
 }
 
+/// Which storage of a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StorageKind {
+    /// `localStorage`.
+    Local,
+    /// `sessionStorage`.
+    Session,
+}
+
+/// A change of storage by another document, as its `storage` event tells it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageEvent {
+    /// Which storage changed.
+    pub kind: StorageKind,
+    /// The key; `None`: it was cleared.
+    pub key: Option<String>,
+    /// What it had.
+    pub old: Option<String>,
+    /// What it has now.
+    pub new: Option<String>,
+    /// The URL of the document that changed it.
+    pub url: String,
+}
+
 /// How a same-document URL change happened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UrlChange {
@@ -831,16 +855,33 @@ pub trait WebHost {
     fn revoke_blob(&self, url: &str) {
         let _ = url;
     }
-    /// A `localStorage` value.
-    fn storage_get(&self, key: &str) -> Option<String>;
-    /// Set a `localStorage` value; `false` when it exceeds the quota.
-    fn storage_set(&self, key: &str, value: &str) -> bool;
-    /// Remove a `localStorage` value.
-    fn storage_remove(&self, key: &str);
-    /// Clear `localStorage`.
-    fn storage_clear(&self);
-    /// The `localStorage` keys in order.
-    fn storage_keys(&self) -> Vec<String>;
+    /// Whether the document may have storage: not one of an origin that is like no other.
+    fn has_storage(&self) -> bool;
+    /// A value in storage.
+    fn storage_get(&self, kind: StorageKind, key: &str) -> Option<String>;
+    /// Set a value in storage; `false` when it exceeds the quota.
+    fn storage_set(&self, kind: StorageKind, key: &str, value: &str) -> bool;
+    /// Remove a value from storage.
+    fn storage_remove(&self, kind: StorageKind, key: &str);
+    /// Clear storage.
+    fn storage_clear(&self, kind: StorageKind);
+    /// The keys in storage, in order.
+    fn storage_keys(&self, kind: StorageKind) -> Vec<String>;
+    /// How many values there are in storage.
+    fn storage_len(&self, kind: StorageKind) -> usize {
+        self.storage_keys(kind).len()
+    }
+    /// The document listens for `storage` events.
+    fn watch_storage(&self) {}
+    /// Whether other documents changed what this one watches. [`crate::WebPlatform::next_wake`]
+    /// is due then.
+    fn has_storage_events(&self) -> bool {
+        false
+    }
+    /// Those changes, in order.
+    fn take_storage_events(&self) -> Vec<StorageEvent> {
+        Vec::new()
+    }
 
     // ---- text, images and canvas ----
 

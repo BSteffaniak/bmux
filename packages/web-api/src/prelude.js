@@ -4967,37 +4967,43 @@
 
   // ---------- storage ----------
   const storages = [];
-  function makeStorage(get, set, remove, clear, keys) {
+  function makeStorage(name, isSession) {
+    const get = (k) => H.storageGet(isSession, k), keys = () => H.storageKeys(isSession);
+    const remove = (k) => H.storageRemove(isSession, k);
+    const set = (k, v) => {
+      if (!H.storageSet(isSession, k, v)) throw new DOMException("Failed to execute 'setItem' on 'Storage': Setting the value of '" + k + "' exceeded the quota.", "QuotaExceededError");
+    };
     const api = {
       getItem(k) { const v = get(String(k)); return v === undefined || v === null ? null : v; },
       setItem(k, v) { set(String(k), String(v)); },
       removeItem(k) { remove(String(k)); },
-      clear() { clear(); },
-      key(i) { return keys()[i] === undefined ? null : keys()[i]; },
-      get length() { return keys().length; },
+      clear() { H.storageClear(isSession); },
+      key(i) { const key = keys()[i]; return key === undefined ? null : key; },
+      get length() { return H.storageLength(isSession); },
     };
     Object.setPrototypeOf(api, kinds.Storage);
     const storage = new Proxy(api, {
       get(t, p) { if (typeof p !== "string" || p in t) return Reflect.get(t, p); const v = get(p); return v === null ? undefined : v; },
       set(t, p, v) { if (typeof p !== "string" || p in t) return false; set(p, String(v)); return true; },
-      deleteProperty(t, p) { remove(String(p)); return true; },
+      has(t, p) { return p in t || (typeof p === "string" && typeof get(p) === "string"); },
+      deleteProperty(t, p) { if (typeof p === "string") remove(p); return true; },
+      defineProperty(t, p, d) { if (typeof p !== "string" || !("value" in d)) return false; set(p, String(d.value)); return true; },
       ownKeys() { return keys(); },
       getOwnPropertyDescriptor(t, p) { const v = get(String(p)); return v === undefined || v === null ? undefined : { value: v, enumerable: true, configurable: true, writable: true }; },
     });
     storages.push({ area: api, storage });
+    Object.defineProperty(G, name, {
+      configurable: true, enumerable: true,
+      get() {
+        // A document that is shown no more has none.
+        if (H.frameClosed()) return null;
+        if (!H.hasStorage()) throw new DOMException("Failed to read the '" + name + "' property from 'Window': Access is denied for this document.", "SecurityError");
+        return storage;
+      },
+    });
     return storage;
   }
-  // A document that is shown no more has none.
-  const storage = (name, area) => Object.defineProperty(G, name, { configurable: true, enumerable: true, get: () => H.frameClosed() ? null : area });
-  storage("localStorage", makeStorage(
-    (k) => H.storageGet(k),
-    (k, v) => { if (!H.storageSet(k, v)) throw new DOMException("localStorage quota exceeded", "QuotaExceededError"); },
-    (k) => H.storageRemove(k),
-    () => H.storageClear(),
-    () => H.storageKeys()
-  ));
-  const session = new Map();
-  storage("sessionStorage", makeStorage((k) => session.get(k), (k, v) => session.set(k, v), (k) => session.delete(k), () => session.clear(), () => Array.from(session.keys())));
+  const localArea = makeStorage("localStorage", false), sessionArea = makeStorage("sessionStorage", true);
 
   // ---------- classes of what scripts do not make ----------
   let interfacesModule = null;
@@ -5507,6 +5513,11 @@
       fire(G, new MessageEvent("message", { data: W().deserializeMessage(data), origin, source: W().pageWindowFor(handle) }));
     },
     windowClosed(handle) { if (windowsModule !== null) W().closed(handle); },
+    // Another document changed a storage that this one watches.
+    storageChanged: hostEntry(function (isSession, key, oldValue, newValue, url) {
+      const storageArea = isSession ? sessionArea : localArea;
+      fire(G, new StorageEvent("storage", { key, oldValue, newValue, url, storageArea }));
+    }),
     // A frame finished loading: `load` at its `<iframe>`.
     frameLoaded(id) { const el = wrap(id); if (el) fire(el, new Event("load")); },
     // `built`: the trusted event the host made (bindings.rs `trusted_event`), if it did.
