@@ -10,11 +10,13 @@ use bmux_plugin_ui_kit::text::{fit, width, wrap};
 use bmux_plugin_ui_kit::{Paint, Palette, hover, kept_hover, on};
 use bmux_presentation_scene::StateStyle;
 use bmux_shaders_plugin_api::shaders_types::ParameterKind;
+use bmux_shaders_plugin_api::shaders_watch_v1::Look;
 
 use super::super::effects::knob::{self, Part};
 use super::super::effects::{self, Effects, LATE, MOVES, Msg as Act, Row};
+use super::super::mini::Mini;
 use super::super::screen::{Command, Msg, Screen};
-use super::{Frame, OLDER, Parts, RING, Size, say};
+use super::{Frame, OLDER, Parts, RING, Size, say, sharp_card};
 
 const LABEL: u16 = 20;
 
@@ -87,7 +89,17 @@ fn cards(screen: &Screen, look: &Palette, frame: &Frame, parts: &mut Parts) -> O
         if cells.h < frame.card.1 + RING && cells.y > frame.body.y {
             break;
         }
-        parts.push((cells, card(screen, look, frame, shown[place])));
+        let at = shown[place];
+        let mini = screen.mini();
+        parts.push((cells, card(screen, look, frame, (at, mini.as_ref()))));
+        if let Some(mut mini) = mini {
+            let shown = screen.effects.look(at);
+            if let Some(shown) = shown {
+                // Two effects make two pictures.
+                named(shown).clone_into(&mut mini.name);
+            }
+            sharp_card(screen, &mini, (cells, frame.card), shown, parts);
+        }
     }
     let bar = Rect::new(
         frame.body.x + frame.body.w - 1,
@@ -106,8 +118,18 @@ fn cards(screen: &Screen, look: &Palette, frame: &Frame, parts: &mut Parts) -> O
     Some(caret)
 }
 
+/// What sets an effect apart from its neighbours, in a word.
+fn named(look: &Look) -> &str {
+    look.preset.as_deref().unwrap_or(&look.shader)
+}
+
 /// A small window as the effect leaves it, with its name below.
-fn card(screen: &Screen, look: &Palette, frame: &Frame, at: usize) -> Element<Msg> {
+fn card(
+    screen: &Screen,
+    look: &Palette,
+    frame: &Frame,
+    (at, mini): (usize, Option<&Mini>),
+) -> Element<Msg> {
     let bg = look.bg;
     let (w, h) = frame.card;
     let effects = &screen.effects;
@@ -121,12 +143,10 @@ fn card(screen: &Screen, look: &Palette, frame: &Frame, at: usize) -> Element<Ms
         bg,
     );
     let area = Rect::new(1, 1, w, h);
-    if let Some(mini) = screen.mini() {
+    if let Some(mini) = mini {
+        // In the one color that some give everything.
         let tint = shown.and_then(|shown| Rgb::from_hex(&shown.tint).ok());
-        let mini = match tint {
-            Some(tint) => mini.tinted(tint),
-            None => mini,
-        };
+        let mini = tint.map_or_else(|| mini.clone(), |tint| mini.clone().tinted(tint));
         mini.draw(&mut out, area);
         if let Some(shown) = shown {
             super::touch::touch(&mut out, area, shown);

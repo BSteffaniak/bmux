@@ -11,7 +11,8 @@ use bmux_plugin_sdk::{EventPayload, TypedDispatchClientError, TypedServiceClient
 use bmux_render_shaders::Catalog;
 use bmux_shaders_plugin_api::{
     shaders_answers_v1, shaders_chosen_v1, shaders_late_types, shaders_late_v1, shaders_looks_v1,
-    shaders_orders_v1, shaders_theme_v1, shaders_types, shaders_wanted_v1, shaders_window_v1,
+    shaders_orders_v1, shaders_samples_v1, shaders_theme_v1, shaders_types, shaders_wanted_v1,
+    shaders_window_v1,
 };
 
 /// A report that could not be sent is sent again after these times, then with the next change:
@@ -36,6 +37,7 @@ pub struct News {
     pub theme: Option<shaders_theme_v1::ThemeShaders>,
     pub choice: Option<shaders_chosen_v1::Choice>,
     pub appearance: Option<RuntimeAppearance>,
+    pub samples: Option<Vec<shaders_samples_v1::Sample>>,
 }
 
 /// What the window says of its shaders.
@@ -95,6 +97,7 @@ impl Link {
             || news.theme.is_some()
             || news.choice.is_some()
             || news.appearance.is_some()
+            || news.samples.is_some()
     }
 
     pub fn set_catalog(&self, catalog: Catalog) {
@@ -314,6 +317,13 @@ impl Link {
                 state.news.choice = Some(choice);
                 state.told.1 = true;
             },
+            wake.clone(),
+        );
+        self.keep(
+            events,
+            &shaders_samples_v1::STATE_KIND,
+            shaders_samples_v1::Samples::default(),
+            |state, samples| state.news.samples = Some(samples.samples),
             wake.clone(),
         );
         self.answer_wishes(events);

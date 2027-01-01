@@ -11,6 +11,7 @@ use bmux_plugin_ui_kit::picker::readability;
 use bmux_plugin_ui_kit::text::{fit, width, wrap};
 use bmux_plugin_ui_kit::{Paint, Palette, Placed, hover, kept_hover, on};
 use bmux_presentation_scene::{StateStyle, scene::Anchor, scene::Insets, scene::OverlayArea};
+use bmux_shaders_plugin_api::shaders_watch_v1::Look;
 
 use super::mini::{Mini, STYLES, frame, readable};
 use super::screen::{
@@ -475,7 +476,10 @@ fn gallery(
         }
         let entry = themes[at];
         let chosen = spot == Some(Spot::Theme(at));
-        parts.push((cells, draw_card(screen, look, frame, (at, entry), chosen)));
+        let mini = Mini::of(entry, &screen.now.changes);
+        let card = draw_card(screen, look, frame, (at, entry, &mini), chosen);
+        parts.push((cells, card));
+        sharp_card(screen, &mini, (cells, frame.card), None, parts);
     }
     let area = Rect::new(
         frame.body.x + frame.body.w - 1,
@@ -522,11 +526,33 @@ fn found_settings(
     }
 }
 
+/// `mini` in pixels over the cells it is painted at, where the window draws pictures itself.
+fn sharp(screen: &Screen, mini: &Mini, at: Rect, parts: &mut Parts) {
+    if let Some(draw) = screen.pictures.of(mini, (at.w, at.h), None) {
+        parts.push((at, Element::picture(draw)));
+    }
+}
+
+/// The same over the card with its ring at `cells`, which may be cut below, as `look` leaves it.
+fn sharp_card(
+    screen: &Screen,
+    mini: &Mini,
+    (cells, size): (Rect, (u16, u16)),
+    look: Option<&Look>,
+    parts: &mut Parts,
+) {
+    let high = size.1.min(cells.h.saturating_sub(1));
+    if let Some(draw) = screen.pictures.of(mini, size, look) {
+        let at = Rect::new(cells.x + 1, cells.y + 1, size.0, high);
+        parts.push((at, Element::picture(draw)));
+    }
+}
+
 fn draw_card(
     screen: &Screen,
     look: &Palette,
     frame: &Frame,
-    (at, entry): (usize, &Entry),
+    (at, entry, mini): (usize, &Entry, &Mini),
     chosen: bool,
 ) -> Element<Msg> {
     let bg = look.bg;
@@ -540,7 +566,7 @@ fn draw_card(
         if chosen { look.accent } else { bg },
         bg,
     );
-    Mini::of(entry, &screen.now.changes).draw(&mut out, Rect::new(1, 1, w, h));
+    mini.draw(&mut out, Rect::new(1, 1, w, h));
     // The name is in the ring's lower side, right below the card.
     let y = h + 1;
     let mut end = w;
@@ -639,6 +665,7 @@ fn stage(screen: &Screen, look: &Palette, at: Rect, size: Size, parts: &mut Part
     };
     let mut out = Paint::new();
     mini.draw(&mut out, Rect::new(0, 0, inside.w, high));
+    let window = Rect::new(inside.x, inside.y, inside.w, high);
     let colors = screen
         .editor
         .as_ref()
@@ -648,6 +675,7 @@ fn stage(screen: &Screen, look: &Palette, at: Rect, size: Size, parts: &mut Part
     let mut y = high + 2;
     if screen.section == Section::Effects {
         parts.push((inside, out.done()));
+        sharp(screen, &mini, window, parts);
         let room = inside.h.saturating_sub(y + below + 1);
         let at = Rect::new(inside.x, inside.y + y, inside.w, room);
         effects::about(screen, look, at, parts);
@@ -691,6 +719,7 @@ fn stage(screen: &Screen, look: &Palette, at: Rect, size: Size, parts: &mut Part
         y += 1;
     }
     parts.push((inside, out.done()));
+    sharp(screen, &mini, window, parts);
     if switched {
         let row = Rect::new(inside.x, inside.y + high, inside.w, 1);
         panes_switch(screen, look, bg, row, parts);
@@ -922,7 +951,9 @@ fn borders(
         let mut out = Paint::new();
         let high = (bottom - y).min(8);
         mini.draw(&mut out, Rect::new(0, 0, at.w, high));
-        parts.push((Rect::new(at.x, y, at.w, high), out.done()));
+        let window = Rect::new(at.x, y, at.w, high);
+        parts.push((window, out.done()));
+        sharp(screen, &mini, window, parts);
     }
     caret
 }

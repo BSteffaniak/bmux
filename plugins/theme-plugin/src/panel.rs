@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use bmux_attach_input_protocol::kept::{KeptPresentation, follow_state};
 use bmux_marketplace_plugin_api::marketplace_installed_v1::{Installed, STATE_KIND as INSTALLED};
+use bmux_plugin::EventBus;
 use bmux_plugin::action_dispatch::ActionDispatchPort;
 use bmux_plugin::layout::{PluginLayoutId, PluginLayoutRequest};
 use bmux_plugin::prompt::PromptPort;
@@ -33,6 +34,7 @@ use bmux_plugin_ui::{Mount, MountedUi, UiHandle};
 use bmux_plugin_ui_kit::Palette;
 use bmux_shaders_plugin_api::shaders_chosen_v1::Chosen;
 use bmux_shaders_plugin_api::shaders_late_types::{Late, SlowAnswer};
+use bmux_shaders_plugin_api::shaders_samples_v1;
 use bmux_shaders_plugin_api::shaders_types::Report;
 use bmux_shaders_plugin_api::shaders_watch_v1::{self as shaders, Look as Effect};
 use bmux_shaders_plugin_api::{shaders_late_state_v1 as late_state, shaders_late_v1 as late};
@@ -49,6 +51,7 @@ use crate::{
     CONFIGURED_SELECTION, PendingRestores, PickerControl, PickerInputs, PickerPreviewGuard,
     PickerTransport,
 };
+use mini::Pictures;
 pub use screen::Look;
 pub use screen::Section;
 use screen::{Ask, Screen};
@@ -124,19 +127,27 @@ pub struct Shown {
 }
 
 impl Shown {
-    /// Mount the panel, closed. The returned task does what it is asked.
+    /// Mount the panel, closed. A window that draws shaders hears on `events` which look goes
+    /// over which card; any other has nobody there to hear it. The returned task does what it is asked.
     pub fn mount(
         presentation: &KeptPresentation,
         pending: PendingRestores,
+        events: Option<Arc<EventBus>>,
     ) -> (Self, impl Future<Output = ()> + Send + 'static) {
         let (asks, asked) = mpsc::unbounded_channel();
         let (opened, openings) = mpsc::unbounded_channel();
         let id = presentation.plugin_id();
         let layout = PluginLayoutId::new(id, "panel");
         let target = PluginSurfaceTarget::Layout(layout.clone());
+        let mut panel = Screen::new(asks);
+        panel.pictures = Pictures::telling(move |samples| {
+            if let Some(events) = &events {
+                let _ = events.publish_state(&shaders_samples_v1::STATE_KIND, samples);
+            }
+        });
         let screen = MountedUi::mount(
             &presentation.scope(),
-            Screen::new(asks),
+            panel,
             Mount::new(id, "appearance", target)
                 .input(bmux_attach_input_protocol::endpoint("bmux.theme.panel")),
             Some(PluginLayoutRequest::overlay(layout, 0)),

@@ -32,6 +32,7 @@ mod last;
 mod link;
 mod looks;
 mod machine;
+mod samples;
 mod saved;
 mod settings;
 mod words;
@@ -42,6 +43,7 @@ pub use last::path as last_path;
 pub use link::Link;
 use link::Told;
 use machine::Machine;
+use samples::Samples;
 pub use settings::Settings;
 use words::{Doing, Order};
 
@@ -264,6 +266,7 @@ pub struct WindowShaders {
     repaint: bool,
     /// What can be drawn now.
     ready: Arc<[Ready]>,
+    samples: Samples,
     timeline: Timeline,
     moment: Moment,
     trace: Trace,
@@ -408,6 +411,7 @@ impl WindowShaders {
             stirred: Arc::default(),
             repaint: false,
             ready: Arc::default(),
+            samples: Samples::default(),
             timeline: Timeline::new(now),
             moment: Moment::default(),
             trace: Trace::default(),
@@ -563,6 +567,11 @@ impl WindowShaders {
 
     /// The device failed. Shaders that may be the reason are not drawn again until they change.
     pub fn device_lost(&mut self, reason: &str, now: Instant) {
+        if self.samples.lost() {
+            // They are the newest, and nobody misses them. The window's own are not blamed.
+            self.renderer_gone();
+            return;
+        }
         let again = self
             .lost
             .replace(now)
@@ -734,6 +743,12 @@ impl WindowShaders {
                 self.theme.accent = accent;
             }
         }
+        if let Some(samples) = news.samples {
+            self.samples.ask(samples);
+        }
+        let configuration = self.control.configuration();
+        self.samples
+            .allow(configuration, self.software && !configuration.on_software);
         let facts = self.machine.facts();
         self.control.set_machine(self.software, facts.reduce_motion);
         if self.library.is_none() && self.wants_library(news.orders.as_ref()) {
@@ -761,11 +776,17 @@ impl WindowShaders {
             })
             .collect();
         if let Some(compiler) = &self.compiler {
+            let samples = self
+                .library
+                .as_ref()
+                .map_or_else(Vec::new, |library| self.samples.packages(library));
             let wanted: Vec<[u8; 32]> = self
                 .control
                 .entries()
                 .iter()
-                .filter_map(|entry| Some(entry.package.as_ref()?.hash))
+                .filter_map(|entry| entry.package.as_ref())
+                .chain(&samples)
+                .map(|package| package.hash)
                 .collect();
             compiler.retain(|hash| wanted.contains(hash));
         }
@@ -785,13 +806,17 @@ impl WindowShaders {
         } else {
             Arc::default()
         };
+        self.samples
+            .prepare(self.library.as_ref(), self.compiler.as_ref());
         self.repaint = true;
         self.stale = false;
     }
 
     /// Nothing is read, and no thread started, for a window that draws no shaders.
     fn wants_library(&self, orders: Option<&wire::Orders>) -> bool {
-        self.control.wants_shaders() || orders.is_some_and(|orders| !orders.commands.is_empty())
+        self.control.wants_shaders()
+            || !self.samples.is_empty()
+            || orders.is_some_and(|orders| !orders.commands.is_empty())
     }
 
     /// Does the commands not done yet.
@@ -987,7 +1012,13 @@ impl WindowShaders {
             self.motions.clear();
             self.panes.clear();
             self.trace = Trace::default();
-            return None;
+            let chains = self.sample_chains(shot);
+            return (!chains.is_empty()).then(|| ShaderScene {
+                chains,
+                theme: self.theme.clone(),
+                content: Vec::new(),
+                selection: Vec::new(),
+            });
         }
         self.machine.look(now, self.waker());
         self.observe(shot, now);
@@ -1021,6 +1052,7 @@ impl WindowShaders {
                 bent.push(pane);
             }
         }
+        chains.extend(self.sample_chains(shot));
         let over: Vec<_> = ready
             .iter()
             .filter(|one| one.entry.target == TargetSelector::Window)
@@ -1055,6 +1087,23 @@ impl WindowShaders {
                 .collect(),
             selection,
         })
+    }
+
+    /// What is drawn over pictures of a panel, above the panes and below the window's own.
+    fn sample_chains(&mut self, shot: &Shot<'_>) -> Vec<ShaderChain> {
+        let cursor = self.theme.cursor_background;
+        let color = [cursor[0], cursor[1], cursor[2], 1.0];
+        #[allow(clippy::cast_precision_loss)] // Sizes of windows.
+        let common = FrameUniforms {
+            window_size: shot.size.map(|side| side as f32),
+            cell_size: shot.cell,
+            scale_factor: shot.scale_factor,
+            cursor_color: color,
+            previous_cursor_color: color,
+            ..FrameUniforms::default()
+        };
+        let pictures = shot.delivery.prepared.native_pictures();
+        self.samples.chains(pictures, &common, shot.cell)
     }
 
     /// The chain over one pane or, without a region, over the window; and how it bends it.
@@ -1254,6 +1303,11 @@ impl WindowShaders {
         if self.ready.is_empty() {
             return;
         }
+        if self.samples.are_drawn() {
+            // Not the window's own shaders take the time.
+            self.lateness.restart();
+            return;
+        }
         let late = self.lateness.drew(Frame {
             at: now,
             wanted: self.wanted.take(),
@@ -1340,15 +1394,18 @@ impl WindowShaders {
 
     /// Takes in what `graph` measured.
     pub fn measured(&mut self, graph: &Graph) {
-        self.cost = graph
-            .last_cost()
-            .map(|ms| Duration::from_secs_f32(ms.max(0.0) / 1_000.0));
-        self.pace.cost(self.cost);
         self.costs.clear();
         for drawn in &self.drawn {
             let ms: f32 = graph.cost(drawn.key).unwrap_or_default().iter().sum();
             *self.costs.entry(drawn.key.effect).or_default() += ms;
         }
+        let ms = if self.samples.are_drawn() {
+            (!self.costs.is_empty()).then(|| self.costs.values().sum())
+        } else {
+            graph.last_cost()
+        };
+        self.cost = ms.map(|ms: f32| Duration::from_secs_f32(ms.max(0.0) / 1_000.0));
+        self.pace.cost(self.cost);
         let over = graph.exceeded().map(|key| key.effect).next();
         if let Some(id) = over {
             let rate = |ms: f32| 1_000.0 / ms.max(0.1);

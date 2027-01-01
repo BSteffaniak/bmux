@@ -225,6 +225,27 @@ interface shaders-wanted-v1 {
     @state events wanted;
 }
 
+/// Looks drawn over single pictures of a window, so that a panel shows what it offers. Never sent
+/// to a server: a panel keeps it in the window it is in. What the window itself draws has nothing
+/// to do with it.
+interface shaders-samples-v1 {
+    record cell { x: u16, y: u16 }
+
+    record sample {
+        /// The content identity of the picture, in hexadecimal. The look is drawn wherever the
+        /// window shows that picture.
+        picture: string,
+        shader: string,
+        preset: string?,
+        /// Where a cursor is painted in the picture, for shaders that follow it.
+        cursor: cell?,
+    }
+
+    record samples { @default samples: list<sample> }
+
+    @state events samples;
+}
+
 /// For windows.
 @capability(SHADERS_WRITE)
 @access(input)

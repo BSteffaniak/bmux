@@ -18,7 +18,7 @@ use bmux_presentation_scene::scene::SceneSymbol;
 use bmux_tui::geometry::{Point, Rect};
 use bmux_tui::native_picture::NativePicture;
 use bmux_tui::paint::{LocalRect, PaintCx};
-use bmux_tui::picture::{Picture, PictureCellCoverage, PictureRecording};
+use bmux_tui::picture::{Picture, PictureCellCoverage, PictureIdentity, PictureRecording};
 use bmux_tui::projection::Projection;
 
 use crate::ExtensionRect;
@@ -137,6 +137,26 @@ pub fn picture_draw(native: &NativePicture, from: Rect, to: (u16, u16)) -> Optio
 /// restyled as each covers), or `None` when it is malformed.
 #[must_use]
 pub fn tui_picture(scene: &ScenePicture) -> Option<Picture> {
+    recorded(scene, None)
+}
+
+/// What the picture `id` is called once it is staged ([`Picture::identity`]), so that whoever
+/// presents a frame finds it there: its content identity in hexadecimal.
+#[must_use]
+pub fn shown_as(id: &PictureId) -> PictureIdentity {
+    use std::fmt::Write as _;
+    let mut name = String::with_capacity(2 * id.0.len());
+    for byte in id.0 {
+        // Writing to a string cannot fail.
+        let _ = write!(name, "{byte:02x}");
+    }
+    PictureIdentity {
+        id: name.into(),
+        paint_revision: 0,
+    }
+}
+
+fn recorded(scene: &ScenePicture, identity: Option<PictureIdentity>) -> Option<Picture> {
     scene.validate().ok()?;
     let bounds = Rect::new(
         scene.bounds.x,
@@ -144,7 +164,10 @@ pub fn tui_picture(scene: &ScenePicture) -> Option<Picture> {
         scene.bounds.w,
         scene.bounds.h,
     );
-    PictureRecording::new(bounds)
+    let recording = PictureRecording::new(bounds);
+    identity
+        .into_iter()
+        .fold(recording, PictureRecording::identity)
         .record(|cx| {
             let mut buffer = [0; 4];
             for y in bounds.y..bounds.bottom() {
@@ -192,7 +215,8 @@ pub fn stage_picture_draw(
     let Ok(projection) = Projection::from_matrix(draw.matrix()) else {
         return;
     };
-    let Some(Some(picture)) = scene.decoded.get_or_init(|| tui_picture(scene)) else {
+    let decode = || recorded(scene, Some(shown_as(&draw.id)));
+    let Some(Some(picture)) = scene.decoded.get_or_init(decode) else {
         return;
     };
     let shown: Vec<LocalRect> = draw

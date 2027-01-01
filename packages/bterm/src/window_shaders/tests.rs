@@ -485,3 +485,29 @@ fn a_window_seen_again_forgets_its_old_picture_until_it_shows_what_it_missed() {
     absence.focus(true, at(20_000));
     assert!(absence.ends_with(output(9), at(20_010)));
 }
+
+/// A panel's samples stay out of the way of the window's own shaders.
+#[test]
+fn samples_are_off_with_the_shaders_and_after_a_failure() {
+    use bmux_shaders_plugin_api::shaders_samples_v1::Sample;
+    let sample = || Sample {
+        picture: "00ff".to_owned(),
+        shader: "vignette".to_owned(),
+        preset: None,
+        cursor: None,
+    };
+    let asked = |configuration: &str| {
+        let mut shaders = shaders(configuration);
+        shaders.samples.ask(vec![sample()]);
+        shaders.stale = true;
+        shaders.catch_up(Instant::now());
+        shaders
+    };
+    let off = asked("enabled = false");
+    assert!(off.samples.is_empty() && off.library.is_none());
+
+    let mut on = asked("");
+    assert!(!on.samples.is_empty() && on.library.is_some());
+    on.device_lost("lost", Instant::now());
+    assert!(!on.samples.is_empty(), "they were not drawn");
+}

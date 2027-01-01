@@ -184,7 +184,8 @@ impl ThemePlugin {
         else {
             return Ok(());
         };
-        let (panel, work) = Shown::mount(&presentation, self.pending_restores.clone());
+        let (panel, work) =
+            Shown::mount(&presentation, self.pending_restores.clone(), self.events());
         cx.spawn("appearance panel", work)?;
         match cx.host().map(|host| panel.follow_theme(&host)) {
             Ok(Ok(theme)) => cx.spawn("appearance panel colors", theme)?,

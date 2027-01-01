@@ -246,6 +246,7 @@ plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-window-v1 2574d9b166
 plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-state-v1 9a82b413a63987ff5d79d7995f1656e7d6f196e487ba8d4e60c02342d758d6bf
 plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-watch-v1 2db9db457df57832d0d753600ea73c71c2dcd573e1026f809717b6aedd5c073e
 plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-wanted-v1 39dbeba1121ec32769c6a9413891e3a99f98b3de747313a21f2bc09ef3471e9a
+plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-samples-v1 515262ca6381a442745bb6a912976c225db00d4dce68d1e92721ced0f81e3a4b
 plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-looks-v1 afca07cdad36d37c6dde0a86e1461136209a01005e78029bb4396adc73c3980c
 plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-control-v1 dc61db11ff70404da7825879a78091d20fa08ad946dd5c5f99b22cc8073b305a
 plugins/shaders-plugin-api/bpdl/shaders-plugin.bpdl shaders-late-types c686287783f4c6bf3f6d3abac41d6a81339b5fddd4386e4df106ea023daac640

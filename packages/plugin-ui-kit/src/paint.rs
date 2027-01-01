@@ -1,11 +1,16 @@
 //! Drawing into one element, in its own cells.
 
+use std::sync::Arc;
+
 use bmux_color::Rgb;
+use bmux_plugin::picture_draw::picture_id;
 use bmux_plugin::{
     BorderGlyphs, ExtensionRect as Rect, RenderCell, RenderColor, RenderOp, RenderStyle,
     RenderTextSpan,
 };
 use bmux_plugin_ui::Element;
+use bmux_presentation_scene::picture::{PictureCell, PictureCover, PictureDraw, ScenePicture};
+use bmux_presentation_scene::scene::SceneSymbol;
 use bmux_presentation_scene::{RenderStylePatch, StateStyle};
 
 use crate::text::{fit, width};
@@ -93,10 +98,9 @@ impl Paint {
         }
     }
 
-    /// Give every cell of `rect` to `change`, with its place in `rect`, and paint what it makes of
-    /// them. Knows what [`Self::fill`], [`Self::text`], [`Self::colored`] and this painted
-    /// there, in glyphs of one column.
-    pub fn repaint(&mut self, rect: Rect, mut change: impl FnMut(u16, u16, &mut RenderCell)) {
+    /// The cells of `rect`: what [`Self::fill`], [`Self::text`], [`Self::colored`] and
+    /// [`Self::repaint`] painted there, in glyphs of one column.
+    fn cells(&self, rect: Rect) -> Vec<Vec<RenderCell>> {
         let blank = RenderCell::sparse(RenderStyle::default());
         let mut rows = vec![vec![blank; usize::from(rect.w)]; usize::from(rect.h)];
         let mut put = |x: u16, y: u16, cell: RenderCell| {
@@ -140,6 +144,14 @@ impl Paint {
                 _ => {}
             }
         }
+        rows
+    }
+
+    /// Give every cell of `rect` to `change`, with its place in `rect`, and paint what it makes of
+    /// them. Knows what [`Self::fill`], [`Self::text`], [`Self::colored`] and this painted
+    /// there, in glyphs of one column.
+    pub fn repaint(&mut self, rect: Rect, mut change: impl FnMut(u16, u16, &mut RenderCell)) {
+        let mut rows = self.cells(rect);
         for (y, row) in (0..).zip(&mut rows) {
             for (x, cell) in (0..).zip(row) {
                 change(x, y, cell);
@@ -150,6 +162,49 @@ impl Paint {
             y: rect.y,
             rows,
         });
+    }
+
+    /// The first cell of `rect` that is as `wanted`, seen from its corner. Same limits as
+    /// [`Self::repaint`].
+    #[must_use]
+    pub fn find(&self, rect: Rect, wanted: impl Fn(&RenderCell) -> bool) -> Option<(u16, u16)> {
+        let rows = self.cells(rect);
+        (0..)
+            .zip(&rows)
+            .find_map(|(y, row)| Some(((0..).zip(row).find(|(_, cell)| wanted(cell))?.0, y)))
+    }
+
+    /// What is painted at `w` by `h` cells from the corner, shrunk onto `rect` of an element: a
+    /// window that draws pictures itself shows it there in pixels, over the cells that every
+    /// other terminal shows. Same limits as [`Self::repaint`].
+    #[must_use]
+    pub fn shrunk(&self, (w, h): (u16, u16), rect: Rect) -> Option<PictureDraw> {
+        if w == 0 || h == 0 || rect.w == 0 || rect.h == 0 {
+            return None;
+        }
+        let cells = self
+            .cells(Rect::new(0, 0, w, h))
+            .into_iter()
+            .flatten()
+            .map(|cell| PictureCell {
+                symbol: Some(SceneSymbol::Char(cell.ch.unwrap_or(' '))),
+                style: cell.style,
+                cover: PictureCover::Opaque,
+            })
+            .collect();
+        let picture = ScenePicture::new(Rect::new(0, 0, w, h), cells);
+        picture.validate().ok()?;
+        let across = f64::from(rect.w) / f64::from(w);
+        let down = f64::from(rect.h) / f64::from(h);
+        let (x, y) = (f64::from(rect.x), f64::from(rect.y));
+        Some(PictureDraw {
+            id: picture_id(&picture),
+            picture: Some(Arc::new(picture)),
+            matrix: PictureDraw::matrix_bits([across, 0.0, x, 0.0, down, y, 0.0, 0.0, 1.0]),
+            shown: (rect.y..rect.y.saturating_add(rect.h))
+                .map(|y| Rect::new(rect.x, y, rect.w, 1))
+                .collect(),
+        })
     }
 
     pub fn push(&mut self, op: RenderOp) {

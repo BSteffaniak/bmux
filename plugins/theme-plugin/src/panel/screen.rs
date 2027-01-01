@@ -19,7 +19,7 @@ use bmux_text_edit::TextEditBuffer;
 use switchy_async::sync::mpsc;
 
 use super::effects::{self, Effects as EffectStack};
-use super::mini::{self, Mini, STYLES, style_index};
+use super::mini::{self, Mini, Pictures, STYLES, style_index};
 use super::server::{FEWER_THEMES, OLDER, RESTART, Server};
 use super::view::{self, Frame};
 use crate::ThemeSelection;
@@ -515,6 +515,7 @@ pub struct Screen {
     pub editor: Option<Editor>,
     pub picking: Option<Picking>,
     pub dialog: Option<Dialog>,
+    pub pictures: Pictures,
     asks: mpsc::UnboundedSender<Ask>,
 }
 
@@ -543,6 +544,7 @@ impl Screen {
             editor: None,
             picking: None,
             dialog: None,
+            pictures: Pictures::default(),
             asks,
         }
     }
@@ -997,6 +999,7 @@ impl Screen {
     /// Leave, and put back what was there.
     fn close(&mut self) {
         self.open = false;
+        self.pictures.clear();
         self.hidden = false;
         let _ = self.asks.send(Ask::Restore);
     }
@@ -1004,6 +1007,7 @@ impl Screen {
     /// The task kept the look on show, and the panel is done.
     pub fn done(&mut self) {
         self.open = false;
+        self.pictures.clear();
         self.busy = false;
         self.kept = self.now.clone();
         self.effects.kept();

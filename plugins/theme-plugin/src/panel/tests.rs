@@ -21,7 +21,7 @@ const NONE: AttachInputModifiers = AttachInputModifiers {
     meta: false,
 };
 
-fn theme(name: &str, light: bool) -> Theme {
+pub(super) fn theme(name: &str, light: bool) -> Theme {
     let (fg, bg) = if light {
         ("#202020", "#fafafa")
     } else {
