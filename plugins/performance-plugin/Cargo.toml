@@ -68,6 +68,7 @@ fail-on-warnings = [
 ]
 # Deterministic simulation (see simulation/).
 simulator = [
+    "bmux_cli_args/simulator",
     "bmux_plugin/simulator",
     "bmux_plugin_sdk/simulator",
     "dep:switchy_pty",
