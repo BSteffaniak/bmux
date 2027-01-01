@@ -450,6 +450,37 @@ pub trait WebHost {
     /// A connected element's border box in CSS pixels (`[x, y, width,
     /// height]`), laying the document out first when it changed.
     fn node_rect(&self, node: NodeId) -> Option<[f64; 4]>;
+    /// The border box of `node` (`[x, y, width, height]` in document px), then what the scroll
+    /// containers around it show of it, up to `root` if that is given (`[left, top, right,
+    /// bottom]`; the right is left of the left, or the bottom above the top, if that is nothing),
+    /// and then the scrollport of `root`. `None` if it has no box, or is not in `root`.
+    fn seen_rect(&self, node: NodeId, root: Option<NodeId>) -> Option<Vec<f64>> {
+        let [x, y, width, height] = self.node_rect(node)?;
+        let mut seen = vec![x, y, width, height, x, y, x + width, y + height];
+        if let Some(root) = root {
+            seen.extend(self.node_rect(root)?);
+        }
+        Some(seen)
+    }
+    /// A script scrolls the document so that `top` (document px) is at the top of the view, as far
+    /// as it goes. Where that is, in the document as it is shown and as scripts measure it;
+    /// `None` if it cannot be scrolled.
+    fn scroll_view(&self, top: f64) -> Option<[f64; 2]> {
+        let _ = top;
+        None
+    }
+    /// Where the view of the document starts and ends, in document px as scripts measure it.
+    fn view_span(&self) -> [f64; 2] {
+        let viewport = self.viewport();
+        [
+            0.0,
+            f64::from(viewport.rows) * f64::from(viewport.cell_px.height),
+        ]
+    }
+    /// Where `y`, in document px as scripts measure it, is in the document as it is shown.
+    fn shown_y(&self, y: f64) -> f64 {
+        y
+    }
     /// The element at a cell of the latest layout.
     fn hit_test(&self, col: u32, row: u32) -> Option<NodeId>;
     /// An element's CSSOM scroll metrics in CSS pixels (`[scrollLeft, scrollTop,

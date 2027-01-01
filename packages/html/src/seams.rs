@@ -627,6 +627,19 @@ pub trait LayoutEngine {
         None
     }
 
+    /// Where `y` px down the document that is shown is in the document as scripts measure it
+    /// ([`Self::node_rect_px`]), or the other way round if not `to_script`. By default the same.
+    fn map_y(&self, y: f64, to_script: bool) -> f64 {
+        let _ = to_script;
+        y
+    }
+
+    /// The height of the document in CSS px as it is shown, and as scripts measure it; `None`
+    /// without a layout.
+    fn document_heights(&self) -> Option<(f64, f64)> {
+        None
+    }
+
     /// [`Self::node_rect_px`] in the layout that is shown (see
     /// [`StyleEngine::property_as_laid_out`]). By default the same.
     fn node_rect_px_as_laid_out(&self, node: NodeId) -> Option<[f64; 4]> {
@@ -1258,6 +1271,8 @@ pub enum ScriptRequest {
         /// Whether a checkbox or radio button changed state.
         toggled: bool,
     },
+    /// Show the document from this row on (`window.scrollTo`).
+    ScrollView(u32),
     /// Show an element (`element.scrollIntoView()`, fragment navigation): the script
     /// already scrolled its scroll containers; the host is asked to show the rest.
     Reveal(NodeId),
@@ -1334,6 +1349,17 @@ pub trait ScriptEngine {
     /// * The engine stopped.
     fn set_hidden(&mut self, hidden: bool) -> Result<(), HtmlError> {
         let _ = hidden;
+        Ok(())
+    }
+
+    /// The host's view of the document starts at `row` now (`None`: it shows all of it):
+    /// `scroll` fires if scripts did not scroll it there. The default ignores it.
+    ///
+    /// # Errors
+    ///
+    /// * The engine stopped.
+    fn view_moved(&mut self, row: Option<u32>) -> Result<(), HtmlError> {
+        let _ = row;
         Ok(())
     }
 

@@ -290,6 +290,10 @@ pub struct PageHost {
     pub hooks: ScriptHooks,
     pub limits: ResourceLimits,
     pub viewport: Cell<Viewport>,
+    /// The document row at which the host's view starts (`None`: it shows all of the document).
+    pub view_row: Cell<Option<u32>>,
+    /// Where a script scrolled to: the row, and the height as it measures.
+    pub scrolled_to: Cell<Option<(u32, f64)>>,
     /// Console messages, shared with the page's frames.
     pub console: Rc<RefCell<ConsoleBuffer>>,
     /// Pages for `<iframe>` documents (`None`: no frames).
@@ -513,6 +517,11 @@ fn node_of(id: f64) -> Option<NodeId> {
 impl PageHost {
     /// Bring what scripts are told of sizes and positions up to date (`None` for a node
     /// that is not connected). The page may still need the layout that is shown.
+    /// The height of a row in CSS px.
+    fn row_height(&self) -> f64 {
+        f64::from(self.viewport.get().cell_px.height.max(1))
+    }
+
     fn prepare_geometry(&self, node: NodeId) -> Option<()> {
         let viewport = self.viewport.get();
         let mut page = self.page.borrow_mut();
@@ -974,6 +983,95 @@ impl WebHost for PageHost {
         ])
     }
 
+    fn seen_rect(&self, node: NodeId, root: Option<NodeId>) -> Option<Vec<f64>> {
+        let [x, y, width, height] = self.node_rect(node)?;
+        let (mut left, mut top, mut right, mut bottom) = (x, y, x + width, y + height);
+        let page = self.page.borrow();
+        let mut is_in_root = root.is_none();
+        for ancestor in page.scroll_ancestors(node).unwrap_or_default() {
+            if root == Some(ancestor) {
+                is_in_root = true;
+                break;
+            }
+            if let Some([x, y, width, height]) = page.node_rect_px(ancestor) {
+                (left, top) = (left.max(x), top.max(y));
+                (right, bottom) = (right.min(x + width), bottom.min(y + height));
+            }
+        }
+        drop(page);
+        let mut seen = vec![x, y, width, height, left, top, right, bottom];
+        if let Some(root) = root {
+            // (A root that does not scroll is around what it holds in the document.)
+            let mut around = if is_in_root { root } else { node };
+            while around != root {
+                around = self.parent(around)?;
+            }
+            seen.extend(self.node_rect(root)?);
+        }
+        Some(seen)
+    }
+
+    fn scroll_view(&self, top: f64) -> Option<[f64; 2]> {
+        let viewport = self.viewport.get();
+        // (What is shown has to be there, to be scrolled.)
+        if self.page.borrow().needs_layout() {
+            self.page.borrow_mut().layout(viewport).ok()?;
+            self.relaid.set(true);
+        }
+        let page = self.page.borrow();
+        let (shown, measured) = page.document_heights()?;
+        let (rows, height) = (f64::from(viewport.rows), self.row_height());
+        let last = (shown / height).ceil() - rows;
+        let end = rows.mul_add(-height, measured).max(0.0);
+        let top = top.clamp(0.0, end).round();
+        let row = if top + 1.0 > end {
+            last
+        } else {
+            (page.map_y(top, false) / height).round().min(last)
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // (Rows are far below u32::MAX.)
+        let row = row.max(0.0) as u32;
+        self.view_row.set(Some(row));
+        self.scrolled_to.set(Some((row, top)));
+        (self.requests.borrow_mut()).push(ScriptRequest::ScrollView(row));
+        Some([f64::from(row) * height, top])
+    }
+
+    fn view_span(&self) -> [f64; 2] {
+        let viewport = self.viewport.get();
+        let _ = self.page.borrow_mut().prepare_geometry(viewport);
+        let page = self.page.borrow();
+        let (at, height) = (self.view_row.get().unwrap_or(0), self.row_height());
+        let row = f64::from(at);
+        let (rows, end_row) = (f64::from(viewport.rows), row + f64::from(viewport.rows));
+        let mut top = page.map_y(row * height, true).round();
+        let mut bottom = page.map_y(end_row * height, true);
+        if let Some((shown, measured)) = page.document_heights()
+            && end_row * height >= shown
+        {
+            // The end is the end.
+            bottom = measured;
+            top = top.max(rows.mul_add(-height, measured)).round();
+        }
+        // (Where a script scrolled to, a row starts somewhere near.)
+        if let Some((to, asked)) = self.scrolled_to.get()
+            && to == at
+            && (asked - top).abs() <= height
+        {
+            top = asked;
+        }
+        if at == 0 {
+            top = 0.0;
+        }
+        [top, bottom.max(rows.mul_add(height, top))]
+    }
+
+    fn shown_y(&self, y: f64) -> f64 {
+        let _ = (self.page.borrow_mut()).prepare_geometry(self.viewport.get());
+        self.page.borrow().map_y(y, false)
+    }
+
     fn hit_test(&self, col: u32, row: u32) -> Option<NodeId> {
         // What is there now, also right after a change.
         let mut page = self.page.borrow_mut();
@@ -1149,6 +1247,8 @@ impl WebHost for PageHost {
             hooks: self.hooks.clone(),
             limits: self.limits,
             viewport: Cell::new(self.viewport.get()),
+            view_row: Cell::default(),
+            scrolled_to: Cell::default(),
             console: Rc::clone(&self.console),
             frame_pages: Some(Rc::clone(pages)),
             origin: if opaque {
@@ -2028,6 +2128,8 @@ impl QuickJs {
             hooks,
             limits,
             viewport: Cell::new(Viewport::new(80, 24)),
+            view_row: Cell::default(),
+            scrolled_to: Cell::default(),
             console: Rc::default(),
             frame_pages,
             origin,
@@ -2190,6 +2292,13 @@ impl ScriptEngine for QuickJs {
         self.platform
             .set_visibility(hidden)
             .map_err(|error| stopped(&error))
+    }
+
+    fn view_moved(&mut self, row: Option<u32>) -> Result<(), HtmlError> {
+        let before = self.host.view_row.replace(row).unwrap_or(0);
+        let top = row.map(|row| f64::from(row) * self.host.row_height());
+        let moved = before != row.unwrap_or(before);
+        (self.platform.view_moved(top, moved)).map_err(|error| stopped(&error))
     }
 
     fn leave(&mut self, keep: bool) -> Result<bool, HtmlError> {

@@ -1712,6 +1712,19 @@ impl<E: JsEngine> WebPlatform<E> {
         self.turn(|rt, _| engine_call(rt, "setVisibility", vec![rt.boolean(hidden)]).map(|_| ()))
     }
 
+    /// The host's view starts at `top` CSS px of the document as it is shown now; `None` if the
+    /// host shows all of the document. Fires `scroll` if it `moved`.
+    ///
+    /// # Errors
+    ///
+    /// * Scripts stopped (a bound was exceeded).
+    pub fn view_moved(&mut self, top: Option<f64>, moved: bool) -> Result<(), Stopped> {
+        self.turn(|rt, _| {
+            let args = vec![rt.number(top.unwrap_or(-1.0)), rt.boolean(moved)];
+            engine_call(rt, "viewMoved", args).map(|_| ())
+        })
+    }
+
     /// Another document takes the place of the page's, which the host would like to keep to come
     /// back to if `keep`: fires `pagehide`, and `unload` if it is not kept. Returns whether it can
     /// be.

@@ -1352,6 +1352,30 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     native!("rect", |s, rt, a| JsResult::Ok(
         a.node(0)?.and_then(|n| s.host.node_rect(n)).map(Vec::from)
     ));
+    // The box of a node and what its scroll containers show of it (left, top, right, bottom; the
+    // right is left of the left if that is nothing), and the box of the root they end at.
+    native!("seen", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .map(|node| Ok((node, a.node(1)?)))
+            .transpose()?
+            .and_then(|(node, root)| s.host.seen_rect(node, root))
+    ));
+    native!("scrollView", |s, rt, a| {
+        let top = a.number(0)?;
+        let is_page = s.frame.parent.is_none();
+        JsResult::Ok(
+            is_page
+                .then(|| s.host.scroll_view(top))
+                .flatten()
+                .map(Vec::from),
+        )
+    });
+    native!("viewSpan", |s, rt, a| JsResult::Ok(Vec::from(
+        s.host.view_span()
+    )));
+    native!("shownY", |s, rt, a| JsResult::Ok(
+        s.host.shown_y(a.number(0)?)
+    ));
     native!("scrollMetrics", |s, rt, a| JsResult::Ok(
         a.node(0)?
             .and_then(|n| s.host.scroll_metrics(n))

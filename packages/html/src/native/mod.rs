@@ -2099,6 +2099,69 @@ impl NativePage {
         self.with_geometry(|tree| tree.bounding_client_rect(NodeKey(id.to_bits())))
             .flatten()
     }
+
+    /// The box of `node` in the document laid out as `from` and as `to`, if it has a height in both.
+    fn in_both(
+        node: Id,
+        from: &FragmentTree,
+        to: &FragmentTree,
+    ) -> Option<[bmux_layout::geom::Rect; 2]> {
+        let key = NodeKey(node.to_bits());
+        let boxes = [
+            from.bounding_client_rect(key)?,
+            to.bounding_client_rect(key)?,
+        ];
+        boxes.iter().all(|rect| rect.height > 0.0).then_some(boxes)
+    }
+
+    /// Where height `y` of the document laid out as `from` is in the one laid out as `to`: as far
+    /// down the innermost element there, or between the two it is between.
+    fn map_height(&self, y: f32, from: &FragmentTree, to: &FragmentTree) -> f32 {
+        let dom = self.dom();
+        let mut above = (0.0, 0.0);
+        let mut below = (from.document_size().height, to.document_size().height);
+        let mut pending = dom.flat_tree_children(dom.document());
+        while !pending.is_empty() {
+            // The largest of those there: the content, not what is beside it.
+            let mut inner: Option<(Id, [bmux_layout::geom::Rect; 2])> = None;
+            while let Some(node) = pending.pop() {
+                if !dom.node(node).is_element() {
+                    continue;
+                }
+                let Some([a, b]) = Self::in_both(node, from, to) else {
+                    // (`display: contents` has no box, but what is in it may.)
+                    if from.fragments_of(NodeKey(node.to_bits())).is_empty() {
+                        pending.extend(dom.flat_tree_children(node));
+                    }
+                    continue;
+                };
+                let (start, end) = ((a.y, b.y), (a.bottom(), b.bottom()));
+                if end.0 <= y {
+                    if end.0 > above.0 {
+                        above = end;
+                    }
+                } else if start.0 > y {
+                    if start.0 < below.0 {
+                        below = start;
+                    }
+                } else if inner
+                    .is_none_or(|(_, [inner, _])| a.width * a.height > inner.width * inner.height)
+                {
+                    inner = Some((node, [a, b]));
+                }
+            }
+            if let Some((node, [a, b])) = inner {
+                above = (a.y, b.y);
+                below = (a.bottom(), b.bottom());
+                pending = dom.flat_tree_children(node);
+            }
+        }
+        let (from, to) = (below.0 - above.0, (below.1 - above.1).max(0.0));
+        if from <= 0.0 {
+            return above.1;
+        }
+        ((y - above.0) / from).clamp(0.0, 1.0).mul_add(to, above.1)
+    }
 }
 
 /// Apply the child list changes of the `changed` elements that the box tree can take in
@@ -3007,6 +3070,29 @@ impl LayoutEngine for NativePage {
 
     fn node_rect_px(&self, node: NodeId) -> Option<[f64; 4]> {
         self.rect_px(node).map(sides)
+    }
+
+    fn map_y(&self, y: f64, to_script: bool) -> f64 {
+        #[allow(clippy::cast_possible_truncation)] // (Layout is in f32.)
+        let at = y as f32;
+        let Some(laid) = self.laid.as_ref() else {
+            return y;
+        };
+        self.with_geometry(|measured| {
+            let (from, to) = if to_script {
+                (&laid.tree, measured)
+            } else {
+                (measured, &laid.tree)
+            };
+            f64::from(self.map_height(at, from, to))
+        })
+        .unwrap_or(y)
+    }
+
+    fn document_heights(&self) -> Option<(f64, f64)> {
+        let shown = self.laid.as_ref()?.tree.document_size().height;
+        let measured = self.with_geometry(|tree| tree.document_size().height)?;
+        Some((f64::from(shown), f64::from(measured)))
     }
 
     fn node_rect_px_as_laid_out(&self, node: NodeId) -> Option<[f64; 4]> {

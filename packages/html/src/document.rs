@@ -120,6 +120,13 @@ pub struct Hosted {
     /// A document rectangle to show that the host has not been told about yet (see
     /// [`DispatchOutcome::reveal`]).
     pub reveal: Option<CellRect>,
+    /// The document row at which the host's view starts; `None`: it shows all of the document.
+    pub view_row: Option<u32>,
+    /// What the document's scripts know of it: `None` if that is not so, as a script scrolled
+    /// since.
+    pub told_view_row: Option<Option<u32>>,
+    /// Whether a script scrolled the view, and the host was not told yet.
+    pub is_view_asked: bool,
     /// Whether the document repainted its latest snapshot (after scrolling) since the host
     /// last laid it out: the host's copy is stale.
     pub repainted: bool,
@@ -154,6 +161,9 @@ impl Hosted {
             scripts_pending: false,
             loading: Loading::default(),
             reveal: None,
+            view_row: None,
+            told_view_row: Some(None),
+            is_view_asked: false,
             repainted: false,
             frame_scope: None,
         }
@@ -169,6 +179,7 @@ impl Hosted {
         let _scripts = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::Scripts);
         if let Some(viewport) = viewport {
             self.script(|engine| engine.laid_out(viewport));
+            tell_view(self);
         }
         if self.assets.loads_ahead() {
             self.loading.scripts_unfinished = true;
@@ -518,9 +529,19 @@ impl Document {
         viewport: Option<Viewport>,
         job: impl FnOnce(&mut Hosted) -> R + Send + 'static,
     ) -> Result<R, HtmlError> {
+        self.run_as_it_is(move |hosted| {
+            hosted.start_scripts(viewport);
+            job(hosted)
+        })
+    }
+
+    /// Run `job` whether the document's scripts have started or not.
+    fn run_as_it_is<R: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Hosted) -> R + Send + 'static,
+    ) -> Result<R, HtmlError> {
         let (reply, result) = sync_channel(1);
         let job: Job = Box::new(move |hosted| {
-            hosted.start_scripts(viewport);
             let _ = reply.send(job(hosted));
         });
         self.calls.fetch_add(1, Ordering::AcqRel);
@@ -579,6 +600,7 @@ impl Document {
             #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
             let _tick = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::Tick);
             hosted.loading.seen_arrivals = hosted.assets.arrivals();
+            let was_asked = hosted.is_view_asked;
             let now = hosted.assets.time().reach(now);
             hosted.go_on_with_scripts(Instant::now() + SCRIPT_SLICE, true);
             let page = hosted.page.borrow_mut().tick(now);
@@ -590,7 +612,13 @@ impl Document {
             if hosted.is_due_for_images() || now >= IMAGES_WAIT && hosted.has_later_images() {
                 hosted.page.borrow_mut().load_later_images();
             }
-            page.union(scripted).union(script_dirty(hosted))
+            let dirty = page.union(scripted).union(script_dirty(hosted));
+            // (The host is to show another part.)
+            if hosted.is_view_asked && !was_asked {
+                dirty.union(Dirty::PAINT)
+            } else {
+                dirty
+            }
         })
     }
 
@@ -700,11 +728,18 @@ impl Document {
     /// knows of no viewport, except for [`Self::layout`]). Returns whether its scripts are
     /// running ([`Self::scripts_running`]).
     ///
+    /// Scripts see that the host's view of it starts at `view_row`, or shows all of it (`None`),
+    /// as [`Self::set_root_window`] says. Layouts cover all of it until that is called.
+    ///
     /// # Errors
     ///
     /// * The engine has crashed.
-    pub fn start(&self, viewport: Viewport) -> Result<bool, HtmlError> {
-        self.run(Some(viewport), |hosted| hosted.script.is_some())
+    pub fn start(&self, viewport: Viewport, view_row: Option<u32>) -> Result<bool, HtmlError> {
+        self.run_as_it_is(move |hosted| {
+            hosted.view_row = view_row;
+            hosted.start_scripts(Some(viewport));
+            hosted.script.is_some()
+        })
     }
 
     /// Activations scripts requested outside [`Self::dispatch`] (from timers,
@@ -1089,11 +1124,20 @@ impl Document {
     /// snapshots say which rows they cover (`LayoutSnapshot::root_rows`). Ask again with
     /// the new rows before the view scrolls past them. `None` lists every row.
     ///
+    /// Scripts see it as the scroll position of the window (`scrollY`,
+    /// `scroll` events, `IntersectionObserver`); without a view, all of the document counts as
+    /// seen. Where they scroll to comes as [`DispatchOutcome::reveal`] or [`Self::take_reveal`].
+    ///
     /// # Errors
     ///
     /// * The engine has crashed.
     pub fn set_root_window(&self, rows: Option<std::ops::Range<u32>>) -> Result<(), HtmlError> {
-        self.with_page(move |hosted| hosted.page.borrow_mut().set_root_window(rows))
+        self.with_page(move |hosted| {
+            let row = rows.as_ref().map(|rows| rows.start);
+            hosted.page.borrow_mut().set_root_window(rows);
+            hosted.view_row = row;
+            tell_view(hosted);
+        })
     }
 
     /// Lay the page out on up to `threads` threads (1: on its engine thread alone; the
@@ -1306,7 +1350,7 @@ impl Document {
     ///
     /// * The engine has crashed.
     pub fn take_reveal(&self) -> Result<Option<CellRect>, HtmlError> {
-        self.with_page(|hosted| hosted.reveal.take())
+        self.with_page(take_reveal)
     }
 
     /// Draw an island of the latest layout at `size` pixels, scaled down to
@@ -1574,6 +1618,7 @@ fn fresh_snapshot(hosted: &mut Hosted) -> Option<Arc<LayoutSnapshot>> {
 
 fn layout(hosted: &mut Hosted, viewport: Viewport) -> Result<Arc<LayoutSnapshot>, HtmlError> {
     hosted.start(Some(viewport));
+    tell_view(hosted);
     let mut snapshot = hosted.page.borrow_mut().layout(viewport)?;
     if hosted.script.is_some() {
         // Resize events and observers may change the document; lay it out
@@ -1720,6 +1765,7 @@ fn carry_out_requests(hosted: &mut Hosted) {
                 }
             }
             ScriptRequest::Activate { node, toggled } => default_action(hosted, node, toggled, 0),
+            ScriptRequest::ScrollView(row) => scroll_view(hosted, row),
             ScriptRequest::Reveal(node) => {
                 // The script scrolled the containers; the host shows the rest.
                 if let Some(rect) = current_rect(hosted, node) {
@@ -1729,6 +1775,33 @@ fn carry_out_requests(hosted: &mut Hosted) {
         }
     }
     hosted.requests.clear();
+}
+
+/// What the host is asked to show, which it knows of then.
+const fn take_reveal(hosted: &mut Hosted) -> Option<CellRect> {
+    hosted.is_view_asked = false;
+    hosted.reveal.take()
+}
+
+/// Has the host show the document from `row` on.
+fn scroll_view(hosted: &mut Hosted, row: u32) {
+    // (Higher than the view, so that it starts there.)
+    let height = u32::from(hosted.viewport().rows).saturating_add(1);
+    hosted.reveal = Some(CellRect::new(0, row, 1, height));
+    hosted.is_view_asked = true;
+    hosted.told_view_row = None;
+}
+
+/// Tells scripts where the host's view is, if it moved. (Not while it has still to hear of where
+/// a script wants it.)
+fn tell_view(hosted: &mut Hosted) {
+    let row = hosted.view_row;
+    if hosted.is_view_asked || hosted.told_view_row == Some(row) || hosted.script.is_none() {
+        return;
+    }
+    hosted.told_view_row = Some(row);
+    hosted.script(|engine| engine.view_moved(row));
+    process_requests(hosted);
 }
 
 /// Fire `contentvisibilityautostatechange` at each `content-visibility: auto` element
@@ -2872,7 +2945,7 @@ fn dispatch(hosted: &mut Hosted, event: &InputEvent) -> DispatchOutcome {
         focus: hosted.focus,
         dirty,
         unconsumed_scroll,
-        reveal: hosted.reveal.take(),
+        reveal: take_reveal(hosted),
     }
 }
 

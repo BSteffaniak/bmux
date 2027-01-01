@@ -435,6 +435,153 @@ macro_rules! web_platform_suite {
             }
 
             #[test]
+            fn scripts_see_where_the_view_of_the_document_is() {
+                if stringify!($name) == "simulator" {
+                    return; // (It lays out no boxes.)
+                }
+                let document = load(
+                    r#"<body style="margin:0"><div style="height:1800px"></div><p id="low" style="margin:0;height:36px">low</p><div style="height:1800px"></div><script>window.log = [];
+                    addEventListener('scroll', () => log.push(scrollY));</script></body>"#,
+                );
+                let viewport = Viewport::new(60, 10);
+                let show = |row: u32| {
+                    document.set_root_window(Some(row..row + 10)).unwrap();
+                    let _ = document.layout(viewport);
+                };
+                let cell = f64::from(viewport.cell_px.height);
+                let _ = document.layout(viewport);
+                show(0);
+                settle(&document);
+                let top = || eval(&document, "document.getElementById('low').getBoundingClientRect().top").parse::<f64>().unwrap();
+                let low = top();
+                assert!(low > 1000.0, "{low}");
+                show(20);
+                assert_eq!(eval(&document, "log.join()"), (20.0 * cell).to_string());
+                assert!((top() - (low - 20.0 * cell)).abs() < 0.01);
+                assert_eq!(
+                    eval(&document, "[document.documentElement.scrollTop, document.getElementById('low').offsetTop].join()"),
+                    format!("{},{low}", 20.0 * cell)
+                );
+                // Scripts scroll it, as far as it goes.
+                eval(&document, "log = []; scrollTo(0, 100 * innerHeight); window.end = scrollY");
+                let rect = document.take_reveal().unwrap().expect("somewhere to scroll to");
+                let end = eval(&document, "end").parse::<f64>().unwrap();
+                // (The last row may show less than a row of it.)
+                assert_eq!(rect.row, (end / cell).ceil() as u32);
+                assert!(end > 3000.0 && end < 3700.0, "{end}");
+                assert!(rect.height > 10, "{rect:?}");
+                settle(&document);
+                assert_eq!(eval(&document, "log.join() === String(end)"), "true");
+                eval(&document, "scrollBy(0, -innerHeight); scrollTo({ top: 0 }); scrollTo(0, 0)");
+                assert_eq!(document.take_reveal().unwrap().map(|rect| rect.row), Some(0));
+                // From a timer: the host hears that there is something to show.
+                eval(&document, "setTimeout(() => scrollTo(0, 2000), 0)");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                assert!(!document.tick(std::time::Duration::ZERO).unwrap().is_clean());
+                assert!(document.take_reveal().unwrap().is_some());
+                // The host does not follow: scripts hear of it.
+                show(20);
+                assert_eq!(eval(&document, "scrollY"), (20.0 * cell).to_string());
+            }
+
+            #[test]
+            fn the_view_is_where_scripts_measure_what_it_shows() {
+                if stringify!($name) == "simulator" {
+                    return; // (It lays out no boxes.)
+                }
+                // Lines are higher for scripts than the rows they are shown in.
+                let lines = (0..200).fold(String::new(), |lines, i| lines + &format!("<p id=p{i}>Line</p>"));
+                let document = load(&format!("{lines}<script>const top_of = (id) => document.getElementById(id).getBoundingClientRect().top;</script>"));
+                let viewport = Viewport::new(60, 10);
+                let _ = document.layout(viewport);
+                let row_of = |id: &str| document.scroll_to_anchor(id).unwrap().unwrap().row;
+                let show = |row: u32| {
+                    document.set_root_window(Some(row..row + 10)).unwrap();
+                    let _ = document.layout(viewport);
+                };
+                let number = |source: &str| eval(&document, source).parse::<f64>().unwrap();
+                for id in ["p3", "p100", "p180"] {
+                    show(row_of(id));
+                    assert!(number(&format!("top_of('{id}')")).abs() <= 1.0, "{id}");
+                    assert!(number("scrollY") > 0.0);
+                    assert_eq!(eval(&document, &format!("document.elementFromPoint(4, top_of('{id}') + 4).id")), id);
+                }
+                // A script that scrolls to an element shows it.
+                eval(&document, "scrollTo(0, scrollY + top_of('p50')); window.at = scrollY");
+                let row = document.take_reveal().unwrap().unwrap().row;
+                assert_eq!(row, row_of("p50"));
+                show(row);
+                assert_eq!(eval(&document, "[scrollY === at, Math.abs(top_of('p50')) <= 1].join()"), "true,true");
+                // The end is the end for both.
+                let rows = document.layout(viewport).rows;
+                show(rows - 10);
+                let end = "Math.round(innerHeight + scrollY - document.documentElement.scrollHeight)";
+                assert!(number(end).abs() <= 1.0, "{}", number(end));
+                show(0);
+                eval(&document, "scrollTo(0, document.documentElement.scrollHeight)");
+                assert_eq!(document.take_reveal().unwrap().unwrap().row, rows - 10);
+                assert!(number(end).abs() <= 1.0, "{}", number(end));
+            }
+
+            #[test]
+            fn observers_hear_what_comes_into_view() {
+                if stringify!($name) == "simulator" {
+                    return; // (It lays out no boxes.)
+                }
+                let document = load(
+                    r#"<body style="margin:0"><p id="high">high</p><p id="none" style="display:none"></p><div style="height:1800px"></div><p id="low" style="height:36px">low</p><div style="height:1800px"></div><script>window.log = [];
+                    const tell = (name) => (entries) => { for (const entry of entries) log.push(name + entry.target.id + ':' + entry.isIntersecting); };
+                    const near = new IntersectionObserver(tell('near '), { rootMargin: '300% 0px' });
+                    const seen = new IntersectionObserver(tell(''));
+                    window.look = () => { for (const id of ['high', 'low', 'none']) seen.observe(document.getElementById(id)); near.observe(document.getElementById('low')); };</script></body>"#,
+                );
+                let viewport = Viewport::new(60, 10);
+                let low = (1800 / u32::from(viewport.cell_px.height)).saturating_sub(5);
+                let told = |row: Option<u32>| {
+                    document.set_root_window(row.map(|row| row..row + 10)).unwrap();
+                    let _ = document.layout(viewport);
+                    settle(&document);
+                    eval(&document, "log.splice(0).join()")
+                };
+                assert_eq!(told(Some(0)), "");
+                eval(&document, "look()");
+                assert_eq!(told(Some(0)), "high:true,low:false,none:false,near low:false");
+                assert_eq!(told(Some(0)), "");
+                assert_eq!(told(Some(low - 20)), "high:false,near low:true");
+                assert_eq!(told(Some(low)), "low:true");
+                // Without a view, all there is counts as seen.
+                assert_eq!(told(None), "high:true");
+                assert_eq!(eval(&document, "near.rootMargin + ' ' + seen.thresholds"), "300% 0px 300% 0px 0");
+                assert_eq!(
+                    eval(&document, "try { new IntersectionObserver(() => {}, { rootMargin: '1em' }) } catch (e) { e.name }"),
+                    "SyntaxError"
+                );
+            }
+
+            #[test]
+            fn observers_look_at_what_scroll_containers_show() {
+                if stringify!($name) == "simulator" {
+                    return; // (It lays out no boxes.)
+                }
+                let document = load(
+                    r#"<body style="margin:0"><div id="box" style="height:90px;overflow:auto"><div style="height:900px"></div><p id="in" style="margin:0;height:36px">in</p></div><p id="out">out</p><script>window.log = [];
+                    const tell = (name) => (entries) => { for (const entry of entries) log.push(name + entry.target.id + ':' + entry.intersectionRatio); };
+                    const box = document.getElementById('box'), inner = document.getElementById('in');
+                    new IntersectionObserver(tell('')).observe(inner);
+                    const within = new IntersectionObserver(tell('box '), { root: box, threshold: [1, 0.5] });
+                    within.observe(inner); within.observe(document.getElementById('out'));</script></body>"#,
+                );
+                let told = || {
+                    let _ = document.layout(Viewport::new(60, 10));
+                    settle(&document);
+                    eval(&document, "log.splice(0).join()")
+                };
+                assert_eq!(told(), "in:0,box in:0,box out:0");
+                eval(&document, "box.scrollTop = 900");
+                assert_eq!(told(), "in:1,box in:1");
+            }
+
+            #[test]
             fn a_page_can_be_left_and_come_back_to() {
                 const LOG: &str = r#"<body><script>window.log = [];
                     for (const type of ['pagehide', 'pageshow']) addEventListener(type, (e) => log.push(type + ':' + e.persisted));

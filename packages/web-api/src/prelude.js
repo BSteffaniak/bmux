@@ -551,7 +551,7 @@
       init = init || {};
       this.clientX = init.clientX || 0; this.clientY = init.clientY || 0;
       this.screenX = init.screenX || this.clientX; this.screenY = init.screenY || this.clientY;
-      this.pageX = this.clientX; this.pageY = this.clientY;
+      this.pageX = this.clientX; this.pageY = this.clientY + viewTop();
       this.x = this.clientX; this.y = this.clientY;
       this.offsetX = init.offsetX || 0; this.offsetY = init.offsetY || 0;
       this.movementX = 0; this.movementY = 0;
@@ -1525,8 +1525,14 @@
     }
     return [x === undefined ? missingX : finiteOr(x, 0), y === undefined ? missingY : finiteOr(y, 0)];
   }
+  function setScroll(el, left, top) {
+    H.setScroll(el[ID], left, top);
+    // (Unless the root is a container of its own.)
+    if (!Number.isNaN(top) && isRootElement(el)) { const m = H.scrollMetrics(el[ID]); if (!(m && m[1] > 0)) scrollView(top); }
+  }
   function scrollMetric(el, index, rectKey) {
     const m = H.scrollMetrics(el[ID]);
+    if (index === 1 && shownTop > 0 && !(m && m[1] > 0) && isRootElement(el)) return viewTop();
     if (m) return m[index];
     return rectKey ? clientRect(el)[rectKey] : 0;
   }
@@ -1539,7 +1545,34 @@
     if (el instanceof SVGElement && insideSvg(el)) return svg().svgClientRect(el);
     if (!(el instanceof SVGElement) && insideSvg(el)) return svg().foreignClientRect(el);
     const r = H.rect(el[ID]);
-    return r ? new DOMRect(r[0], r[1], r[2], r[3]) : new DOMRect(0, 0, 0, 0);
+    return r ? new DOMRect(r[0], r[1] - viewTop(), r[2], r[3]) : new DOMRect(0, 0, 0, 0);
+  }
+
+  // ---------- the view of the document ----------
+  // The host scrolls the document. Rectangles and pointers are relative to its view for scripts.
+  // Where the view starts and ends, in CSS pixels down the document as scripts measure it (the
+  // host shows it on a grid of cells, where it may be higher or lower); NaN: to be asked for.
+  let viewStart = 0, viewEnd = NaN;
+  // Where it starts in the document as it is shown, as the host's pointers are.
+  let shownTop = 0;
+  // Whether the host told where its view is. Until then, all of the document counts as in view:
+  // whoever reads a page from its start to its end scrolls nowhere.
+  let hasView = false;
+  const askView = () => { const v = H.viewSpan(); viewStart = shownTop > 0 ? v[0] : 0; viewEnd = v[1]; };
+  function viewTop() { if (Number.isNaN(viewStart)) askView(); return viewStart; }
+  function viewBottom() { if (Number.isNaN(viewEnd)) askView(); return viewEnd; }
+  const forgetView = () => { if (shownTop > 0) viewStart = NaN; viewEnd = NaN; };
+  const viewScrolled = () => { fire(G.document, new Event("scroll", { bubbles: true })); scheduleIntersections(); };
+  // A script scrolls the document: the host's view follows.
+  function scrollView(top) {
+    if (Math.max(0, top) === viewTop()) return;
+    const before = viewStart;
+    const at = H.scrollView(top);
+    if (!at) return; // (Nobody scrolls the document of a frame.)
+    shownTop = at[0];
+    viewStart = at[1];
+    viewEnd = NaN;
+    if (viewStart !== before) later(viewScrolled, 0);
   }
 
   // ---------- elements ----------
@@ -1832,7 +1865,7 @@
     get scrollWidth() { return scrollMetric(this, 2, "width"); }
     get scrollHeight() { return scrollMetric(this, 3, "height"); }
     get scrollTop() { return scrollMetric(this, 1, null); }
-    set scrollTop(v) { H.setScroll(this[ID], NaN, finiteOr(v, 0)); }
+    set scrollTop(v) { setScroll(this, NaN, finiteOr(v, 0)); }
     get scrollLeft() { return scrollMetric(this, 0, null); }
     set scrollLeft(v) { H.setScroll(this[ID], finiteOr(v, 0), NaN); }
     scrollIntoView(arg) {
@@ -1846,14 +1879,14 @@
     }
     scrollTo(x, y) {
       const [left, top] = scrollTarget(x, y, NaN, NaN);
-      H.setScroll(this[ID], left, top);
+      setScroll(this, left, top);
     }
     scroll(x, y) { this.scrollTo(x, y); }
     scrollBy(x, y) {
       const [dx, dy] = scrollTarget(x, y, 0, 0);
       const left = this.scrollLeft + (Number.isNaN(dx) ? 0 : dx);
       const top = this.scrollTop + (Number.isNaN(dy) ? 0 : dy);
-      H.setScroll(this[ID], left, top);
+      setScroll(this, left, top);
     }
     focus() { focusElement(this); }
     blur() { if (activeId === this[ID]) focusElement(null); }
@@ -1918,7 +1951,7 @@
     get outerText() { return this.textContent; }
     get offsetWidth() { return clientRect(this).width; }
     get offsetHeight() { return clientRect(this).height; }
-    get offsetTop() { const r = clientRect(this); const p = this.offsetParent; return p ? r.top - clientRect(p).top : r.top; }
+    get offsetTop() { const r = clientRect(this); const p = this.offsetParent; return p ? r.top - clientRect(p).top : r.top + viewTop(); }
     get offsetLeft() { const r = clientRect(this); const p = this.offsetParent; return p ? r.left - clientRect(p).left : r.left; }
     get offsetParent() { const b = G.document.body; return this === b ? null : b; }
     get contentEditable() {
@@ -3237,7 +3270,7 @@
     getElementsByTagNameNS(ns, t) { return elementsByTagNameNS(this[ID], ns, String(t)); }
     getElementsByClassName(c) { return collection(H.qsa(this[ID], String(c).trim().split(/\s+/).map((x) => "." + x).join(""))); }
     getElementsByName(n) { return nodeList(H.qsa(this[ID], "[name]").filter((id) => H.getAttr(id, "name") === n)); }
-    elementFromPoint(x, y) { const v = viewport(); const id = H.hitTest(x / v.cw, y / v.ch); return id >= 0 ? wrap(id) : null; }
+    elementFromPoint(x, y) { const v = viewport(); const id = y < 0 ? -1 : H.hitTest(x / v.cw, H.shownY(y + viewTop()) / v.ch); return id >= 0 ? wrap(id) : null; }
     elementsFromPoint(x, y) { const e = this.elementFromPoint(x, y); const out = []; for (let el = e; el; el = el.parentElement) out.push(el); return out; }
     getSelection() { return G.getSelection(); }
     execCommand() { return false; }
@@ -3861,8 +3894,10 @@
   Object.defineProperty(G, "outerHeight", { get: () => G.innerHeight });
   Object.defineProperty(G, "screen", { get: () => ({ width: G.innerWidth, height: G.innerHeight, availWidth: G.innerWidth, availHeight: G.innerHeight, colorDepth: 24, pixelDepth: 24, orientation: { type: "landscape-primary", angle: 0, addEventListener() {} } }) });
   G.devicePixelRatio = 1;
-  G.scrollX = G.scrollY = G.pageXOffset = G.pageYOffset = 0;
-  G.scrollTo = G.scrollBy = G.scroll = function () {};
+  G.scrollX = G.pageXOffset = 0;
+  for (const name of ["scrollY", "pageYOffset"]) Object.defineProperty(G, name, { configurable: true, enumerable: true, get: viewTop, set(v) { Object.defineProperty(G, name, { value: v, writable: true, enumerable: true, configurable: true }); } });
+  G.scrollTo = G.scroll = function scrollTo(x, y) { scrollView(scrollTarget(x, y, 0, viewTop())[1]); };
+  G.scrollBy = function scrollBy(x, y) { scrollView(viewTop() + scrollTarget(x, y, 0, 0)[1]); };
   G.focus = G.blur = function () {};
   G.print = function () {};
   G.stop = function () {};
@@ -4045,18 +4080,96 @@
       }
     }
   }
+  // What is in view is looked at after each layout and scroll, in a task of its own.
+  const intersectionObservers = new Set();
+  let intersectionsDue = false;
+  function scheduleIntersections() {
+    if (intersectionsDue || !intersectionObservers.size) return;
+    intersectionsDue = true;
+    later(() => {
+      intersectionsDue = false;
+      for (const observer of Array.from(intersectionObservers)) observer._look();
+    }, 0);
+  }
+  // `10px 5%`: for top, right, bottom and left, each a length and whether it is in percent.
+  function rootMargins(value) {
+    const sides = String(value === undefined ? "0px" : value).trim().split(/\s+/).map((side) => {
+      const m = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|%)$/i.exec(side) || (/^[+-]?0+$/.test(side) ? [side, "0", "px"] : null);
+      if (!m) throw new DOMException("Failed to construct 'IntersectionObserver': rootMargin must be specified in pixels or percent.", "SyntaxError");
+      return { size: Number(m[1]), percent: m[2] === "%" };
+    });
+    if (sides.length > 4) throw new DOMException("Failed to construct 'IntersectionObserver': Extra text found at the end of rootMargin.", "SyntaxError");
+    const [top, right = top, bottom = top, left = right] = sides;
+    return [top, right, bottom, left];
+  }
   class IntersectionObserver {
-    constructor(cb, options) { this._cb = cb; this.root = (options && options.root) || null; this.rootMargin = "0px"; this.thresholds = [0]; this._targets = []; }
-    observe(target) {
-      this._targets.push(target);
-      later(() => {
-        const r = clientRect(target);
-        try { this._cb([{ __proto__: kinds.IntersectionObserverEntry, target, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r, rootBounds: null, time: time() }], this); } catch (e) { reportError(e); }
-      }, 0);
+    constructor(callback, options) {
+      if (typeof callback !== "function") throw new TypeError("Failed to construct 'IntersectionObserver': parameter 1 is not of type 'Function'.");
+      const o = options || {};
+      this._cb = callback;
+      this.root = o.root || null;
+      this._margins = rootMargins(o.rootMargin);
+      this.rootMargin = this._margins.map((side) => side.size + (side.percent ? "%" : "px")).join(" ");
+      const thresholds = (o.threshold === undefined ? [0] : Array.isArray(o.threshold) ? o.threshold : [o.threshold]).map(Number);
+      if (thresholds.some((t) => !(t >= 0 && t <= 1))) throw new RangeError("Failed to construct 'IntersectionObserver': Threshold values must be numbers between 0 and 1");
+      this.thresholds = Object.freeze(thresholds.length ? thresholds.sort((a, b) => a - b) : [0]);
+      // Each target with how many thresholds it was past when it was last told (-1: never).
+      this._targets = new Map();
     }
-    unobserve(target) { this._targets = this._targets.filter((t) => t !== target); }
-    disconnect() { this._targets = []; }
+    observe(target) {
+      if (!(target instanceof Element)) throw new TypeError("Failed to execute 'observe' on 'IntersectionObserver': parameter 1 is not of type 'Element'.");
+      if (this._targets.has(target)) return;
+      this._targets.set(target, -1);
+      intersectionObservers.add(this);
+      scheduleIntersections();
+    }
+    unobserve(target) { this._targets.delete(target); if (!this._targets.size) intersectionObservers.delete(this); }
+    disconnect() { this._targets.clear(); intersectionObservers.delete(this); }
     takeRecords() { return []; }
+    _look() {
+      const root = this.root instanceof Element ? this.root : null;
+      const entries = [];
+      for (const [target, last] of this._targets) {
+        const entry = intersection(target, root, this._margins);
+        const ratio = entry.intersectionRatio;
+        let past = 0;
+        if (entry.isIntersecting) while (past < this.thresholds.length && this.thresholds[past] <= ratio) past++;
+        entry.isIntersecting = past > 0;
+        if (past === last) continue;
+        this._targets.set(target, past);
+        entries.push(entry);
+      }
+      if (entries.length) {
+        try { this._cb.call(this, entries, this); } catch (e) { reportError(e); }
+      }
+    }
+  }
+  // How much of `target` is in view, within `root` if that is given.
+  function intersection(target, root, margins) {
+    const entry = { __proto__: kinds.IntersectionObserverEntry, target, isIntersecting: false, intersectionRatio: 0, boundingClientRect: null, intersectionRect: null, rootBounds: null, time: time() };
+    // The target's box, what its scroll containers show of it, and the root's box.
+    const seen = target[ID] !== undefined && H.connected(target[ID]) ? H.seen(target[ID], root ? root[ID] : -1) : null;
+    const nowhere = new DOMRect(0, 0, 0, 0);
+    if (!seen) { entry.boundingClientRect = entry.intersectionRect = nowhere; return entry; }
+    const [x, y, width, height] = seen;
+    entry.boundingClientRect = new DOMRect(x, y - viewTop(), width, height);
+    let [, , , , left, top, right, bottom] = seen;
+    const clip = (x0, y0, x1, y1) => { left = Math.max(left, x0); top = Math.max(top, y0); right = Math.min(right, x1); bottom = Math.min(bottom, y1); };
+    if (hasView || root) {
+      const box = root ? seen.slice(8) : [0, viewTop(), G.innerWidth, viewBottom() - viewTop()];
+      const side = (at, length) => margins[at].size * (margins[at].percent ? length / 100 : 1);
+      const x0 = box[0] - side(3, box[2]), y0 = box[1] - side(0, box[3]);
+      const x1 = box[0] + box[2] + side(1, box[2]), y1 = box[1] + box[3] + side(2, box[3]);
+      entry.rootBounds = new DOMRect(x0, y0 - viewTop(), x1 - x0, y1 - y0);
+      clip(x0, y0, x1, y1);
+      // (The root may be out of view itself.)
+      if (root && hasView) clip(0, viewTop(), G.innerWidth, viewBottom());
+    }
+    if (right < left || bottom < top) { entry.intersectionRect = nowhere; return entry; }
+    entry.isIntersecting = true;
+    entry.intersectionRect = new DOMRect(left, top - viewTop(), right - left, bottom - top);
+    entry.intersectionRatio = width * height > 0 ? Math.min(1, (right - left) * (bottom - top) / (width * height)) : 1;
+    return entry;
   }
 
   // ---------- streams ----------
@@ -5211,6 +5324,7 @@
   function hostEvent(type, target, bubbles, cancelable, detail) {
     let ev;
     const d = detail || {};
+    if (shownTop > 0 && d.y !== undefined) d.y -= shownTop;
     const mods = { ctrlKey: !!d.ctrl, shiftKey: !!d.shift, altKey: !!d.alt, metaKey: !!d.meta };
     if (d.kind === "mouse") {
       const init = Object.assign({ bubbles, cancelable, clientX: d.x, clientY: d.y, button: d.button, buttons: d.buttons, view: G, detail: 1 }, mods);
@@ -5402,7 +5516,18 @@
         fire(G, new UIEvent("resize", { view: G }));
         notifyMedia();
       }
+      forgetView();
       deliverResizes();
+      scheduleIntersections();
+    }),
+    // The host's view starts at `top` in the document as it is shown (-1: it shows all of it).
+    viewMoved: hostEntry(function (top, moved) {
+      hasView = top >= 0;
+      shownTop = Math.max(0, top);
+      viewStart = shownTop > 0 ? NaN : 0;
+      viewEnd = NaN;
+      if (moved) viewScrolled();
+      else scheduleIntersections();
     }),
     interactive: hostEntry(function () {
       readyState = "interactive";

@@ -1458,7 +1458,7 @@ fn a_started_document_knows_its_viewport_and_takes_its_sheets_as_they_come() {
                     site.release(name);
                 }
             });
-            assert!(document.start(viewport).unwrap());
+            assert!(document.start(viewport, None).unwrap());
         });
         settle(&document, is_quiet);
         log(&document)
