@@ -698,10 +698,13 @@ mod tests {
         let socket = open(&sockets, Berth::At(at("127.0.0.1:0")), true);
         let address = socket.address(false).unwrap();
         let other = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        for _ in 0..2000 {
-            other.send_to(&[1; 8000], address).unwrap();
-        }
-        wait(|| lock(&socket.line).unread_bytes >= UNREAD_BYTES);
+        wait(|| {
+            // (The system drops what comes faster than it is taken.)
+            for _ in 0..50 {
+                other.send_to(&[1; 8000], address).unwrap();
+            }
+            lock(&socket.line).unread_bytes >= UNREAD_BYTES
+        });
         assert!(lock(&socket.line).unread_bytes < UNREAD_BYTES + LONGEST);
         assert_eq!(sockets.held(), lock(&socket.line).unread_bytes);
         // It goes on when there is room.
