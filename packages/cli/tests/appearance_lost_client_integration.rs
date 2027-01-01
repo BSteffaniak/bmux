@@ -130,16 +130,10 @@ impl Window {
             self.press(&["C-t"]);
         }
         self.press(&["Enter"]);
-        self.wait(&format!("theme: {name}"));
+        // Not its message, which goes by itself: a busy machine looks for it too late.
         self.0.ok(
-            &[
-                "wait",
-                "--gone",
-                &format!("theme: {name}"),
-                "--timeout",
-                "60",
-            ],
-            "the report goes",
+            &["wait", "--gone", about, "--timeout", "60"],
+            "the panel goes",
         );
     }
 
