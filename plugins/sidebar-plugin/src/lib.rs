@@ -3741,7 +3741,7 @@ mod tests {
     async fn remembered_visibility_restores_on_the_next_install() {
         let directory =
             std::env::temp_dir().join(format!("bmux-sidebar-visibility-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
+        let _ = switchy_fs::sync::remove_dir_all(&directory);
         let remember = bmux_toml::Value::Table(
             bmux_toml::from_str::<bmux_toml::Table>(
                 "
@@ -3800,7 +3800,7 @@ mod tests {
         )
         .unwrap();
         assert!(sidebar_split_visible(&forgetful));
-        let _ = std::fs::remove_dir_all(directory);
+        let _ = switchy_fs::sync::remove_dir_all(directory);
     }
 
     #[test]
@@ -4799,7 +4799,7 @@ mod tests {
         drop(ui);
         let again = grouped_state(grouped(), Some(dir.clone()));
         assert_eq!(surface_text(&build_surface(&again), 32, 2)[1], text[1]);
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = switchy_fs::sync::remove_dir_all(dir);
     }
 
     /// On a header, left collapses, right expands and space toggles; Enter
@@ -4916,7 +4916,7 @@ mod tests {
             !restored.group_overrides.contains_key(&notes),
             "nor is it remembered"
         );
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = switchy_fs::sync::remove_dir_all(dir);
     }
 
     #[test]
@@ -4940,7 +4940,7 @@ mod tests {
         restored.select(Some(Uuid::from_u128(4)));
         restored.select(Some(Uuid::from_u128(1)));
         assert!(!shown(&grouped_state(settings, Some(dir.clone()))));
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = switchy_fs::sync::remove_dir_all(dir);
     }
 
     #[test]
@@ -5544,7 +5544,7 @@ mod tests {
 
     fn scratch_dir() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("bmux-sidebar-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        switchy_fs::sync::create_dir_all(&dir).unwrap();
         dir
     }
 
@@ -5590,7 +5590,7 @@ mod tests {
         let again = Installed::new("left", ExtensionRect::new(0, 0, 34, 20), &dir);
         assert_eq!(again.requested_width(), 34);
         drop(again);
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = switchy_fs::sync::remove_dir_all(dir);
     }
 
     /// On the right, the edge is the sidebar's first column, and dragging it
@@ -5611,7 +5611,7 @@ mod tests {
         assert_eq!(sidebar.requested_width(), 20);
         sidebar.handled("up", 80);
         drop(sidebar);
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = switchy_fs::sync::remove_dir_all(dir);
     }
 
     #[test]
@@ -5666,7 +5666,7 @@ mod tests {
         );
         assert_eq!(sidebar.requested_width(), 28);
         drop(sidebar);
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = switchy_fs::sync::remove_dir_all(dir);
     }
 
     /// Clicks `control` on the sidebar's latest published surface. (The
@@ -5736,7 +5736,7 @@ mod tests {
             }
         ));
         drop(sidebar);
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = switchy_fs::sync::remove_dir_all(dir);
     }
 
     /// An expanded sidebar never takes the columns the panes need: on a
@@ -5757,7 +5757,7 @@ mod tests {
         // Too narrow for both: the strip, not nothing.
         assert_eq!(host_frame(&sidebar, 10), (2, 8));
         drop(sidebar);
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = switchy_fs::sync::remove_dir_all(dir);
     }
 
     /// Widening a minimized sidebar starts from the width it remembers.
@@ -5772,7 +5772,7 @@ mod tests {
         assert_eq!(sidebar.requested_width(), 30);
         assert_eq!(host_frame(&sidebar, 100), (30, 70));
         drop(sidebar);
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = switchy_fs::sync::remove_dir_all(dir);
     }
 
     /// Switching tabs brings the shown one into view whatever the workspace
@@ -5974,12 +5974,12 @@ mod tests {
         assert_eq!(sidebar.requested_width(), 2);
         drop(sidebar);
         assert_eq!(
-            std::fs::read_to_string(dir.join(WIDTH_FILE))
+            switchy_fs::sync::read_to_string(dir.join(WIDTH_FILE))
                 .unwrap()
                 .trim(),
             "4"
         );
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = switchy_fs::sync::remove_dir_all(dir);
     }
 
     /// `invocation` is the workspaces plugin's `activate-tab` for `tab`.
