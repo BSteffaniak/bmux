@@ -16,6 +16,7 @@
 mod counters;
 mod dom;
 mod fonts;
+mod image_source;
 mod images;
 mod paint;
 mod parse;
@@ -47,8 +48,8 @@ use bmux_text::font::MonospaceFont;
 
 pub use self::dom::NativeDom;
 use self::dom::ext;
+use self::image_source::{ImageSource, image_source};
 pub use self::images::Image;
-pub use self::images::svg_image_size;
 use self::images::{Images, Wish};
 use self::parse::PausingParser;
 use self::style::{Generated, Styles, generated_key};
@@ -60,7 +61,9 @@ use crate::models::{
     PixelSize, QualifiedAttribute, RasterImage, Rgba, SnapshotOffsets, SnapshotRequest,
     SnapshotText, TopLayerKind, Viewport,
 };
-use crate::seams::{Boundary, Dom, IslandContent, LayoutEngine, NodeKind, Page, StyleEngine};
+use crate::seams::{
+    Boundary, Dom, IslandContent, LayoutEngine, NodeKind, Page, Picture, StyleEngine,
+};
 use crate::snapshot::{DEFAULT_BAND_ROWS, index_bands};
 
 /// The page laid out with its own (not cell-normalized) values and proportional font
@@ -610,9 +613,10 @@ impl NativePage {
     }
 
     /// The image of the `<img>` element `id`, if it names one (see [`Images::get`]).
-    fn image_of(&mut self, id: Id) -> Option<Image> {
+    fn image_of(&mut self, id: Id) -> Option<(Image, f64)> {
         let attr = |name: &str| self.native.dom.get_attribute(id, name);
-        let src = attr("src").filter(|src| !src.trim().is_empty())?;
+        let ImageSource { url: src, density } =
+            image_source(&self.native.dom, id, &self.styles.device())?;
         let crossorigin = attr("crossorigin");
         let is_lazy =
             attr("loading").is_some_and(|value| value.trim().eq_ignore_ascii_case("lazy"));
@@ -622,7 +626,7 @@ impl NativePage {
             is_lazy,
             priority: crate::assets::image_priority(attr("fetchpriority").as_deref(), is_lazy),
         };
-        Some(self.images.get(&self.assets, &src, wish).clone())
+        Some((self.images.get(&self.assets, &src, wish).clone(), density))
     }
 
     /// One element's replaced content, if it is a replaced element.
@@ -651,12 +655,13 @@ impl NativePage {
         let content = match (html, tag) {
             (true, "img") => {
                 let loaded = self.image_of(id);
-                #[allow(clippy::cast_precision_loss)]
+                #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
                 // Image sizes are far below f32 precision limits.
-                let natural = loaded
-                    .as_ref()
-                    .and_then(Image::size)
-                    .map(|size| ReplacedContent::sized(size.width as f32, size.height as f32));
+                let natural = loaded.as_ref().and_then(|(image, density)| {
+                    let css = |pixels: u32| (f64::from(pixels) / density) as f32;
+                    let size = image.size()?;
+                    Some(ReplacedContent::sized(css(size.width), css(size.height)))
+                });
                 natural.unwrap_or_else(|| {
                     let alt = self.native.dom.get_attribute(id, "alt").unwrap_or_default();
                     if alt.trim().is_empty() {
@@ -2778,8 +2783,17 @@ impl Dom for NativePage {
         self.native.matches(node, selector)
     }
 
-    fn attach_shadow(&mut self, host: NodeId, open: bool) -> Result<NodeId, HtmlError> {
-        self.native.attach_shadow(host, open)
+    fn attach_shadow(
+        &mut self,
+        host: NodeId,
+        open: bool,
+        manual: bool,
+    ) -> Result<NodeId, HtmlError> {
+        self.native.attach_shadow(host, open, manual)
+    }
+
+    fn assign_slot(&mut self, slot: NodeId, nodes: &[NodeId]) {
+        self.native.assign_slot(slot, nodes);
     }
 
     fn shadow_root(&self, host: NodeId) -> Option<NodeId> {
@@ -3406,6 +3420,35 @@ impl LayoutEngine for NativePage {
 }
 
 impl Page for NativePage {
+    fn image_source(&self, node: NodeId) -> Option<(String, f64)> {
+        let source = image_source(&self.native.dom, self.id(node)?, &self.styles.device())?;
+        Some((source.url, source.density))
+    }
+
+    fn has_picture(&self, url: &str) -> bool {
+        self.images.peek(&self.assets, url).is_some()
+    }
+
+    fn picture(&mut self, url: &str) -> Option<Picture> {
+        let image = self.images.load(&self.assets, url);
+        Some(match image {
+            Image::Raster(image) => Picture::Pixels(image.clone()),
+            Image::Svg(_, size) => {
+                Picture::Drawing(size.unwrap_or_else(|| PixelSize::new(300, 150)))
+            }
+            Image::Failed => Picture::Failed,
+        })
+    }
+
+    fn tree_version(&self, structure: bool) -> Option<u64> {
+        let dom = &self.native.dom;
+        Some(if structure {
+            dom.structure_version()
+        } else {
+            dom.version()
+        })
+    }
+
     fn metadata_version(&self) -> Option<u64> {
         Some(self.native.dom.sheet_version())
     }
@@ -3447,8 +3490,8 @@ impl Page for NativePage {
         if dom.local_name(id) == Some("svg") {
             return Ok(self.svg_content(ext(id)));
         }
-        let src = dom.get_attribute(id, "src").ok_or_else(missing)?;
-        match self.images.peek(&self.assets, &src) {
+        let source = image_source(dom, id, &self.styles.device()).ok_or_else(missing)?;
+        match self.images.peek(&self.assets, &source.url) {
             Some(Image::Raster(image)) => Ok(IslandContent::Pixels(image.clone())),
             #[cfg(feature = "svg-raster")]
             Some(Image::Svg(svg, _)) => Ok(IslandContent::PreparedSvg(svg.clone())),

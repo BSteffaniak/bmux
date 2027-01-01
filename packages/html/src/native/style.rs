@@ -499,6 +499,15 @@ impl Styles {
         self.media = media;
     }
 
+    /// What the styles were last made for.
+    pub fn device(&self) -> Device {
+        let (viewport, media) = self.device_of.unwrap_or((
+            crate::models::Viewport::new(80, 24),
+            bmux_css::media::MediaType::Screen,
+        ));
+        device(viewport, media)
+    }
+
     /// Whether the media query list `query` matches in `viewport`.
     pub fn matches_media(&self, query: &str, viewport: crate::models::Viewport) -> bool {
         bmux_css::media::MediaQueryList::parse_str(query).matches(&device(viewport, self.media))

@@ -10,6 +10,7 @@ mod eval;
 pub(crate) mod image;
 mod interp;
 mod kept_scripts;
+pub mod list;
 mod module;
 mod offers;
 pub(crate) mod ops;

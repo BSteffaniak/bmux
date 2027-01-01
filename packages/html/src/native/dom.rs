@@ -450,13 +450,30 @@ impl Dom for NativeDom {
         })
     }
 
-    fn attach_shadow(&mut self, host: NodeId, open: bool) -> Result<NodeId, HtmlError> {
+    fn assign_slot(&mut self, slot: NodeId, nodes: &[NodeId]) {
+        let nodes: Vec<_> = nodes.iter().filter_map(|&node| self.id(node)).collect();
+        if let Some(slot) = self.id(slot) {
+            self.dom.slot_assign(slot, &nodes);
+        }
+    }
+
+    fn attach_shadow(
+        &mut self,
+        host: NodeId,
+        open: bool,
+        manual: bool,
+    ) -> Result<NodeId, HtmlError> {
         let id = self.require(host)?;
         let init = bmux_dom::AttachShadowInit {
             mode: if open {
                 bmux_dom::ShadowRootMode::Open
             } else {
                 bmux_dom::ShadowRootMode::Closed
+            },
+            slot_assignment: if manual {
+                bmux_dom::SlotAssignmentMode::Manual
+            } else {
+                bmux_dom::SlotAssignmentMode::Named
             },
             ..bmux_dom::AttachShadowInit::default()
         };

@@ -2355,6 +2355,29 @@ fn follow_link(hosted: &mut Hosted, node: NodeId) {
     }
 }
 
+/// Closes the other open `<details>` with the name of `details`, which opened.
+fn close_group(hosted: &mut Hosted, details: NodeId) {
+    let others = {
+        let page = hosted.page.borrow();
+        let name = (page.attribute(details, "name")).filter(|name| !name.is_empty());
+        let open = (name.is_some()).then(|| page.query_selector_all("details[open]"));
+        let mut others = open.and_then(Result::ok).unwrap_or_default();
+        others.retain(|&other| other != details && page.attribute(other, "name") == name);
+        others
+    };
+    for other in others {
+        let closed = hosted.page.borrow_mut().remove_attribute(other, "open");
+        if closed.is_ok() {
+            let activation = Activation::Toggled {
+                node: other,
+                open: false,
+            };
+            hosted.activations.push(activation);
+            top_layer::toggled(hosted, other, false);
+        }
+    }
+}
+
 fn default_action(hosted: &mut Hosted, node: NodeId, toggled: bool, depth: u8) {
     if depth > 4 {
         return;
@@ -2387,6 +2410,9 @@ fn default_action(hosted: &mut Hosted, node: NodeId, toggled: bool, depth: u8) {
                         open,
                     });
                     top_layer::toggled(hosted, details, open);
+                    if open {
+                        close_group(hosted, details);
+                    }
                 }
             }
         }

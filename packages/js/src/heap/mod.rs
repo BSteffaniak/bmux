@@ -238,6 +238,7 @@ fn external_size(o: &Object) -> usize {
         ObjectKind::ArrayBuffer(b) => boxed::<crate::object::BufferData>() + b.held(),
         ObjectKind::TypedArray(_) => boxed::<crate::object::TypedArrayData>(),
         ObjectKind::DataView(_) => boxed::<crate::object::ViewData>(),
+        ObjectKind::List(list) => list.heap_bytes(),
         ObjectKind::WeakRef(_) => boxed::<Value>(),
         ObjectKind::Arguments { map, .. } => {
             boxed::<Vec<Option<u32>>>() + map.capacity() * size_of::<Option<u32>>()
@@ -1639,6 +1640,14 @@ fn object_children(space: &Space, o: &Object, f: &mut impl Edge) -> usize {
         ObjectKind::TypedArray(t) => {
             external += boxed::<crate::object::TypedArrayData>();
             f.edge(t.buffer);
+        }
+        ObjectKind::List(list) => {
+            external += list.heap_bytes();
+            for item in &list.items {
+                visit_value(f, item);
+            }
+            visit_opt(f, list.source);
+            visit_opt(f, list.names);
         }
         ObjectKind::DataView(v) => {
             external += boxed::<crate::object::ViewData>();

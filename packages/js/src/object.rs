@@ -1396,6 +1396,9 @@ pub enum ObjectKind {
     /// (see [`crate::Runtime::new_guarded_object`]). It reads as any other. Its shapes start at
     /// [`shape::GUARDED_ROOT`].
     Guarded(Gc),
+    /// A list of the host's objects, which may follow something that changes (see
+    /// [`crate::Runtime::new_list`]).
+    List(Box<crate::runtime::list::ListData>),
     /// An Array exotic object.
     Array {
         /// The `length`.

@@ -1385,10 +1385,8 @@ impl<E: JsEngine> WebPlatform<E> {
             self.turn(|rt, _| engine_call(rt, "contentLoaded", Vec::new()).map(|_| ()))?;
             return Ok(None);
         }
-        // `load` waits for `async` scripts, and for those that scripts inserted.
-        if !is_blocking
-            && (!scripts.asynchronous.is_empty() || self.state.waiting_scripts.get() > 0)
-        {
+        // `load` waits for `async` scripts, and for scripts and images that scripts asked for.
+        if !is_blocking && (!scripts.asynchronous.is_empty() || self.state.waits_for_loads()) {
             return Ok(Some(ScriptProgress::Waiting));
         }
         // `load` waits for the frames, and for those that they or their events add; not for a

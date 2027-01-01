@@ -652,6 +652,80 @@ macro_rules! web_platform_suite {
             }
 
             #[test]
+            fn collections_are_live_and_no_arrays() {
+                let document = load("<form name=login id=f><input name=user value=ann><input type=radio name=size value=s><input type=radio name=size value=m checked><select name=pick><option>a<option selected>b</select></form><ul id=list><li class='x y'>1</li><li id=two>2</li></ul><script>'use strict';
+                    window.log = []; const say = (...all) => log.push(all.join(' ')), $ = (id) => document.getElementById(id), list = $('list'), two = $('two'), f = $('f');
+                    const items = document.getElementsByTagName('li'), xs = document.getElementsByClassName('y x'), kids = list.children, nodes = list.childNodes, all = document.querySelectorAll('li');
+                    say(items.length, xs.length, kids.length, nodes.length, all.length);
+                    list.append(document.createElement('li')); list.lastChild.className = 'y x z';
+                    say(items.length, xs.length, kids.length, nodes.length, all.length, kids === list.children, nodes === list.childNodes);
+                    say([...kids].length, Array.from(items).length, [].concat(all).length, Array.isArray(items), Array.prototype.slice.call(items, 1).length, Object.keys(items), 3 in items, 1 in items);
+                    say(items.two === two, items.namedItem('two') === two, items.nope, 'two' in items, items.item(7), items[7], typeof items.map, typeof all.forEach, typeof items.forEach);
+                    let caught = ''; try { items[0] = null; } catch (e) { caught = e.name; } say(caught, items[0].textContent, delete items.nope);
+                    const seen = []; for (const li of items) { seen.push(li.textContent); if (seen.length === 1) items[1].remove(); } say(seen.join('/'), items.length);
+                    while (kids.length) kids[0].remove(); say(items.length, xs.length, nodes.length);
+                    say(document.forms.login === f, document.forms[0] === f, f.user.value, f.elements.size.value, f.size.length, f.length, f.nope, f.elements.item(0).name, f.tagName);
+                    const pick = f.pick; pick.options.length = 1; pick.options.add(new Option('c')); pick.options[1].selected = true; say(pick.options.selectedIndex, pick.length, pick.value, pick.selectedOptions.length, pick.options[0].index);
+                    const attributes = f.attributes; say(attributes.length, attributes.name.value, attributes[1].name, attributes.getNamedItem('id').value);
+                    say(Object.prototype.toString.call(items), items instanceof HTMLCollection, all instanceof NodeList, JSON.stringify(Object.getOwnPropertyDescriptor(document.forms, 0) !== undefined), f.elements.size instanceof RadioNodeList);
+                </script>");
+                assert_eq!(
+                    eval(&document, "log.join('\\n')"),
+                    "2 1 2 2 2\n3 2 3 3 2 true true\n3 3 1 false 2 0,1,2 false true\ntrue true  true   undefined function undefined\nTypeError 1 true\n1/ 2\n0 0 0\ntrue true ann m 2 4  user FORM\n1 2 c 1 0\n2 login id f\n[object HTMLCollection] true true true true"
+                );
+            }
+
+            #[test]
+            fn observers_hear_of_a_change_once() {
+                let document = load("<div id=d><i>1</i><b>2</b><u>3</u></div><p id=p></p><script>'use strict';
+                    window.log = []; const $ = (id) => document.getElementById(id), d = $('d'), p = $('p');
+                    const name = (n) => n === null ? '-' : n.nodeType === 3 ? n.data : n.localName, names = (all) => [...all].map(name).join('');
+                    const seen = new MutationObserver(() => {}); seen.observe(document, { childList: true, subtree: true });
+                    const say = (what, change) => { change(); log.push(what + ': ' + seen.takeRecords().map((r) => [name(r.target), names(r.addedNodes), names(r.removedNodes), name(r.previousSibling), name(r.nextSibling)].join()).join(' ')); };
+                    const made = (...tags) => tags.map((tag) => document.createElement(tag));
+                    say('append', () => d.append('x', ...made('s'))); say('prepend', () => d.prepend(...made('q', 'em')));
+                    say('move', () => p.append(d.firstChild, d.lastChild)); say('before', () => d.children[1].before('y', d.firstChild));
+                    say('after', () => d.firstChild.after(d.firstChild.nextSibling, 'z')); say('with', () => d.lastChild.replaceWith('w', ...made('tt')));
+                    say('one', () => d.lastChild.replaceWith(made('kbd')[0])); say('child', () => d.replaceChild(d.lastChild, d.firstChild));
+                    say('remove', () => d.childNodes[1].remove()); say('all', () => p.replaceChildren('1', '2')); say('none', () => p.replaceChildren()); say('nothing', () => p.replaceChildren());
+                    const f = document.createDocumentFragment(); f.append(...made('a', 'b')); say('fragment', () => p.appendChild(f)); log.push(f.childNodes.length, d.innerHTML, p.innerHTML);
+                </script>");
+                assert_eq!(eval(&document, "log.join('\\n')"), "append: div,xs,,u,-\nprepend: div,qem,,-,i\nmove: div,,q,-,em div,,s,x,- p,qs,,-,-\nbefore: div,,em,-,i div,yem,,-,i\nafter: div,,em,y,i div,emz,,y,i\nwith: div,wtt,x,u,-\none: div,kbd,tt,w,-\nchild: div,,kbd,w,- div,kbd,y,-,em\nremove: div,,em,kbd,z\nall: p,12,qs,-,-\nnone: p,,12,-,-\nnothing: \nfragment: p,ab,,-,-\n0\n<kbd></kbd>z<i>1</i><b>2</b><u>3</u>w\n<a></a><b></b>");
+            }
+
+            #[test]
+            fn images_tell_of_their_loads() {
+                let document = load("<img id=a onload=\"log.push('a')\"><img id=b src='data:image/png,no' onerror=\"log.push('b ' + this.complete + this.naturalWidth)\"><img id=c src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=='><div id=into></div><script>
+                    window.log = []; const $ = (id) => document.getElementById(id);
+                    $('a').src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=='; $('c').addEventListener('load', () => log.push('c'));
+                    const made = new Image(); made.onload = () => log.push('made ' + made.naturalWidth); made.setAttribute('src', 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==');
+                    $('into').innerHTML = '<img src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==\" onload=\"log.push(1)\">'; document.createElement('p').innerHTML = '<img src=x: onerror=\"log.push(2)\">';
+                    onload = () => log.push('window');
+                </script>");
+                settle(&document);
+                assert_eq!(eval(&document, "log.splice(0).sort().join()"), "1,2,a,b true0,c,made 1,window");
+                eval(&document, "document.getElementById('c').src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAC0lEQVR4nGNgYAAAAAMAAbitOmMAAAAASUVORK5CYII='");
+                settle(&document);
+                assert_eq!(eval(&document, "log.join() + document.getElementById('c').naturalWidth"), "c2");
+            }
+
+            #[test]
+            fn details_and_idle_callbacks_work_as_scripts_expect() {
+                let document = load("<details id=one name=g open><summary>1</summary></details><details id=two name=g><summary id=s>2</summary></details><script>
+                    window.log = []; const $ = (id) => document.getElementById(id);
+                    for (const el of [$('one'), $('two')]) el.addEventListener('toggle', (e) => log.push(el.id + ' ' + e.oldState + e.newState));
+                    $('two').open = true; log.push($('one').open);
+                    requestIdleCallback((d) => log.push('idle ' + d.didTimeout + (d.timeRemaining() > 0))); cancelIdleCallback(requestIdleCallback(() => log.push('never')));
+                    setTimeout(() => log.push('timer'), 0);
+                </script>");
+                settle(&document);
+                assert_eq!(eval(&document, "log.splice(0).join()"), "false,two closedopen,one closedclosed,timer,idle falsetrue");
+                eval(&document, "document.getElementById('one').open = true");
+                settle(&document);
+                assert_eq!(eval(&document, "log.join() + document.getElementById('two').open"), "one closedopen,two openclosedfalse");
+            }
+
+            #[test]
             fn documents_share_storage_and_hear_what_others_change() {
                 let storage = Arc::new(WebStorage::in_memory());
                 let open = |url: &str, session: &Arc<WebStorage>, source: &str| {
@@ -678,10 +752,12 @@ macro_rules! web_platform_suite {
                 let next = open("https://a.test/3", &one, "");
                 assert_eq!(eval(&next, "[sessionStorage.s, Object.keys(localStorage), 'k' in localStorage].join()"), "one,k,true");
                 // A frame that is like no other origin has none.
+                // (`QuickJS` has no frames.)
+                if cfg!(feature = "bmux_js") {
                 let framed = open("https://a.test/4", &one, "<iframe sandbox='allow-scripts' srcdoc=\"<script>let seen; try { localStorage; seen = 'has'; } catch (e) { seen = e.name; } parent.postMessage(seen, '*')</script>\"></iframe><iframe srcdoc='<script>parent.postMessage(localStorage.k, \"*\")</script>'></iframe><script>window.log = []; onmessage = (e) => log.push(e.data);</script>");
-                framed.tick(Duration::from_secs(1)).unwrap();
-                framed.tick(Duration::from_secs(2)).unwrap();
+                settle(&framed);
                 assert_eq!(eval(&framed, "log.sort().join()"), "3,SecurityError");
+                }
             }
 
             #[test]
@@ -970,3 +1046,20 @@ web_platform_suite!(simulator, HtmlEngine::simulator());
 
 #[cfg(feature = "native")]
 web_platform_suite!(native, HtmlEngine::native());
+
+/// (The simulator has no shadow trees, and knows nothing of `<picture>`.)
+#[cfg(feature = "native")]
+#[test]
+fn slots_are_assigned_by_hand_and_pictures_choose() {
+    let source = "<div id=host><b id=b>b</b><i id=i>i</i></div><picture><source type=image/avif srcset='data:image/avif,x'><source srcset='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg== 2x'><img id=e src='data:image/png,no'></picture><script>
+        window.log = []; const $ = (id) => document.getElementById(id);
+        const root = $('host').attachShadow({ mode: 'open', slotAssignment: 'manual' }); root.innerHTML = '<slot></slot>'; const slot = root.firstChild;
+        log.push(root.slotAssignment + slot.assignedNodes().length); slot.assign($('i'), $('b')); log.push(slot.assignedNodes().map((n) => n.id).join(''), $('b').assignedSlot === slot); slot.assign(); log.push(slot.assignedNodes().length);
+        $('e').onload = () => log.push('e ' + ($('e').currentSrc === 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=='));
+        </script>";
+    let document = (HtmlEngine::native())
+        .load(source, Some("https://a.test/"), PagePolicy::default())
+        .unwrap();
+    settle(&document);
+    assert_eq!(eval(&document, "log.join()"), "manual0,ib,true,0,e true");
+}

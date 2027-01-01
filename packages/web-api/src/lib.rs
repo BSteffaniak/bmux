@@ -57,7 +57,7 @@ pub use requests::{
     SocketMessage, SocketRequest,
 };
 pub use runtime::{
-    AccessorSpec, Call, ClassSpec, EngineLimits, JsEngine, JsError, JsResult, JsRuntime,
+    AccessorSpec, Call, ClassSpec, EngineLimits, JsEngine, JsError, JsResult, JsRuntime, ListSpec,
     ModuleLoader, NativeFn, PromiseCapability, PromiseState, Property, RealmId, Rejection,
     ValueKind, in_realm,
 };

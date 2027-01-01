@@ -14,7 +14,7 @@
   const attributesOf = (id) => {
     let list = attributes.get(id);
     if (list === undefined) {
-      list = H.kind(id) === 1 ? wrap(id).attributes.filter((at) => at.name !== "xmlns" && !at.name.startsWith("xmlns:")) : [];
+      list = H.kind(id) === 1 ? Array.from(wrap(id).attributes).filter((at) => at.name !== "xmlns" && !at.name.startsWith("xmlns:")) : [];
       attributes.set(id, list);
     }
     return list;

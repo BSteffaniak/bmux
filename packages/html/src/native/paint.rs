@@ -11,6 +11,7 @@ use bmux_layout::input::NodeKey;
 use bmux_paint::{ControlContent, IslandContent, PaintSource, Pseudo, Resolved, Semantics};
 
 use super::dom::{NativeDom, ext};
+use super::image_source::image_source;
 use super::images::{Image, Images};
 use super::style::{Generated, Styles, split_key};
 use crate::assets::AssetLoader;
@@ -162,9 +163,8 @@ impl PaintSource for PageSource<'_> {
             reason: reason.to_string(),
         };
         let (kind, intrinsic, source) = match tag {
-            "img" => match dom
-                .get_attribute(id, "src")
-                .and_then(|src| self.images.peek(self.assets, &src))
+            "img" => match image_source(dom, id, &self.styles.device())
+                .and_then(|source| self.images.peek(self.assets, &source.url))
             {
                 Some(Image::Raster(image)) => {
                     (IslandKind::Image, Some(image.size), IslandSource::Lazy)

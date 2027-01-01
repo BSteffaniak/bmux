@@ -433,9 +433,14 @@ pub trait WebHost {
     /// # Errors
     ///
     /// * The element cannot host a shadow root.
-    fn attach_shadow(&self, host: NodeId, mode: &str) -> Result<NodeId, String> {
-        let _ = (host, mode);
+    fn attach_shadow(&self, host: NodeId, mode: &str, manual: bool) -> Result<NodeId, String> {
+        let _ = (host, mode, manual);
         Err("NotSupportedError".into())
+    }
+
+    /// Has `slot`, of a shadow tree whose slots are assigned by hand (`manual`), show `nodes`.
+    fn assign_slot(&self, slot: NodeId, nodes: &[NodeId]) {
+        let _ = (slot, nodes);
     }
 
     /// The shadow root of `host`, open or closed (scripts expose only open ones).
@@ -857,6 +862,12 @@ pub trait WebHost {
     }
     /// Whether the document may have storage: not one of an origin that is like no other.
     fn has_storage(&self) -> bool;
+    /// A number that is another one once the tree changed (or, unless `structure`, an attribute);
+    /// `None` if the document does not count that.
+    fn tree_version(&self, structure: bool) -> Option<u64> {
+        let _ = structure;
+        None
+    }
     /// A value in storage.
     fn storage_get(&self, kind: StorageKind, key: &str) -> Option<String>;
     /// Set a value in storage; `false` when it exceeds the quota.
@@ -901,6 +912,17 @@ pub trait WebHost {
     ///
     /// * It cannot be fetched or decoded.
     fn load_image(&self, url: &str) -> Result<LoadedImage, String>;
+    /// Whether the document has the image at `url` already, or knows that there is none.
+    fn has_image(&self, url: &str) -> bool {
+        let _ = url;
+        false
+    }
+    /// The URL of the image that an `<img>` shows, as the document has it, and how many of its
+    /// pixels are a CSS pixel; `None` if it names none.
+    fn image_source(&self, node: NodeId) -> Option<(String, f64)> {
+        let url = self.attribute(node, "src")?;
+        (!url.trim().is_empty()).then_some((url, 1.0))
+    }
     /// Size (and with `reset`, clear) a canvas's bitmap.
     fn canvas_resize(&self, node: NodeId, width: f64, height: f64, reset: bool);
     /// Call a Canvas 2D method; numeric results (for `measureText` and

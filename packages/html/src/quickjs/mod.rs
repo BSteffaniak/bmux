@@ -36,8 +36,8 @@ use crate::page_history::PageHistory;
 use crate::page_memory::{MemoryShare, PageMemory};
 use crate::script::ScriptHooks;
 use crate::seams::{
-    Boundary, DomEvent, NodeKind, Page, ScriptEngine, ScriptRequest, ScrollAlign, SharedPage,
-    script_stopped,
+    Boundary, DomEvent, NodeKind, Page, Picture, ScriptEngine, ScriptRequest, ScrollAlign,
+    SharedPage, script_stopped,
 };
 
 /// The engine page scripts run on: the owned `bmux_js` with the `bmux_js`
@@ -470,6 +470,20 @@ impl PageHost {
             .set(self.canvas_bytes.get() + canvas.memory_bytes() - before);
         drop(canvases);
         Some(result)
+    }
+
+    /// Keeps the pixels of the image at `url` for scripts.
+    fn keep_image(&self, url: &str, image: RasterImage) -> Result<LoadedImage, String> {
+        if !self.may_grow(image.rgba.len()) {
+            return Err(MEMORY_FULL.to_string());
+        }
+        let size = image.size;
+        let handle = self.images.borrow_mut().insert(url, image);
+        Ok(LoadedImage {
+            handle,
+            width: size.width,
+            height: size.height,
+        })
     }
 
     /// The pixels of an image handle, or of another canvas when `from_canvas`.
@@ -919,14 +933,18 @@ impl WebHost for PageHost {
         self.page.borrow_mut().dispatch_finish(handle, flags)
     }
 
-    fn attach_shadow(&self, host: NodeId, mode: &str) -> Result<NodeId, String> {
+    fn attach_shadow(&self, host: NodeId, mode: &str, manual: bool) -> Result<NodeId, String> {
         if !self.may_grow(0) {
             return Err("NotSupportedError".to_string());
         }
         self.page
             .borrow_mut()
-            .attach_shadow(host, mode != "closed")
+            .attach_shadow(host, mode != "closed", manual)
             .map_err(|error| error.message)
+    }
+
+    fn assign_slot(&self, slot: NodeId, nodes: &[NodeId]) {
+        self.page.borrow_mut().assign_slot(slot, nodes);
     }
 
     fn shadow_root(&self, host: NodeId) -> Option<NodeId> {
@@ -1655,6 +1673,10 @@ impl WebHost for PageHost {
         self.assets.revoke_blob(url);
     }
 
+    fn tree_version(&self, structure: bool) -> Option<u64> {
+        self.page.borrow().tree_version(structure)
+    }
+
     fn has_storage(&self) -> bool {
         // (The host's own documents may have none of the usual origins.)
         self.origin != "null" || self.ancestors.is_empty()
@@ -1712,12 +1734,14 @@ impl WebHost for PageHost {
 
     fn load_image_ahead(&self, url: &str) -> bool {
         self.images.borrow().by_url.contains_key(url)
+            || self.page.borrow().has_picture(url)
             || self
                 .assets
                 .load_ahead(url, bmux_web_fetch::Destination::Image, None)
     }
 
     fn load_image(&self, url: &str) -> Result<LoadedImage, String> {
+        const BROKEN: &str = "the image cannot be decoded";
         if let Some(&handle) = self.images.borrow().by_url.get(url)
             && let Some(image) = self.images.borrow().get(handle)
         {
@@ -1727,34 +1751,36 @@ impl WebHost for PageHost {
                 height: image.size.height,
             });
         }
-        let bytes = self
-            .waits
-            .of(|| {
-                self.assets
-                    .fetch_for(url, bmux_web_fetch::Destination::Image)
-            })
-            .map_err(|error| error.message)?;
-        let Some(image) = decode_image(&bytes) else {
-            #[cfg(feature = "native")]
-            if let Some(size) = crate::native::svg_image_size(&bytes) {
+        let shared = (self.waits).of(|| self.page.borrow_mut().picture(url));
+        let image = match shared {
+            Some(Picture::Pixels(image)) => return self.keep_image(url, image),
+            Some(Picture::Drawing(size)) => {
                 return Ok(LoadedImage {
                     handle: 0,
                     width: size.width,
                     height: size.height,
                 });
             }
-            return Err("the image cannot be decoded".to_string());
+            Some(Picture::Failed) => return Err(BROKEN.to_string()),
+            None => {
+                let bytes = (self.waits)
+                    .of(|| (self.assets).fetch_for(url, bmux_web_fetch::Destination::Image))
+                    .map_err(|error| error.message)?;
+                decode_image(&bytes)
+            }
         };
-        if !self.may_grow(image.rgba.len()) {
-            return Err(MEMORY_FULL.to_string());
-        }
-        let size = image.size;
-        let handle = self.images.borrow_mut().insert(url, image);
-        Ok(LoadedImage {
-            handle,
-            width: size.width,
-            height: size.height,
-        })
+        image.map_or_else(
+            || Err(BROKEN.to_string()),
+            |image| self.keep_image(url, image),
+        )
+    }
+
+    fn has_image(&self, url: &str) -> bool {
+        self.images.borrow().by_url.contains_key(url) || self.page.borrow().has_picture(url)
+    }
+
+    fn image_source(&self, node: NodeId) -> Option<(String, f64)> {
+        self.page.borrow().image_source(node)
     }
 
     #[cfg(feature = "canvas")]

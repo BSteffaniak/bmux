@@ -147,5 +147,5 @@
     el.setAttribute(attribute, to.id);
   }
 
-  return { ToggleEvent, CommandEvent, forgetToggle, show, hide, toggle, showDialog, close, requestClose, target, setTarget };
+  return { ToggleEvent, CommandEvent, tellToggle, forgetToggle, show, hide, toggle, showDialog, close, requestClose, target, setTarget };
 })

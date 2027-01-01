@@ -1,7 +1,7 @@
 // The rows and cells of tables (HTML section 4.9): compiled by prelude.js on first use.
 (function (H, env) {
   "use strict";
-  const { ID, DOMException, nodeList, wrap } = env;
+  const { ID, DOMException, collection, wrap } = env;
   const idsOf = (parent, ...tags) => H.children(parent).filter((id) => H.kind(id) === 1 && tags.includes(H.tag(id)));
   const first = (el, tag) => { const id = idsOf(el[ID], tag)[0]; return id === undefined ? null : wrap(id); };
   const make = (el, tag) => el.ownerDocument.createElement(tag);
@@ -75,7 +75,7 @@
     return el;
   }
   function deletePart(table, tag) { const old = part(table, tag); if (old) old.remove(); }
-  const bodies = (table) => nodeList(idsOf(table[ID], "tbody"));
+  const bodies = (table) => collection(() => idsOf(table[ID], "tbody"));
   function createBody(table) {
     const all = idsOf(table[ID], "tbody");
     const last = all.length ? wrap(all[all.length - 1]) : null;
@@ -98,11 +98,11 @@
   };
 
   return {
-    rows: (table) => nodeList(rowIds(table)), insertRow, deleteRow: (table, index) => remove(rowIds(table), index),
-    sectionRows: (section) => nodeList(sectionRows(section)),
+    rows: (table) => collection(() => rowIds(table)), insertRow, deleteRow: (table, index) => remove(rowIds(table), index),
+    sectionRows: (section) => collection(() => sectionRows(section)),
     insertSectionRow: (section, index) => insert(section, sectionRows(section), index, "tr"),
     deleteSectionRow: (section, index) => remove(sectionRows(section), index),
-    cells: (row) => nodeList(cellIds(row)), insertCell: (row, index) => insert(row, cellIds(row), index, "td"),
+    cells: (row) => collection(() => cellIds(row)), insertCell: (row, index) => insert(row, cellIds(row), index, "td"),
     deleteCell: (row, index) => remove(cellIds(row), index),
     part, setPart, createPart, deletePart, bodies, createBody, rowIndex, sectionRowIndex, cellIndex,
   };

@@ -293,6 +293,7 @@ fn data_fields(
         ObjectKind::Namespace(_) => Err(Declined::Cell("module namespace")),
         ObjectKind::Context(_) => Err(Declined::Cell("global object of a context")),
         ObjectKind::Guarded(_) => Err(Declined::Cell("guarded object")),
+        ObjectKind::List(_) => Err(Declined::Cell("list")),
         ObjectKind::ArrayBuffer(_) | ObjectKind::TypedArray(_) | ObjectKind::DataView(_) => {
             Err(Declined::Cell("buffer"))
         }

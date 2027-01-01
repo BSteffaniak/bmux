@@ -34,6 +34,7 @@ pub mod unicode;
 pub mod value;
 pub mod wire;
 
+pub use runtime::list::{ListClock, NewList};
 pub use runtime::{
     CompileHook, CompileKind, CompileRequest, CompiledScript, DynamicKind, GivenModule, GivenState,
     ImportHook, ImportMetaHook, InputValue, JsError, ModuleCodeCache, Persistent, Realm,

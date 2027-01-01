@@ -63,7 +63,7 @@
     // Scripts the fragment parser creates are "already started": they never run, not
     // even when moved into the document later (HTML, innerHTML / insertAdjacentHTML).
     markScriptsStarted(into[ID]);
-    if (removed) mutated(into, "childList", { removedNodes: removed, addedNodes: into.childNodes });
+    if (removed) mutated(into, "childList", { removedNodes: removed, addedNodes: childIds(into).map(wrap) });
     if (isCustom) {
       disconnected(leaving);
       for (const id of H.children(into[ID])) connectCustom(id);
@@ -303,23 +303,105 @@
     Object.defineProperty(prototype, Symbol.toStringTag, { value: name, configurable: true });
     return (kinds[name] = prototype);
   }
-  const itemAt = { item(index) { return this[index] || null; } };
-  const NodeListKind = kind("NodeList", Array.prototype, itemAt);
-  const CollectionKind = kind("HTMLCollection", Array.prototype, {
-    ...itemAt,
-    namedItem(name) { name = String(name); return (name && this.find((el) => el.id === name || el.getAttribute("name") === name)) || null; },
+  // Lists are no arrays: they have an index for each item, a `length`, and not much else.
+  const AP = Array.prototype;
+  const find = (list, test) => { const found = AP.find.call(list, test); return found === undefined ? null : found; };
+  function listKind(name, base, methods) {
+    const prototype = kind(name, base, methods);
+    if (base !== Object.prototype) return prototype;
+    Object.defineProperty(prototype, Symbol.iterator, { value: AP.values, writable: true, configurable: true });
+    // (A list answers for its own length; who asks here has none.)
+    Object.defineProperty(prototype, "length", {
+      get() { if (isList(this)) return this.length; throw new TypeError("Illegal invocation"); },
+      enumerable: true, configurable: true,
+    });
+    return prototype;
+  }
+  const isList = (value) => B ? B.isList(value) : Array.isArray(value);
+  const itemAt = { item(index) { index = index >>> 0; return this[index] === undefined ? null : this[index]; } };
+  const NodeListKind = listKind("NodeList", Object.prototype, {
+    ...itemAt, forEach: AP.forEach, entries: AP.entries, keys: AP.keys, values: AP.values,
   });
-  const AttributesKind = kind("NamedNodeMap", Array.prototype, {
-    ...itemAt,
-    getNamedItem(name) { return this.find((attribute) => attribute.name === name) || null; },
-    getNamedItemNS(ns, name) { return this.find((attribute) => attribute.localName === name && attribute.namespaceURI === (ns || null)) || null; },
+  // The first element with the name, as its id or its `name`.
+  const namedIn = (list, name) => name === "" ? null : find(list, (el) => el.id === name || el.getAttribute("name") === name);
+  const CollectionKind = listKind("HTMLCollection", Object.prototype, {
+    ...itemAt, namedItem(name) { return namedIn(this, String(name)); },
   });
+  const AttributesKind = listKind("NamedNodeMap", Object.prototype, {
+    ...itemAt,
+    getNamedItem(name) { return find(this, (attribute) => attribute.name === String(name)); },
+    getNamedItemNS(ns, name) { return find(this, (attribute) => attribute.localName === name && attribute.namespaceURI === (ns || null)); },
+  });
+  // What `list.name` is, when it is nothing else.
+  const nameOf = function (name) { const found = this.namedItem(name); return found === null ? undefined : found; };
+  const attributeOf = function (name) { const found = this.getNamedItem(name); return found === null ? undefined : found; };
+  // A list of `items` that stays as it is.
+  function fixedList(prototype, items, names) {
+    if (B) return B.list(prototype, items, null, names);
+    const list = Object.create(prototype, { length: { value: items.length } });
+    for (let i = 0; i < items.length; i++) Object.defineProperty(list, i, { value: items[i], enumerable: true, configurable: true });
+    if (!names) return list;
+    return new Proxy(list, {
+      get: (_, key) => typeof key === "string" && !(key in list) ? names.call(list, key) : Reflect.get(list, key),
+      has: (_, key) => key in list || (typeof key === "string" && names.call(list, key) !== undefined),
+    });
+  }
+  // A list of what `items` returns, always: asked again when the tree changed since (or, unless
+  // `structure`, an attribute).
+  function liveList(prototype, structure, items, names) {
+    if (B) return B.list(prototype, null, items, names, structure);
+    const list = Object.create(prototype, { length: { value: 0, writable: true, configurable: true } });
+    let seen = -1;
+    const fresh = () => {
+      const version = H.treeVersion(structure);
+      if (version < 0 || version !== seen) {
+        seen = version;
+        const now = items();
+        for (let i = now.length; i < list.length; i++) delete list[i];
+        list.length = now.length;
+        for (let i = 0; i < now.length; i++) Object.defineProperty(list, i, { value: now[i], enumerable: true, configurable: true });
+      }
+    };
+    return new Proxy(list, {
+      get(_, key) {
+        fresh();
+        if (names && typeof key === "string" && !(key in list)) return names.call(list, key);
+        return Reflect.get(list, key);
+      },
+      has(_, key) { fresh(); return key in list || !!names && typeof key === "string" && names.call(list, key) !== undefined; },
+      set(_, key, value, receiver) {
+        fresh();
+        if (key === "length") return "length" in prototype && Reflect.set(prototype, key, value, receiver);
+        return !/^\d+$/.test(String(key)) && Reflect.set(list, key, value, receiver);
+      },
+      deleteProperty(_, key) { fresh(); return !(/^\d+$/.test(String(key)) && key in list) && Reflect.deleteProperty(list, key); },
+      ownKeys() { fresh(); return Reflect.ownKeys(list).filter((key) => key !== "length"); },
+      getOwnPropertyDescriptor(_, key) { fresh(); return Reflect.getOwnPropertyDescriptor(list, key); },
+    });
+  }
   const AttrKind = kind("Attr");
   const RecordKind = kind("MutationRecord");
   for (const name of ["DOMStringMap", "Storage", "Location", "History", "Navigator", "Selection", "ResizeObserverEntry", "IntersectionObserverEntry"]) kind(name);
 
-  function nodeList(ids) { return Object.setPrototypeOf(ids.map(wrap), NodeListKind); }
-  function collection(ids) { return Object.setPrototypeOf(ids.map(wrap), CollectionKind); }
+  const nodeList = (ids) => fixedList(NodeListKind, ids.map(wrap));
+  // The elements that `ids` returns, always.
+  const collection = (ids, structure = true) => liveList(CollectionKind, structure, () => ids().map(wrap), nameOf);
+  // The live lists of a node, which are the same each time.
+  const CHILDREN = Symbol("children"), CHILD_NODES = Symbol("childNodes");
+  function kept(node, key, make) {
+    if (node[key] === undefined) Object.defineProperty(node, key, { value: make(), configurable: true });
+    return node[key];
+  }
+  const childrenOf = (node) => kept(node, CHILDREN, () => collection(() => elementIds(node)));
+  const elementIds = (node) => childIds(node).filter((id) => H.kind(id) === 1);
+  function edgeElement(node, isLast) {
+    const ids = childIds(node);
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[isLast ? ids.length - 1 - i : i];
+      if (H.kind(id) === 1) return wrap(id);
+    }
+    return null;
+  }
 
   function hasHandlers(node) {
     if (node[LS] && node[LS].size > 0) return true;
@@ -444,9 +526,11 @@
     if (!found) return;
     for (const [obs, old] of found) {
       const record = Object.assign({
-        __proto__: RecordKind, type, target, addedNodes: [], removedNodes: [], previousSibling: null,
+        __proto__: RecordKind, type, target, previousSibling: null,
         nextSibling: null, attributeName: null, attributeNamespace: null, oldValue: null,
       }, extra);
+      record.addedNodes = fixedList(NodeListKind, extra.addedNodes || []);
+      record.removedNodes = fixedList(NodeListKind, extra.removedNodes || []);
       if (!old) record.oldValue = null;
       obs._records.push(record);
     }
@@ -915,6 +999,7 @@
       }
       if (signal) signal.addEventListener("abort", () => removeListener(this, type, l));
       if (id !== undefined) listen(this);
+      if ((type === "load" || type === "error") && this.localName === "img") expectImage(this);
     },
     removeEventListener(type, fn, options) {
       const capture = typeof options === "boolean" ? options : !!(options && options.capture);
@@ -1063,11 +1148,57 @@
     return H.children(node[ID]);
   }
 
-  function insertNode(parent, node, ref) {
+  // Inserts `nodes` before `ref`, which observers hear of as one change.
+  function insertNodes(parent, nodes, ref) {
+    if (observers.length === 0 || nodes.length === 0) {
+      for (const node of nodes) insertNode(parent, node, ref);
+      return;
+    }
+    const nextSibling = ref || null;
+    const before = () => nextSibling ? nextSibling.previousSibling : parent.lastChild;
+    let previousSibling = before();
+    while (previousSibling && nodes.includes(previousSibling)) previousSibling = previousSibling.previousSibling;
+    if (nodes.length > 1) takeOut(nodes, parent);
+    for (const node of nodes) insertNode(parent, node, ref, true);
+    mutated(parent, "childList", { addedNodes: nodes, previousSibling, nextSibling });
+  }
+  // Nodes that come together leave where they are first.
+  function takeOut(nodes, parent) {
+    for (const node of nodes) {
+      if (node.contains(parent)) throw new DOMException("The new child element contains the parent.", "HierarchyRequestError");
+    }
+    for (const node of nodes) removeNode(node);
+  }
+  // What `append` and the like are given, as the nodes to insert.
+  function nodesOf(given) {
+    const nodes = [];
+    for (let node of given) {
+      node = toNode(node);
+      if (node instanceof DocumentFragment) for (const id of childIds(node)) nodes.push(wrap(id));
+      else {
+        const at = nodes.indexOf(node);
+        if (at >= 0) nodes.splice(at, 1);
+        nodes.push(node);
+      }
+    }
+    return nodes;
+  }
+  function replaceAll(parent, given) {
+    const nodes = nodesOf(given), removedNodes = childIds(parent).map(wrap);
+    for (const node of nodes) {
+      if (node.contains(parent)) throw new DOMException("The new child element contains the parent.", "HierarchyRequestError");
+    }
+    for (const node of removedNodes) if (H.parent(node[ID]) === parent[ID]) removeNode(node, true);
+    for (const node of nodes) insertNode(parent, node, null, true);
+    if (removedNodes.length > 0 || nodes.length > 0) mutated(parent, "childList", { addedNodes: nodes, removedNodes });
+  }
+  // (`isPart`: of a change that is recorded as a whole.)
+  function insertNode(parent, node, ref, isPart) {
     const pid = parent[ID];
     if (node instanceof DocumentFragment) {
       const kids = childIds(node).map(wrap);
-      for (const k of kids) insertNode(parent, k, ref);
+      if (isPart) for (const k of kids) insertNode(parent, k, ref, true);
+      else insertNodes(parent, kids, ref);
       return node;
     }
     const cid = idOf(node);
@@ -1090,10 +1221,14 @@
     }
     const oldParent = H.parent(cid);
     const leaving = ceDefinitions.size && H.connected(cid) ? customIn(cid) : null;
-    if (oldParent >= 0) mutated(wrap(oldParent), "childList", { removedNodes: [node] });
+    if (oldParent >= 0 && observers.length > 0) {
+      mutated(wrap(oldParent), "childList", { removedNodes: [node], previousSibling: node.previousSibling, nextSibling: node.nextSibling });
+    }
     H.insert(pid, cid, ref ? ref[ID] : -1);
     if (leaving) disconnected(leaving);
-    mutated(parent, "childList", { addedNodes: [node], nextSibling: ref || null });
+    if (!isPart && observers.length > 0) {
+      mutated(parent, "childList", { addedNodes: [node], previousSibling: node.previousSibling, nextSibling: ref || null });
+    }
     if (H.connected(cid)) {
       repin(cid);
       if (ceDefinitions.size) connectCustom(cid);
@@ -1102,14 +1237,15 @@
     return node;
   }
 
-  function removeNode(node) {
+  function removeNode(node, isPart) {
     const id = node[ID];
     const p = H.parent(id);
     if (p < 0) return node;
     const parent = wrap(p);
     const leaving = ceDefinitions.size && H.connected(id) ? customIn(id) : null;
+    const record = isPart || observers.length === 0 ? null : { removedNodes: [node], previousSibling: node.previousSibling, nextSibling: node.nextSibling };
     H.remove(id);
-    mutated(parent, "childList", { removedNodes: [node] });
+    if (record) mutated(parent, "childList", record);
     if (leaving) disconnected(leaving);
     repin(id);
     return node;
@@ -1139,7 +1275,7 @@
     }
     get parentNode() { return wrap(H.parent(this[ID])); }
     get parentElement() { const p = H.parent(this[ID]); return p >= 0 && H.kind(p) === 1 ? wrap(p) : null; }
-    get childNodes() { return nodeList(childIds(this)); }
+    get childNodes() { return kept(this, CHILD_NODES, () => liveList(NodeListKind, true, () => childIds(this).map(wrap))); }
     get firstChild() { const c = childIds(this); return c.length ? wrap(c[0]) : null; }
     get lastChild() { const c = childIds(this); return c.length ? wrap(c[c.length - 1]) : null; }
     get nextSibling() {
@@ -1177,7 +1313,7 @@
       } else {
         H.setText(this[ID], text);
       }
-      if (removed) mutated(this, "childList", { removedNodes: removed, addedNodes: this.childNodes });
+      if (removed) mutated(this, "childList", { removedNodes: removed, addedNodes: childIds(this).map(wrap) });
       repinRemoved(removedIds);
     }
     get nodeValue() { return hasData(H.kind(this[ID])) ? H.text(this[ID]) : null; }
@@ -1198,8 +1334,18 @@
       if (kind === 9 || kind === (isInDocument ? 3 : 10)) throw new DOMException("This node cannot be inserted here.", "HierarchyRequestError");
       let next = H.next(old[ID]);
       if (next === n[ID]) next = H.next(next);
-      removeNode(old);
-      insertNode(this, n, H.parent(next) === this[ID] ? wrap(next) : null);
+      const nextSibling = next < 0 ? null : wrap(next);
+      if (observers.length === 0) {
+        removeNode(old);
+        insertNode(this, n, H.parent(next) === this[ID] ? nextSibling : null);
+        return old;
+      }
+      let previousSibling = old.previousSibling;
+      if (previousSibling === n) previousSibling = n.previousSibling;
+      const addedNodes = nodesOf([n]);
+      removeNode(old, true);
+      for (const node of addedNodes) insertNode(this, node, H.parent(next) === this[ID] ? nextSibling : null, true);
+      mutated(this, "childList", { addedNodes, removedNodes: [old], previousSibling, nextSibling });
       return old;
     }
     contains(o) {
@@ -1309,9 +1455,42 @@
 
   const ChildNodeMethods = {
     remove() { removeNode(this); },
-    before(...nodes) { const p = this.parentNode; if (p) for (const n of nodes) p.insertBefore(toNode(n), this); },
-    after(...nodes) { const p = this.parentNode; if (!p) return; const next = this.nextSibling; for (const n of nodes) p.insertBefore(toNode(n), next); },
-    replaceWith(...nodes) { const p = this.parentNode; if (!p) return; const next = this.nextSibling; removeNode(this); for (const n of nodes) p.insertBefore(toNode(n), next); },
+    before(...nodes) {
+      const p = this.parentNode;
+      if (!p) return;
+      let previous = this.previousSibling;
+      while (previous && nodes.includes(previous)) previous = previous.previousSibling;
+      nodes = nodesOf(nodes);
+      let next = previous ? previous.nextSibling : p.firstChild;
+      while (next && nodes.includes(next)) next = next.nextSibling;
+      insertNodes(p, nodes, next);
+    },
+    after(...nodes) {
+      const p = this.parentNode;
+      if (!p) return;
+      let next = this.nextSibling;
+      while (next && nodes.includes(next)) next = next.nextSibling;
+      insertNodes(p, nodesOf(nodes), next);
+    },
+    replaceWith(...nodes) {
+      const p = this.parentNode;
+      if (!p) return;
+      let next = this.nextSibling;
+      while (next && nodes.includes(next)) next = next.nextSibling;
+      nodes = nodesOf(nodes);
+      if (nodes.includes(this)) { insertNodes(p, nodes, next); return; }
+      if (nodes.length === 1) { p.replaceChild(nodes[0], this); return; }
+      if (observers.length === 0 || nodes.length === 0) {
+        removeNode(this);
+        insertNodes(p, nodes, next);
+        return;
+      }
+      takeOut(nodes, p);
+      const previousSibling = this.previousSibling;
+      removeNode(this, true);
+      for (const node of nodes) insertNode(p, node, next, true);
+      mutated(p, "childList", { addedNodes: nodes, removedNodes: [this], previousSibling, nextSibling: next });
+    },
   };
 
   function checkedOffset(node, offset) {
@@ -1624,7 +1803,13 @@
   }
 
   function htmlFragmentInto(el, html) {
-    H.setInner(el[ID], String(html));
+    html = String(html);
+    H.setInner(el[ID], html);
+    imagesCame(el, html);
+  }
+  // `html` was parsed into `root`: its images may have attributes that listen for their load.
+  function imagesCame(root, html) {
+    if (/\bon(?:load|error)\b/i.test(html)) later(() => expectImagesIn(root[ID]), 0);
   }
   // The fragment that `html` parses to as what is in `context` (as in a `body` when that is
   // no element, or the root). Its scripts never run, unless `runs`.
@@ -1638,6 +1823,7 @@
     const from = contents < 0 ? holder : contents;
     if (!runs) markScriptsStarted(from);
     const fragment = G.document.createDocumentFragment();
+    if (/\bon(?:load|error)\b/i.test(html)) expectImagesIn(from);
     for (const c of H.children(from)) H.insert(fragment[ID], c, -1);
     H.release(holder);
     return fragment;
@@ -1669,13 +1855,39 @@
     if (this === G) return;
     if (isSet) listen(this);
     else if (!hasHandlers(this)) pinned.delete(this);
+    if (isSet && (type === "load" || type === "error") && this.localName === "img") expectImage(this);
   }
   // The attribute `on<type>` of node `id` was set or removed: that sets its handler, too.
+  // `src`, `srcset` or `open` of an element was set (`is`) or removed, which it had before or not.
+  function watchedAttribute(id, name, was, is) {
+    const tag = H.tag(id);
+    if (name !== "open") { if (tag === "img") imageChanged(id); return; }
+    if (tag !== "details" || was === is) return;
+    tellDetails(wrap(id), is);
+    if (is) closeGroup(id);
+  }
+  // `toggle` comes for those that the markup has open, too: as if they opened at first.
+  const toldDetails = new WeakSet();
+  function tellDetails(el, isOpen) {
+    const isFirst = !isOpen && readyState === "loading" && !toldDetails.has(el);
+    toldDetails.add(el);
+    if (isFirst) topLayer().tellToggle(el, true);
+    topLayer().tellToggle(el, isOpen);
+  }
+  // Of those with a name, one `<details>` is open.
+  function closeGroup(id) {
+    const name = H.getAttr(id, "name");
+    if (!name) return;
+    for (const other of H.qsa(wrap(id).getRootNode()[ID], "details[open]")) {
+      if (other !== id && H.getAttr(other, "name") === name) H.removeAttr(other, "open");
+    }
+  }
   function handlerAttribute(id, type, isSet) {
     const ofWindow = WINDOW_EVENTS.has(type) && H.tag(id) === "body";
     const node = ofWindow ? G : cached(id);
     if (node && node[HS] && node[HS].delete(type) && node !== G && !hasHandlers(node)) pinned.delete(node);
     H.handler(ofWindow ? -2 : id, type, isSet ? true : null);
+    if (isSet && (type === "load" || type === "error") && H.tag(id) === "img") expectImage(wrap(id));
   }
   // `target.on<type>` for each of `types`. The bindings define them natively (one getter and
   // setter per type, calling these).
@@ -1737,13 +1949,13 @@
         const colon = namespaceURI === null ? -1 : name.indexOf(":");
         list.push({ __proto__: AttrKind, nodeType: 2, name, localName: name.slice(colon + 1), nodeName: name, value: all[i + 2], namespaceURI, prefix: colon < 0 ? null : name.slice(0, colon), specified: true, ownerElement: el });
       }
-      return Object.setPrototypeOf(list, AttributesKind);
+      return fixedList(AttributesKind, list, attributeOf);
     }
     hasAttributes() { return H.attrNames(this[ID]).length > 0; }
     getAttributeNames() { return H.attrNames(this[ID]); }
     getAttribute(k) { const v = H.getAttr(this[ID], String(k)); return v === undefined ? null : v; }
     getAttributeNS(ns, k) { return attributeNS(this[ID], ns, k, 2); }
-    getAttributeNode(k) { k = String(k); return this.hasAttribute(k) ? this.attributes.find((at) => at.name === k || at.name === k.toLowerCase()) : null; }
+    getAttributeNode(k) { k = String(k); return this.hasAttribute(k) ? find(this.attributes, (at) => at.name === k || at.name === k.toLowerCase()) : null; }
     hasAttribute(k) { return H.getAttr(this[ID], String(k)) !== undefined; }
     hasAttributeNS(ns, k) { return attributeNS(this[ID], ns, k, 0) !== null; }
     setAttribute(k, v) {
@@ -1785,20 +1997,28 @@
       if (!want && has) this.removeAttribute(k);
       return want;
     }
-    get children() { return collection(childIds(this).filter((c) => H.kind(c) === 1)); }
-    get childElementCount() { return this.children.length; }
-    get firstElementChild() { return this.children[0] || null; }
-    get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
+    get children() { return childrenOf(this); }
+    get childElementCount() { return elementIds(this).length; }
+    get firstElementChild() { return edgeElement(this, false); }
+    get lastElementChild() { return edgeElement(this, true); }
     get nextElementSibling() { return nextElement(this, 1); }
     get previousElementSibling() { return nextElement(this, -1); }
-    append(...nodes) { for (const n of nodes) this.appendChild(toNode(n)); }
-    prepend(...nodes) { const first = this.firstChild; for (const n of nodes) this.insertBefore(toNode(n), first); }
-    replaceChildren(...nodes) { for (const c of this.childNodes) removeNode(c); this.append(...nodes); }
+    append(...nodes) {
+      if (nodes.length === 1) this.appendChild(toNode(nodes[0]));
+      else insertNodes(this, nodesOf(nodes), null);
+    }
+    prepend(...nodes) {
+      nodes = nodesOf(nodes);
+      let first = this.firstChild;
+      while (first && nodes.includes(first)) first = first.nextSibling;
+      insertNodes(this, nodes, first);
+    }
+    replaceChildren(...nodes) { replaceAll(this, nodes); }
     querySelectorAll(sel) { return nodeList(H.qsa(this[ID], String(sel))); }
     querySelector(sel) { const id = H.qs(this[ID], String(sel)); return id < 0 ? null : wrap(id); }
     getElementsByTagName(t) { return elementsByTagName(this[ID], String(t)); }
     getElementsByTagNameNS(ns, t) { return elementsByTagNameNS(this[ID], ns, String(t)); }
-    getElementsByClassName(c) { return collection(H.qsa(this[ID], String(c).trim().split(/\s+/).map((x) => "." + x).join(""))); }
+    getElementsByClassName(c) { return elementsByClassName(this[ID], String(c)); }
     matches(sel) { return H.matches(this[ID], String(sel)); }
     webkitMatchesSelector(sel) { return this.matches(sel); }
     closest(sel) { for (let el = this; el; el = el.parentElement) if (el.matches(sel)) return el; return null; }
@@ -1817,7 +2037,7 @@
       const removed = observers.length ? removedIds.map(wrap) : null;
       htmlFragmentInto(this, text);
       markScriptsStarted(into[ID]);
-      if (removed) mutated(into, "childList", { removedNodes: removed, addedNodes: into.childNodes });
+      if (removed) mutated(into, "childList", { removedNodes: removed, addedNodes: childIds(into).map(wrap) });
       repinRemoved(removedIds);
     }
     getHTML() { return this.innerHTML; }
@@ -1897,8 +2117,11 @@
       if (!init || (init.mode !== "open" && init.mode !== "closed")) {
         throw new TypeError("attachShadow needs a mode of open or closed");
       }
-      const id = H.attachShadow(this[ID], init.mode);
-      return shadowRoots.get(id) || declaredShadowRoot(id, this);
+      const manual = init.slotAssignment === "manual";
+      const id = H.attachShadow(this[ID], init.mode, manual);
+      const root = shadowRoots.get(id) || declaredShadowRoot(id, this);
+      if (manual) Object.defineProperty(root, "slotAssignment", { value: "manual", configurable: true });
+      return root;
     }
     get shadowRoot() {
       const id = H.shadowRoot(this[ID]);
@@ -2226,7 +2449,7 @@
     get label() { return this.getAttribute("label") || this.text; }
     get selected() {
       const sel = this.closest("select");
-      return sel ? sel.selectedOptions.includes(this) : this.hasAttribute("selected");
+      return sel ? selectedOf(sel).includes(this) : this.hasAttribute("selected");
     }
     set selected(v) {
       const sel = this.closest("select");
@@ -2234,7 +2457,7 @@
       this.toggleAttribute("selected", !!v);
     }
     get defaultSelected() { return this.hasAttribute("selected"); }
-    get index() { const sel = this.closest("select"); return sel ? sel.options.indexOf(this) : 0; }
+    get index() { const sel = this.closest("select"); return sel ? optionsOf(sel).indexOf(this) : 0; }
     get form() { const sel = this.closest("select"); return sel ? sel.form : null; }
   }
   reflectBool(HTMLOptionElement, ["disabled"]);
@@ -2247,32 +2470,51 @@
     return o;
   };
 
+  // ---------- the options of a list ----------
+  const OPTIONS = Symbol("options"), SELECTED = Symbol("selected"), OWNER = Symbol("owner");
+  const optionsOf = (select) => H.qsa(select[ID], "option").map(wrap);
+  function selectedOf(select) {
+    const all = optionsOf(select);
+    const chosen = all.filter((option) => option.hasAttribute("selected"));
+    if (select.multiple) return chosen;
+    if (chosen.length) return [chosen[chosen.length - 1]];
+    return all.length && !select.hasAttribute("size") ? [all[0]] : [];
+  }
+  function setOptionCount(select, count) {
+    count >>>= 0;
+    const all = optionsOf(select);
+    for (let i = all.length; i > count; i--) removeNode(all[i - 1]);
+    for (let i = all.length; i < count && i < 100000; i++) select.append(G.document.createElement("option"));
+  }
+  const OptionsKind = listKind("HTMLOptionsCollection", CollectionKind, {
+    add(option, before) { this[OWNER].add(option, before); },
+    remove(index) { this[OWNER].remove(index); },
+  });
+  Object.defineProperties(OptionsKind, {
+    length: { get() { return optionsOf(this[OWNER]).length; }, set(count) { setOptionCount(this[OWNER], count); }, enumerable: true, configurable: true },
+    selectedIndex: { get() { return this[OWNER].selectedIndex; }, set(index) { this[OWNER].selectedIndex = index; }, enumerable: true, configurable: true },
+  });
+
   class HTMLSelectElement extends HTMLElement {
     get options() {
-      const list = collection(H.qsa(this[ID], "option"));
-      const self = this;
-      Object.defineProperty(list, "selectedIndex", { get: () => self.selectedIndex, set: (v) => { self.selectedIndex = v; } });
-      list.add = (o, before) => self.add(o, before);
-      list.remove = (i) => self.remove(i);
-      return list;
+      return kept(this, OPTIONS, () => {
+        const list = liveList(OptionsKind, true, () => optionsOf(this), nameOf);
+        Object.defineProperty(list, OWNER, { value: this });
+        return list;
+      });
     }
-    get length() { return this.options.length; }
-    get selectedOptions() {
-      const opts = this.options;
-      const chosen = opts.filter((o) => o.hasAttribute("selected"));
-      if (this.multiple) return chosen;
-      if (chosen.length) return [chosen[chosen.length - 1]];
-      return opts.length && !this.hasAttribute("size") ? [opts[0]] : [];
-    }
-    get selectedIndex() { const s = this.selectedOptions[0]; return s ? this.options.indexOf(s) : -1; }
+    get length() { return optionsOf(this).length; }
+    set length(length) { setOptionCount(this, length); }
+    get selectedOptions() { return kept(this, SELECTED, () => liveList(CollectionKind, false, () => selectedOf(this), nameOf)); }
+    get selectedIndex() { const s = selectedOf(this)[0]; return s ? optionsOf(this).indexOf(s) : -1; }
     set selectedIndex(i) {
-      const opts = this.options;
+      const opts = optionsOf(this);
       for (const o of opts) o.removeAttribute("selected");
       if (opts[i]) opts[i].setAttribute("selected", "");
     }
-    get value() { const s = this.selectedOptions[0]; return s ? s.value : ""; }
+    get value() { const s = selectedOf(this)[0]; return s ? s.value : ""; }
     set value(v) {
-      const opts = this.options;
+      const opts = optionsOf(this);
       const hit = opts.find((o) => o.value === String(v));
       for (const o of opts) o.removeAttribute("selected");
       if (hit) hit.setAttribute("selected", "");
@@ -2280,8 +2522,9 @@
     get type() { return this.multiple ? "select-multiple" : "select-one"; }
     get form() { return formOf(this); }
     get labels() { return labelsOf(this); }
-    item(i) { return this.options[i] || null; }
-    namedItem(n) { return this.options.find((o) => o.id === n || o.getAttribute("name") === n) || null; }
+    item(i) { return this.options.item(i); }
+    namedItem(n) { return this.options.namedItem(n); }
+    [Symbol.iterator]() { return this.options[Symbol.iterator](); }
     add(o, before) { if (typeof before === "number") before = this.options[before]; this.insertBefore(o, before || null); }
     remove(i) { if (i === undefined) { removeNode(this); return; } const o = this.options[i]; if (o) removeNode(o); }
     checkValidity() { return true; }
@@ -2316,15 +2559,40 @@
   reflectUrl(HTMLButtonElement, ["formAction"]);
   htmlClass("button", HTMLButtonElement);
 
+  // ---------- the controls of a form ----------
+  const CONTROLS = Symbol("controls");
+  const ControlsKind = listKind("HTMLFormControlsCollection", CollectionKind, {
+    // One control, or the list of those that share the name (radio buttons).
+    namedItem(name) {
+      name = String(name);
+      if (name === "") return null;
+      const found = AP.filter.call(this, (el) => el.id === name || el.getAttribute("name") === name);
+      if (found.length < 2) return found.length === 0 ? null : found[0];
+      return fixedList(RadioListKind, found);
+    },
+  });
+  const isRadio = (el) => el.localName === "input" && el.type === "radio";
+  const RadioListKind = listKind("RadioNodeList", NodeListKind, {});
+  Object.defineProperty(RadioListKind, "value", {
+    get() { const on = find(this, (el) => isRadio(el) && el.checked); return on === null ? "" : on.value; },
+    set(value) { const on = find(this, (el) => isRadio(el) && el.value === String(value)); if (on !== null) on.checked = true; },
+    enumerable: true, configurable: true,
+  });
+  const controlsOf = (form) => H.qsa(H.connected(form[ID]) ? G.document[ID] : form[ID], "button, fieldset, input, object, output, select, textarea").map(wrap)
+    .filter((el) => formOf(el) === form && !(el.localName === "input" && el.type === "image"));
+  // `form.email` is the control with that name.
+  const FormNames = new Proxy(Object.create(HTMLElement.prototype), {
+    get(_, key, form) {
+      if (typeof key !== "string" || key in HTMLElement.prototype) return Reflect.get(HTMLElement.prototype, key, form);
+      if (form === null || typeof form !== "object" || form[ID] === undefined) return undefined;
+      const found = form.elements.namedItem(key);
+      return found === null ? undefined : found;
+    },
+  });
   class HTMLFormElement extends HTMLElement {
-    get elements() {
-      const self = this;
-      const list = collection(H.qsa(G.document[ID], "input, select, textarea, button").filter((id) => wrap(id).form === self));
-      list.namedItem = (n) => list.find((e) => e.getAttribute("name") === n || e.id === n) || null;
-      for (const e of list) { const n = e.getAttribute("name") || e.id; if (n && !(n in list)) list[n] = e; }
-      return list;
-    }
+    get elements() { return kept(this, CONTROLS, () => liveList(ControlsKind, false, () => controlsOf(this), nameOf)); }
     get length() { return this.elements.length; }
+    [Symbol.iterator]() { return this.elements[Symbol.iterator](); }
     get method() { const m = (this.getAttribute("method") || "get").toLowerCase(); return m === "post" || m === "dialog" ? m : "get"; }
     set method(v) { this.setAttribute("method", v); }
     get action() { const a = this.getAttribute("action"); return a === null ? H.resolve("") : H.resolve(a); }
@@ -2339,7 +2607,7 @@
         if (el.localName === "textarea") el.removeAttribute("value");
       }
     }
-    checkValidity() { return this.elements.every((e) => !e.checkValidity || e.checkValidity()); }
+    checkValidity() { return controlsOf(this).every((e) => !e.checkValidity || e.checkValidity()); }
     reportValidity() { return this.checkValidity(); }
   }
   reflect(HTMLFormElement, ["name", "target", "enctype"]);
@@ -2350,6 +2618,7 @@
     acceptCharset: { get() { return this.getAttribute("accept-charset") || ""; }, set(v) { this.setAttribute("accept-charset", v); }, enumerable: true, configurable: true },
   });
   tokenLists(HTMLFormElement, { relList: "rel" });
+  Object.setPrototypeOf(HTMLFormElement.prototype, FormNames);
   htmlClass("form", HTMLFormElement);
 
   function submitForm(form, submitter) {
@@ -2398,10 +2667,11 @@
 
   class HTMLImageElement extends HTMLElement {
     get src() { const s = this.getAttribute("src"); return s === null ? "" : H.resolve(s); }
-    set src(v) { this.setAttribute("src", v); this._image = undefined; scheduleImageLoad(this); }
+    set src(v) { this.setAttribute("src", v); }
+    get currentSrc() { const s = H.imageSource(this[ID]); return s === undefined || s === null ? "" : H.resolve(s); }
     _decoded() {
       if (this._image === undefined) {
-        const s = this.getAttribute("src");
+        const s = H.imageSource(this[ID]);
         if (s && !H.imageReady(s)) {
           if (this._awaits !== s) scheduleImageLoad(this);
           return null;
@@ -2412,13 +2682,13 @@
     }
     get complete() {
       if (this._image !== undefined) return true;
-      const s = this.getAttribute("src");
+      const s = H.imageSource(this[ID]);
       if (!s || H.imageReady(s)) return true;
       if (this._awaits !== s) scheduleImageLoad(this);
       return false;
     }
-    get naturalWidth() { const i = this._decoded(); return i ? i[1] : 0; }
-    get naturalHeight() { const i = this._decoded(); return i ? i[2] : 0; }
+    get naturalWidth() { const i = this._decoded(); return i ? Math.round(i[1] / H.imageDensity(this[ID])) : 0; }
+    get naturalHeight() { const i = this._decoded(); return i ? Math.round(i[2] / H.imageDensity(this[ID])) : 0; }
     get width() { const a = this.getAttribute("width"); return a !== null ? parseInt(a, 10) || 0 : this.naturalWidth; }
     set width(v) { this.setAttribute("width", v); }
     get height() { const a = this.getAttribute("height"); return a !== null ? parseInt(a, 10) || 0 : this.naturalHeight; }
@@ -2437,18 +2707,64 @@
   const waitingImages = [];
   // Calls `done` with whether the image can be shown, once that is known, unless it was given
   // another source by then.
+  let readyImages = [];
+  function tellReadyImages() {
+    const all = readyImages;
+    readyImages = [];
+    for (const tell of all) tell();
+  }
   function whenImage(img, done) {
-    const src = img.getAttribute("src");
-    const tell = () => { if (img.getAttribute("src") === src) done(!!img._decoded()); };
-    if (!src || H.imageReady(src)) later(tell, 0);
+    const src = H.imageSource(img[ID]);
+    const tell = () => { if (H.imageSource(img[ID]) === src) done(!!img._decoded()); };
+    if (!src || H.imageReady(src)) { if (readyImages.push(tell) === 1) later(tellReadyImages, 0); }
     else H.imagesWaiting(waitingImages.push({ src, tell }));
   }
   function scheduleImageLoad(img) {
-    img._awaits = img.getAttribute("src");
+    img._awaits = H.imageSource(img[ID]);
     whenImage(img, (ok) => {
+      img._told = img._awaits;
       img._awaits = undefined;
       fire(img, new Event(ok ? "load" : "error"));
     });
+  }
+  // Something listens for the load of an image. (Others load when they are laid out, and nobody
+  // hears of it.)
+  let nearImages = null;
+  function expectImage(img) {
+    const src = H.imageSource(img[ID]);
+    if (!src || img._awaits === src || img._told === src) return;
+    // (It is late for what was there before.)
+    if (readyState === "complete" && H.connected(img[ID]) && H.imageKnown(src)) return;
+    if (H.connected(img[ID]) && !H.imageKnown(src) && lower(img.getAttribute("loading")) === "lazy") {
+      if (nearImages === null) {
+        nearImages = new G.IntersectionObserver((entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            nearImages.unobserve(entry.target);
+            if (entry.target._told === undefined) scheduleImageLoad(entry.target);
+          }
+        }, { rootMargin: "1250px" });
+      }
+      nearImages.observe(img);
+      return;
+    }
+    scheduleImageLoad(img);
+  }
+  const lower = (text) => text === null ? "" : text.trim().toLowerCase();
+  const expectsImage = (id) => H.getAttr(id, "onload") !== undefined || H.getAttr(id, "onerror") !== undefined;
+  // The images in `root` whose attributes listen for their load.
+  function expectImagesIn(root) {
+    if (H.kind(root) < 0) return;
+    for (const id of H.qsa(root, "img[onload], img[onerror]")) expectImage(wrap(id));
+  }
+  // An image was given another source.
+  function imageChanged(id) {
+    const img = cached(id) || (expectsImage(id) ? wrap(id) : null);
+    if (!img) return;
+    img._image = img._told = img._awaits = undefined;
+    if (!H.imageSource(id)) return;
+    if (!H.connected(id)) scheduleImageLoad(img);
+    else if (expectsImage(id) || hasHandlers(img)) expectImage(img);
   }
   G.Image = function (w, h) {
     const img = G.document.createElement("img");
@@ -2583,7 +2899,7 @@
   class HTMLParagraphElement extends HTMLElement {}
   htmlClass("p", HTMLParagraphElement);
   let tablesModule = null;
-  const tables = () => tablesModule || (tablesModule = H.module("tables")(H, { ID, DOMException, nodeList: collection, wrap }));
+  const tables = () => tablesModule || (tablesModule = H.module("tables")(H, { ID, DOMException, collection, wrap }));
   class HTMLTableElement extends HTMLElement {
     get rows() { return tables().rows(this); }
     insertRow(index) { return tables().insertRow(this, index); }
@@ -2862,6 +3178,12 @@
   class HTMLDirectoryElement extends HTMLElement {}
   htmlClass("dir", HTMLDirectoryElement);
   class HTMLSlotElement extends HTMLElement {
+    assign(...nodes) {
+      for (const node of nodes) {
+        if (!(node instanceof Element) && !(node instanceof Text)) throw new TypeError("Failed to execute 'assign' on 'HTMLSlotElement': parameter 1 is not of type 'Node'.");
+      }
+      H.slotAssign(this[ID], nodes.map(idOf));
+    }
     assignedNodes(options) { return H.assignedNodes(this[ID], !!(options && options.flatten)).map(wrap); }
     assignedElements(options) { return this.assignedNodes(options).filter((node) => node.nodeType === 1); }
   }
@@ -3066,16 +3388,24 @@
     }
     get nodeType() { return 11; }
     get nodeName() { return "#document-fragment"; }
-    get children() { return collection(childIds(this).filter((c) => H.kind(c) === 1)); }
-    get childElementCount() { return this.children.length; }
-    get firstElementChild() { return this.children[0] || null; }
-    get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
+    get children() { return childrenOf(this); }
+    get childElementCount() { return elementIds(this).length; }
+    get firstElementChild() { return edgeElement(this, false); }
+    get lastElementChild() { return edgeElement(this, true); }
     querySelectorAll(sel) { return nodeList(H.qsa(this[ID], String(sel))); }
     querySelector(sel) { const id = H.qs(this[ID], String(sel)); return id < 0 ? null : wrap(id); }
     getElementById(id) { return this.querySelector("#" + CSS.escape(id)); }
-    append(...nodes) { for (const n of nodes) this.appendChild(toNode(n)); }
-    prepend(...nodes) { const first = this.firstChild; for (const n of nodes) this.insertBefore(toNode(n), first); }
-    replaceChildren(...nodes) { for (const c of this.childNodes) removeNode(c); this.append(...nodes); }
+    append(...nodes) {
+      if (nodes.length === 1) this.appendChild(toNode(nodes[0]));
+      else insertNodes(this, nodesOf(nodes), null);
+    }
+    prepend(...nodes) {
+      nodes = nodesOf(nodes);
+      let first = this.firstChild;
+      while (first && nodes.includes(first)) first = first.nextSibling;
+      insertNodes(this, nodes, first);
+    }
+    replaceChildren(...nodes) { replaceAll(this, nodes); }
   }
 
   // Constructable stylesheets: their text is what a shadow root adopts.
@@ -3139,14 +3469,19 @@
     return id < 0 ? null : wrap(id);
   }
   // (A name with a prefix is no selector, and XML has names in other cases.)
-  function elementsByTagName(root, name) {
-    if (name === "*" || (!hasXml && /^[\w-]+$/.test(name))) return collection(H.qsa(root, name));
+  function elementsByClassName(root, names) {
+    const selector = names.trim().split(/\s+/).map((name) => name && "." + G.CSS.escape(name)).join("");
+    return collection(() => selector ? H.qsa(root, selector) : [], false);
+  }
+  const elementsByTagName = (root, name) => collection(() => tagged(root, name));
+  function tagged(root, name) {
+    if (name === "*" || (!hasXml && /^[\w-]+$/.test(name))) return H.qsa(root, name);
     const lower = isXml(root) ? name : name.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
-    return collection(H.qsa(root, "*").filter((id) => qualifiedName(id) === (H.ns(id) === XHTML ? lower : name)));
+    return H.qsa(root, "*").filter((id) => qualifiedName(id) === (H.ns(id) === XHTML ? lower : name));
   }
   function elementsByTagNameNS(root, ns, name) {
     ns = ns === null || ns === undefined ? "" : String(ns);
-    return collection(H.qsa(root, "*").filter((id) => (ns === "*" || H.ns(id) === ns) && (name === "*" || H.tag(id) === name)));
+    return collection(() => H.qsa(root, "*").filter((id) => (ns === "*" || H.ns(id) === ns) && (name === "*" || H.tag(id) === name)));
   }
   // A node just made belongs to the page's document: have it belong to `document`.
   function madeIn(document, id) {
@@ -3154,6 +3489,13 @@
     return wrap(id);
   }
 
+  // The elements in a document for a selector, in a list that it has.
+  const LISTS = Symbol("lists");
+  function elementsIn(document, selector, structure) {
+    const lists = kept(document, LISTS, () => new Map());
+    if (!lists.has(selector)) lists.set(selector, collection(() => H.qsa(document[ID], selector), structure));
+    return lists.get(selector);
+  }
   class Document extends Node {
     constructor(id) {
       if (typeof id === "number") { super(id); return; }
@@ -3180,10 +3522,10 @@
     get title() { const t = firstTag(this, "title"); return t ? t.textContent.replace(/\s+/g, " ").trim() : ""; }
     set title(v) { let t = firstTag(this, "title"); if (!t) { const h = this.head; if (!h) return; t = this.createElement("title"); h.appendChild(t); } t.textContent = v; }
     get readyState() { return this === G.document ? readyState : "complete"; }
-    get children() { return collection(childIds(this).filter((c) => H.kind(c) === 1)); }
-    get childElementCount() { return this.children.length; }
-    get firstElementChild() { return this.children[0] || null; }
-    get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
+    get children() { return childrenOf(this); }
+    get childElementCount() { return elementIds(this).length; }
+    get firstElementChild() { return edgeElement(this, false); }
+    get lastElementChild() { return edgeElement(this, true); }
     get defaultView() { return this === G.document && !H.frameClosed() ? G : null; }
     get compatMode() { return this === G.document ? "CSS1Compat" : H.names(this[ID])[0]; }
     get characterSet() { return "UTF-8"; }
@@ -3207,10 +3549,12 @@
     get scrollingElement() { return this.documentElement; }
     get styleSheets() { return []; }
     get fonts() { return FONTS; }
-    get forms() { return collection(H.qsa(this[ID], "form")); }
-    get images() { return collection(H.qsa(this[ID], "img")); }
-    get links() { return collection(H.qsa(this[ID], "a[href]")); }
-    get scripts() { return collection(H.qsa(this[ID], "script")); }
+    get forms() { return elementsIn(this, "form", true); }
+    get images() { return elementsIn(this, "img", true); }
+    get links() { return elementsIn(this, "a[href], area[href]", false); }
+    get scripts() { return elementsIn(this, "script", true); }
+    get embeds() { return elementsIn(this, "embed", true); }
+    get anchors() { return elementsIn(this, "a[name]", false); }
     get dir() { const d = this.documentElement; return d ? d.getAttribute("dir") || "" : ""; }
     static parseHTMLUnsafe(html) { return documents().parseHTMLUnsafe(html); }
     hasFocus() { return this === G.document; }
@@ -3268,16 +3612,27 @@
     querySelector(sel) { const id = H.qs(this[ID], String(sel)); return id < 0 ? null : wrap(id); }
     getElementsByTagName(t) { return elementsByTagName(this[ID], String(t)); }
     getElementsByTagNameNS(ns, t) { return elementsByTagNameNS(this[ID], ns, String(t)); }
-    getElementsByClassName(c) { return collection(H.qsa(this[ID], String(c).trim().split(/\s+/).map((x) => "." + x).join(""))); }
-    getElementsByName(n) { return nodeList(H.qsa(this[ID], "[name]").filter((id) => H.getAttr(id, "name") === n)); }
+    getElementsByClassName(c) { return elementsByClassName(this[ID], String(c)); }
+    getElementsByName(n) {
+      n = String(n);
+      return liveList(NodeListKind, false, () => H.qsa(this[ID], "[name]").filter((id) => H.getAttr(id, "name") === n).map(wrap));
+    }
     elementFromPoint(x, y) { const v = viewport(); const id = y < 0 ? -1 : H.hitTest(x / v.cw, H.shownY(y + viewTop()) / v.ch); return id >= 0 ? wrap(id) : null; }
     elementsFromPoint(x, y) { const e = this.elementFromPoint(x, y); const out = []; for (let el = e; el; el = el.parentElement) out.push(el); return out; }
     getSelection() { return G.getSelection(); }
     execCommand() { return false; }
     queryCommandSupported() { return false; }
-    append(...nodes) { for (const n of nodes) this.appendChild(toNode(n)); }
-    prepend(...nodes) { const first = this.firstChild; for (const n of nodes) this.insertBefore(toNode(n), first); }
-    replaceChildren(...nodes) { for (const c of this.childNodes) removeNode(c); this.append(...nodes); }
+    append(...nodes) {
+      if (nodes.length === 1) this.appendChild(toNode(nodes[0]));
+      else insertNodes(this, nodesOf(nodes), null);
+    }
+    prepend(...nodes) {
+      nodes = nodesOf(nodes);
+      let first = this.firstChild;
+      while (first && nodes.includes(first)) first = first.nextSibling;
+      insertNodes(this, nodes, first);
+    }
+    replaceChildren(...nodes) { replaceAll(this, nodes); }
     open() { return this; }
     close() {}
     // Scripts written after parsing run, unlike those of innerHTML.
@@ -3290,7 +3645,7 @@
       if (!b) return;
       const holder = this.createElement("div");
       htmlFragmentInto(holder, html);
-      for (const c of holder.childNodes) b.appendChild(c);
+      for (const id of childIds(holder)) b.appendChild(wrap(id));
     }
   }
   const FONTS = {
@@ -3437,10 +3792,37 @@
   G.clearTimeout = G.clearInterval = function (id) { clearTimer(id); };
   G.requestAnimationFrame = function (fn) { const id = nextFrame++; frames.push({ id, fn }); return id; };
   G.cancelAnimationFrame = function (id) { frames = frames.filter((f) => f.id !== id); };
-  G.requestIdleCallback = function (fn) {
-    return later(() => { const began = time(); fn({ didTimeout: false, timeRemaining: () => Math.max(0, 16 - (time() - began)) }); }, 1);
+  // ---------- what waits until there is nothing else to do ----------
+  const IDLE_MS = 50;
+  let idle = [], nextIdle = 1, lastIdle = -FRAME_MS;
+  class IdleDeadline {
+    constructor(until, didTimeout) { Object.defineProperty(this, "_until", { value: until }); this.didTimeout = didTimeout; }
+    timeRemaining() { return Math.max(0, this._until - time()); }
+  }
+  G.IdleDeadline = IdleDeadline;
+  G.requestIdleCallback = function requestIdleCallback(fn, options) {
+    if (typeof fn !== "function") throw new TypeError("Failed to execute 'requestIdleCallback' on 'Window': parameter 1 is not of type 'Function'.");
+    const timeout = options && Number(options.timeout);
+    const id = nextIdle++;
+    idle.push({ id, fn, due: timeout > 0 ? time() + timeout : Infinity });
+    return id;
   };
-  G.cancelIdleCallback = G.clearTimeout;
+  G.cancelIdleCallback = function cancelIdleCallback(id) { idle = idle.filter((entry) => entry.id !== id); };
+  // When to look at them next: not before the document is there, and then as often as it draws.
+  const idleWake = () => Math.min(readyState === "loading" ? Infinity : Math.max(now, lastIdle + FRAME_MS), ...idle.map((entry) => entry.due));
+  function runIdle() {
+    if (!idle.length || idleWake() > now) return;
+    const isBusy = readyState === "loading" || (frames.length > 0 && !pageHidden) || (timerQueue.length > 0 && timerQueue[0].at <= time());
+    const until = Math.min(time() + IDLE_MS, timerQueue.length > 0 ? timerQueue[0].at : Infinity);
+    const all = idle;
+    idle = [];
+    if (!isBusy) lastIdle = now;
+    for (let i = 0; i < all.length; i++) {
+      const late = all[i].due <= time();
+      if (!late && (isBusy || (i > 0 && time() >= until))) { idle.push(all[i]); continue; }
+      try { callback(all[i].fn, G, [new IdleDeadline(late ? time() : until, late)]); } catch (e) { reportError(e); }
+    }
+  }
   G.queueMicrotask = function queueMicrotask(fn) {
     if (typeof fn !== "function") throw new TypeError("Failed to execute 'queueMicrotask': parameter 1 is not of type 'Function'.");
     // An exception in the callback is reported, as for any callback the event loop runs.
@@ -5297,7 +5679,7 @@
       }
       found.push(id);
     }
-    return found.length > 1 ? collection(found) : found.length ? wrap(found[0]) : undefined;
+    return found.length > 1 ? fixedList(CollectionKind, found.map(wrap), nameOf) : found.length ? wrap(found[0]) : undefined;
   }
   if (NATIVE_WRAPPERS) Object.setPrototypeOf(G, new Proxy(Object.create(Object.prototype), {
     has: (target, key) => key in target || namedObject(key) !== undefined,
@@ -5466,6 +5848,11 @@
       milestone("domInteractive");
       fire(G.document, new Event("readystatechange"));
     }
+    expectImagesIn(G.document[ID]);
+    for (const id of H.qsa(G.document[ID], "details[open]")) {
+      const el = wrap(id);
+      if (!toldDetails.has(el)) tellDetails(el, true);
+    }
     milestone("domContentLoadedEventStart");
     fire(G.document, new Event("DOMContentLoaded", { bubbles: true }));
     milestone("domContentLoadedEventEnd");
@@ -5479,6 +5866,8 @@
     registerHandler,
     // The bindings' listener hooks (bindings.rs).
     handlerAttribute,
+    attributeChanged: watchedAttribute,
+    expectImage,
     listenNode: listen,
     listenersGone(node) { if (!hasHandlers(node)) pinned.delete(node); },
     removeOnAbort(signal, node, id) { signal.addEventListener("abort", () => B.removeListener(node, id)); },
@@ -5545,6 +5934,7 @@
       const drew = runFrames();
       runTimers(isLive ? now + TASKS_MS : now);
       if (!drew) runFrames();
+      runIdle();
     }),
     // Something came for a request (`H.fetchAnswer`).
     answer: hostEntry(function (ms) {
@@ -5586,6 +5976,7 @@
     runArrived: hostEntry(runArrived),
     // The frames are there, too.
     loaded: hostEntry(function () {
+      tellReadyImages();
       readyState = "complete";
       milestone("domComplete");
       fire(G.document, new Event("readystatechange"));
@@ -5636,7 +6027,9 @@
       Object.assign(entries[0], { saved, isManual: !restoresScroll });
     },
     nextWake() {
-      const timer = timerQueue.length > 0 ? timerQueue[0].at : -1;
+      const task = timerQueue.length > 0 ? timerQueue[0].at : -1;
+      const quiet = idle.length > 0 ? idleWake() : Infinity;
+      const timer = quiet === Infinity ? task : task < 0 ? quiet : Math.min(task, quiet);
       if (!frames.length || pageHidden) return timer;
       const frame = Math.max(now, lastFrame + FRAME_MS);
       return timer < 0 ? frame : Math.min(frame, timer);

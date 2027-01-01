@@ -596,9 +596,14 @@ impl Runtime {
                 }
             }
             ObjectKind::Namespace(_) => return self.namespace_get_own(g, key),
+            ObjectKind::List(_) => {
+                if let Some(item) = self.list_own_property(g, key) {
+                    return Some(item);
+                }
+            }
             _ => {}
         }
-        let p = o.get_own(&self.shapes, key)?;
+        let p = self.heap.obj(g).get_own(&self.shapes, key)?;
         if matches!(p.slot, Slot::LazyBuiltin(_)) {
             let v = self.materialize_slot(g, key);
             return Some(PropDesc::data(v, p.attrs));
@@ -708,6 +713,7 @@ impl Runtime {
             }
             ObjectKind::Arguments { env: Some(_), .. } => Ok(self.arguments_define(g, key, desc)),
             ObjectKind::Namespace(_) => Ok(self.namespace_define(g, key, &desc)),
+            ObjectKind::List(_) if matches!(key, PropertyKey::Index(_)) => Ok(false),
             &ObjectKind::Context(sandbox) => self.context_define((g, sandbox), key, desc),
             &ObjectKind::Guarded(guard) => {
                 let value = desc.value.clone().unwrap_or_default();
@@ -1031,7 +1037,8 @@ impl Runtime {
                         | ObjectKind::Arguments { env: Some(_), .. }
                         | ObjectKind::Namespace(_)
                         | ObjectKind::Context(_)
-                        | ObjectKind::TypedArray(_),
+                        | ObjectKind::TypedArray(_)
+                        | ObjectKind::List(_),
                     _,
                 ) | (ObjectKind::Array { .. }, PropertyKey::Atom(names::LENGTH))
             );
@@ -1103,7 +1110,8 @@ impl Runtime {
                     | ObjectKind::Arguments { env: Some(_), .. }
                     | ObjectKind::Namespace(_)
                     | ObjectKind::Context(_)
-                    | ObjectKind::TypedArray(_),
+                    | ObjectKind::TypedArray(_)
+                    | ObjectKind::List(_),
                 _,
             ) | (ObjectKind::Array { .. }, PropertyKey::Atom(names::LENGTH))
         );
@@ -1150,7 +1158,8 @@ impl Runtime {
                     | ObjectKind::Arguments { env: Some(_), .. }
                     | ObjectKind::Namespace(_)
                     | ObjectKind::Context(_)
-                    | ObjectKind::TypedArray(_),
+                    | ObjectKind::TypedArray(_)
+                    | ObjectKind::List(_),
                     _,
                 )
                 | (ObjectKind::Array { .. }, PropertyKey::Atom(names::LENGTH)) => None,
@@ -1196,6 +1205,9 @@ impl Runtime {
                 && let Some(holder) = self.find_in_sandbox(sandbox, key)?
             {
                 return self.get_from_sandbox((cur, sandbox), holder, key);
+            }
+            if let Some(length) = self.list_length(cur, key) {
+                return Ok(length);
             }
             if let Some(n) = self.ta_numeric(cur, key) {
                 return Ok(self
@@ -1738,6 +1750,11 @@ impl Runtime {
         let Some(d) = self.ordinary_get_own_property(g, key) else {
             return Ok(true);
         };
+        // (Its items and names are not properties to delete.)
+        let is_list = matches!(self.heap.obj(g).kind, ObjectKind::List(_));
+        if is_list && self.heap.obj(g).get_own(&self.shapes, key).is_none() {
+            return Ok(false);
+        }
         if d.configurable != Some(true) {
             return Ok(false);
         }
@@ -1774,8 +1791,10 @@ impl Runtime {
             return self.context_keys((g, sandbox));
         }
         // One key per index: a typed array's or a string's are many times its elements.
+        let listed = self.list_items(g).map_or(0, <[Value]>::len);
         let o = self.heap.obj(g);
         let count = match &o.kind {
+            ObjectKind::List(_) => listed,
             ObjectKind::TypedArray(_) => self.ta_length(g).unwrap_or(0),
             ObjectKind::String(s) => s.len(&self.heap),
             _ => o.dense().map_or(0, crate::heap::DenseVec::len),
@@ -1807,6 +1826,10 @@ impl Runtime {
             for i in 0..s.len(&self.heap) {
                 out.push(PropertyKey::Index(u32::try_from(i).unwrap_or(u32::MAX)));
             }
+        }
+        if let ObjectKind::List(list) = &o.kind {
+            let count = u32::try_from(list.items.len()).unwrap_or(u32::MAX);
+            out.extend((0..count).map(PropertyKey::Index));
         }
         let elems = o.element_keys();
         if let ObjectKind::String(s) = &o.kind {

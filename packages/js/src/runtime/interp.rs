@@ -2127,6 +2127,13 @@ impl Runtime {
                             r!(dst) = v;
                             break 'body;
                         }
+                        if f64::from(i) == n
+                            && matches!(o.kind, ObjectKind::List(_))
+                            && let Some(v) = self.fresh_list(g).and_then(|l| l.get(i as usize))
+                        {
+                            r!(dst) = Val::from(v);
+                            break 'body;
+                        }
                         // A hole or an index past the end reads as undefined when nothing on
                         // the prototype chain has elements.
                         if f64::from(i) == n
@@ -5680,6 +5687,28 @@ impl Runtime {
             }
             return Ok(more.then(|| self.ta_get(t, index as usize)));
         }
+        // And one over a list.
+        if let Value::Object(ig) = it
+            && next.as_object() == Some(self.intrinsics.array_iterator_next)
+            && let ObjectKind::ArrayIterator {
+                target: Some(t),
+                index,
+                kind: IterKind::Values,
+            } = self.heap.obj(*ig).kind
+            && let Some(items) = self.list_items(t)
+        {
+            let item = items.get(index as usize).cloned();
+            if let ObjectKind::ArrayIterator { target, index, .. } =
+                &mut self.heap.obj_mut(*ig).kind
+            {
+                if item.is_some() {
+                    *index += 1;
+                } else {
+                    *target = None;
+                }
+            }
+            return Ok(item);
+        }
         // The call may run script, so every value the callers hold is rooted, and this is a
         // place to collect: a built-in `next` has none of its own.
         if self.gc_due() {
@@ -5853,7 +5882,11 @@ fn bigint_lt_number(b: &BigInt, n: f64, reversed: bool) -> Option<bool> {
 /// the one of an ordinary object, for which a cache knows something else.
 #[inline]
 pub(super) fn has_own_length(kind: &ObjectKind, name: Atom) -> bool {
-    name == names::LENGTH && matches!(kind, ObjectKind::Array { .. } | ObjectKind::String(_))
+    name == names::LENGTH
+        && matches!(
+            kind,
+            ObjectKind::Array { .. } | ObjectKind::String(_) | ObjectKind::List(_)
+        )
 }
 
 /// Object kinds whose named properties live entirely in their shape or dictionary, so a named
@@ -5867,6 +5900,7 @@ pub(super) const fn ic_kind_ok(kind: &ObjectKind) -> bool {
             | ObjectKind::Namespace(_)
             | ObjectKind::Context(_)
             | ObjectKind::TypedArray(_)
+            | ObjectKind::List(_)
     )
 }
 

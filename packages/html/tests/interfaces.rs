@@ -58,7 +58,7 @@ fn objects_are_of_their_classes() {
         let script = "(() => {
             const all = document.querySelectorAll('p');
             const made = (() => { try { new NodeList(); return 'made'; } catch (e) { return e.name; } })();
-            return [all.item(0) === p, all.item(5), all.length, [...all].length, all.map((el) => el.id),
+            return [all.item(0) === p, all.item(5), all.length, [...all].length, Array.from(all, (el) => el.id),
               Object.prototype.toString.call(all), document.forms.namedItem('f') === f, l.form === f, d.options.length,
               p.attributes.getNamedItem('class').value, made, p instanceof NodeList, ({}) instanceof Window,
               new AnimationEvent('a', { animationName: 'spin' }).animationName].join();

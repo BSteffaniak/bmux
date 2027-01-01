@@ -20,7 +20,7 @@ use bmux_html_models::{
 
 use crate::natives::{Js, ToJs, number, wrapper_key};
 use crate::platform::{State, engine_call};
-use crate::runtime::{BoundState, Call, JsError, JsResult, JsRuntime, ValueKind};
+use crate::runtime::{BoundState, Call, JsError, JsResult, JsRuntime, ListSpec, ValueKind};
 
 /// What the bindings know of the prelude's state.
 #[derive(Debug, Default)]
@@ -328,9 +328,44 @@ const fn is_handler_attribute(name: &str) -> bool {
     matches!(name.as_bytes(), [b'o' | b'O', b'n' | b'N', _, ..])
 }
 
+/// Whether the prelude hears of each change of the attribute `name`: an image loads, a
+/// `<details>` tells.
+fn is_watched_attribute(name: &str) -> bool {
+    matches!(name.len(), 3 | 4 | 6)
+        && ["src", "open", "srcset"]
+            .iter()
+            .any(|watched| name.eq_ignore_ascii_case(watched))
+}
+
+/// Sets attribute `name` of `node`, or removes it, by `change`, and has happen what follows.
+///
+/// # Errors
+///
+/// * `change` fails.
+pub fn change_attribute<'js, R: JsRuntime<'js>>(
+    rt: &R,
+    s: &State,
+    (node, name, set): (NodeId, &str, bool),
+    change: impl FnOnce() -> JsResult<()>,
+) -> JsResult<()> {
+    if !is_watched_attribute(name) {
+        change()?;
+        return attribute_changed(rt, node, name, set);
+    }
+    let had = s.host.attribute(node, name).is_some();
+    change()?;
+    let args = vec![
+        rt.number(number(node)),
+        rt.string(&name.to_ascii_lowercase())?,
+        rt.boolean(had),
+        rt.boolean(set),
+    ];
+    engine_call(rt, "attributeChanged", args).map(|_| ())
+}
+
 /// Attribute `name` of `node` was set, or removed: an event handler attribute (`onclick`)
 /// sets the handler. (The prelude's `handlerAttribute` knows the wrapper.)
-pub fn attribute_changed<'js, R: JsRuntime<'js>>(
+fn attribute_changed<'js, R: JsRuntime<'js>>(
     rt: &R,
     node: NodeId,
     name: &str,
@@ -776,10 +811,10 @@ fn set_attribute<'js, R: JsRuntime<'js>>(
     if !valid_attribute_name(name) {
         return Err(rt.throw_dom_exception("InvalidCharacterError", "invalid attribute name"));
     }
-    s.host
-        .set_attribute(node, name, value)
-        .map_err(|message| rt.throw_dom_exception("NotFoundError", &message))?;
-    attribute_changed(rt, node, name, true)
+    change_attribute(rt, s, (node, name, true), || {
+        (s.host.set_attribute(node, name, value))
+            .map_err(|message| rt.throw_dom_exception("NotFoundError", &message))
+    })
 }
 
 /// The children `removed` left their parent: release the ones nothing wraps (no wrapper's
@@ -1248,6 +1283,33 @@ pub fn install<'js, R: JsRuntime<'js>>(
         JsResult::Ok(())
     });
 
+    // `list(proto, items, source, names, structure)`: see `fixedList` and `liveList` in the prelude.
+    binding!("list", |s, rt, call| {
+        let Some(proto) = call.arg(0) else {
+            return Ok(None);
+        };
+        let given = |at| {
+            call.arg(at)
+                .filter(|value| !matches!(rt.kind(value), ValueKind::Null | ValueKind::Undefined))
+        };
+        let structure = call.arg(4).is_some_and(|value| rt.to_bool(value));
+        let is_live = given(2).is_some();
+        let clock = (is_live && s.host.tree_version(structure).is_some()).then(|| {
+            let host = Rc::clone(&s.host);
+            Rc::new(move || host.tree_version(structure).unwrap_or_default()) as Rc<dyn Fn() -> u64>
+        });
+        let list = ListSpec {
+            items: given(1),
+            source: given(2),
+            names: given(3),
+            clock,
+        };
+        JsResult::Ok(rt.new_list(proto, list).map(Js))
+    });
+    binding!("isList", |s, rt, call| {
+        JsResult::Ok(call.arg(0).is_some_and(|value| rt.is_list(value)))
+    });
+
     // ---- the prelude's state ----
     // There is a document of XML from here on.
     binding!("xml", |s, rt, call| {
@@ -1449,6 +1511,10 @@ pub fn install<'js, R: JsRuntime<'js>>(
         let id = s.bindings.next_listener.get().max(FIRST_LISTENER);
         s.bindings.next_listener.set(id + 1);
         place_attribute_handler(s, node, &kind);
+        let is_load = matches!(kind.as_str(), "load" | "error");
+        if is_load && s.host.tag_name(node).as_deref() == Some("img") {
+            engine_call(rt, "expectImage", vec![call.this.clone()])?;
+        }
         s.host.listen(
             EventTargetId::Node(node),
             &kind,
@@ -1781,12 +1847,16 @@ pub fn install<'js, R: JsRuntime<'js>>(
     bound!("removeAttribute", slow: true, |s, rt, call, node| {
         let name = text_arg(rt, call, 0, false)?;
         // (Without the attribute, a handler is what a property set.)
-        let had = is_handler_attribute(&name) && s.host.attribute(node, &name).is_some();
-        s.host.remove_attribute(node, &name);
-        if had {
-            attribute_changed(rt, node, &name, false)?;
+        let matters = is_watched_attribute(&name)
+            || is_handler_attribute(&name) && s.host.attribute(node, &name).is_some();
+        if !matters {
+            s.host.remove_attribute(node, &name);
+            return JsResult::Ok(());
         }
-        JsResult::Ok(())
+        change_attribute(rt, s, (node, &name, false), || {
+            s.host.remove_attribute(node, &name);
+            Ok(())
+        })
     });
     bound!("className.get", slow: false, |s, rt, call, node| {
         JsResult::Ok(s.host.attribute(node, "class").unwrap_or_default())

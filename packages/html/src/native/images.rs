@@ -144,6 +144,12 @@ impl Images {
         &self.loaded[&url]
     }
 
+    /// The image at `url` for a script, which waits for it.
+    pub fn load(&mut self, assets: &AssetLoader, url: &str) -> &Image {
+        let url = assets.resolve_href(url);
+        (self.loaded.entry(url)).or_insert_with_key(|url| assets.image(url, None))
+    }
+
     /// Whether images wait until they are near the view.
     pub fn has_later(&self) -> bool {
         !self.later.is_empty()
@@ -219,15 +225,6 @@ fn load_svg(bytes: &[u8]) -> Image {
         return Image::Svg(text.into_owned().into(), size);
     }
     Image::Failed
-}
-
-/// The size of the SVG image `bytes`, if it is one: its natural size, or that of replaced
-/// elements without one.
-pub fn svg_image_size(bytes: &[u8]) -> Option<PixelSize> {
-    match load_svg(bytes) {
-        Image::Svg(_, size) => Some(size.unwrap_or_else(|| PixelSize::new(300, 150))),
-        _ => None,
-    }
 }
 
 /// The natural size of an SVG document from its root's `width` / `height` (or `viewBox`).

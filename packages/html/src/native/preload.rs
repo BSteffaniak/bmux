@@ -345,7 +345,8 @@ impl Scanner {
                 return SinkResult::SwitchTo(State::ScriptData);
             }
             "link" if loads => self.link(tag),
-            "img" if loads && !is(tag, "loading", "lazy") => {
+            // (Which of a `srcset` it shows is known when it is laid out.)
+            "img" if loads && !is(tag, "loading", "lazy") && tag.attr("srcset").is_none() => {
                 self.load(tag, "src", Destination::Image);
             }
             "style" | "xmp" | "iframe" | "noembed" | "noframes" => {

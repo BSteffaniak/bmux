@@ -405,9 +405,19 @@ pub trait Dom {
     ///
     /// * The element cannot host a shadow root (its error message is the `DOMException`
     ///   name), or the backend has no shadow DOM (the default).
-    fn attach_shadow(&mut self, host: NodeId, open: bool) -> Result<NodeId, HtmlError> {
-        let _ = (host, open);
+    fn attach_shadow(
+        &mut self,
+        host: NodeId,
+        open: bool,
+        manual: bool,
+    ) -> Result<NodeId, HtmlError> {
+        let _ = (host, open, manual);
         Err(HtmlError::new(ErrorKind::NotFound, "NotSupportedError"))
+    }
+
+    /// Has `slot`, of a shadow tree whose slots are assigned by hand, show `nodes`.
+    fn assign_slot(&mut self, slot: NodeId, nodes: &[NodeId]) {
+        let _ = (slot, nodes);
     }
 
     /// The shadow root of `host` (open or closed), if it has one.
@@ -991,6 +1001,17 @@ pub trait Rasterizer: Send {
     ) -> Result<RasterImage, HtmlError>;
 }
 
+/// An image as scripts use it.
+#[derive(Debug, Clone)]
+pub enum Picture {
+    /// Its pixels.
+    Pixels(RasterImage),
+    /// One that is drawn in any size, with its natural one.
+    Drawing(PixelSize),
+    /// It cannot be shown.
+    Failed,
+}
+
 /// A loaded document as every seam sees it.
 pub trait Page: StyleEngine + LayoutEngine {
     /// The base URL relative references resolve against.
@@ -999,6 +1020,33 @@ pub trait Page: StyleEngine + LayoutEngine {
     /// Changes whenever a `<meta>` or `<base>` of the document does, comes or goes (it may more
     /// often). `None` (the default) when that is not known.
     fn metadata_version(&self) -> Option<u64> {
+        None
+    }
+
+    /// The URL of the image that the `<img>` element `node` shows, as the document has it, and how
+    /// many of its pixels are a CSS pixel; `None` if it names none.
+    fn image_source(&self, node: NodeId) -> Option<(String, f64)> {
+        let url = self.attribute(node, "src")?;
+        (!url.trim().is_empty()).then_some((url, 1.0))
+    }
+
+    /// Whether the document has the image at `url`, or knows that there is none.
+    fn has_picture(&self, url: &str) -> bool {
+        let _ = url;
+        false
+    }
+
+    /// The image at `url`, which the document shares with its scripts. It waits for the network
+    /// if it did not come yet. `None` (the default) if the document does not do that.
+    fn picture(&mut self, url: &str) -> Option<Picture> {
+        let _ = url;
+        None
+    }
+
+    /// Changes whenever a node of any tree here comes, goes or moves and, unless `structure`, when
+    /// an attribute changes. `None` (the default) when that is not known.
+    fn tree_version(&self, structure: bool) -> Option<u64> {
+        let _ = structure;
         None
     }
 

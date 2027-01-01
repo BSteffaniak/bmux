@@ -33,8 +33,8 @@ pub use image_key::ImageKey;
 
 use crate::runtime::{
     BoundFn, BoundState, Call, ClassSpec, EngineLimits, JsEngine, JsError, JsResult, JsRuntime,
-    ModuleLoader, NativeFn, PromiseCapability, PromiseState, Property, RealmId, Rejection,
-    ValueKind,
+    ListSpec, ModuleLoader, NativeFn, PromiseCapability, PromiseState, Property, RealmId,
+    Rejection, ValueKind,
 };
 
 /// Approximate native stack one nested call level needs, used to derive the call depth limit.
@@ -1363,6 +1363,27 @@ impl<'js> JsRuntime<'js> for BmuxJsRuntime<'js> {
         let proto = proto.value();
         let v = self.with(|rt| rt.new_host_object(Some(&proto), HOST_NODE, data));
         Some(self.wrap(v))
+    }
+
+    fn new_list(
+        &self,
+        proto: &BmuxJsValue,
+        list: ListSpec<'_, BmuxJsValue>,
+    ) -> Option<BmuxJsValue> {
+        let items = list.items.and_then(|items| self.array_items(items).ok());
+        let list = bmux_js::NewList {
+            proto: Some(proto.value()),
+            items: (items.iter().flatten()).map(BmuxJsValue::value).collect(),
+            source: list.source.map(BmuxJsValue::value),
+            names: list.names.map(BmuxJsValue::value),
+            clock: list.clock,
+        };
+        let v = self.with(|rt| rt.new_list(list));
+        Some(self.wrap(v))
+    }
+
+    fn is_list(&self, value: &BmuxJsValue) -> bool {
+        self.with(|rt| rt.is_list(&value.value()))
     }
 
     fn host_data(&self, value: &BmuxJsValue) -> Option<u64> {

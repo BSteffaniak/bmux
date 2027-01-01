@@ -228,6 +228,19 @@ pub struct Rejection<V> {
     pub handled: bool,
 }
 
+/// What a list of host objects has, which scripts read as they do an array.
+pub struct ListSpec<'a, V> {
+    /// An array of its items, if they stay.
+    pub items: Option<&'a V>,
+    /// A function that returns an array of the items there are now.
+    pub source: Option<&'a V>,
+    /// A function that gives what the list has for a name that nothing else of it has, or
+    /// `undefined`.
+    pub names: Option<&'a V>,
+    /// The source is asked again when this gives another number; without it, each time.
+    pub clock: Option<std::rc::Rc<dyn Fn() -> u64>>,
+}
+
 /// One entered scope of a JavaScript engine. Values live as long as the
 /// scope (`'js`); [`JsRuntime::persist`] keeps one beyond it.
 pub trait JsRuntime<'js>: Sized + 'js {
@@ -685,6 +698,22 @@ pub trait JsRuntime<'js>: Sized + 'js {
     fn new_host_object(&self, proto: &Self::Value, data: u64) -> Option<Self::Value> {
         let _ = (proto, data);
         None
+    }
+
+    /// A list with prototype `proto`, or `None` when the engine has none (see [`ListSpec`]).
+    fn new_list(
+        &self,
+        proto: &Self::Value,
+        list: ListSpec<'_, Self::Value>,
+    ) -> Option<Self::Value> {
+        let _ = (proto, list);
+        None
+    }
+
+    /// Whether [`JsRuntime::new_list`] made `value`.
+    fn is_list(&self, value: &Self::Value) -> bool {
+        let _ = value;
+        false
     }
 
     /// The internal slot of a host object made by [`JsRuntime::new_host_object`].

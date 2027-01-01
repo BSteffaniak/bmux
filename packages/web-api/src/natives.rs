@@ -1075,10 +1075,11 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         let Some(n) = a.node(0)? else {
             return Ok(());
         };
-        s.host
-            .set_attribute(n, &name, &a.string(2)?)
-            .map_err(|message| rt.throw_dom_exception("NotFoundError", &message))?;
-        crate::bindings::attribute_changed(rt, n, &name, true)
+        let value = a.string(2)?;
+        crate::bindings::change_attribute(rt, s, (n, &name, true), || {
+            (s.host.set_attribute(n, &name, &value))
+                .map_err(|message| rt.throw_dom_exception("NotFoundError", &message))
+        })
     });
     // The body when it has attribute `name`, or -1.
     native!("bodyWith", |s, rt, a| {
@@ -1098,8 +1099,10 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     native!("removeAttr", |s, rt, a| {
         if let Some(n) = a.node(0)? {
             let name = a.string(1)?;
-            s.host.remove_attribute(n, &name);
-            crate::bindings::attribute_changed(rt, n, &name, false)?;
+            crate::bindings::change_attribute(rt, s, (n, &name, false), || {
+                s.host.remove_attribute(n, &name);
+                Ok(())
+            })?;
         }
         JsResult::Ok(())
     });
@@ -1117,10 +1120,11 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             return Ok(());
         };
         let name = a.string(2)?;
-        s.host
-            .set_attribute_ns(n, &a.string(1)?, &name, &a.string(3)?)
-            .map_err(|error| rt.throw_dom_exception(&error, "invalid attribute name"))?;
-        crate::bindings::attribute_changed(rt, n, &name, true)
+        let (namespace, value) = (a.string(1)?, a.string(3)?);
+        crate::bindings::change_attribute(rt, s, (n, &name, true), || {
+            (s.host.set_attribute_ns(n, &namespace, &name, &value))
+                .map_err(|error| rt.throw_dom_exception(&error, "invalid attribute name"))
+        })
     });
     // copyAttrs(from, to)
     native!("copyAttrs", |s, rt, a| {
@@ -1133,13 +1137,14 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
                 namespace,
                 value,
             } = &attribute;
-            let set = if namespace.is_empty() {
-                s.host.set_attribute(to, name, value)
-            } else {
-                s.host.set_attribute_ns(to, namespace, name, value)
-            };
-            set.map_err(|message| rt.throw_dom_exception("NotFoundError", &message))?;
-            crate::bindings::attribute_changed(rt, to, name, true)?;
+            crate::bindings::change_attribute(rt, s, (to, name, true), || {
+                let set = if namespace.is_empty() {
+                    s.host.set_attribute(to, name, value)
+                } else {
+                    s.host.set_attribute_ns(to, namespace, name, value)
+                };
+                set.map_err(|message| rt.throw_dom_exception("NotFoundError", &message))
+            })?;
         }
         JsResult::Ok(())
     });
@@ -1348,9 +1353,16 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             return Err(rt.throw_dom_exception("NotSupportedError", "no such element"));
         };
         s.host
-            .attach_shadow(host, &mode)
+            .attach_shadow(host, &mode, a.boolean(2))
             .map(number)
             .map_err(|name| rt.throw_dom_exception(&name, "cannot attach a shadow root"))
+    });
+    native!("slotAssign", |s, rt, a| {
+        if let Some(slot) = a.node(0)? {
+            let nodes = a.numbers(1)?.into_iter().filter_map(node);
+            s.host.assign_slot(slot, &nodes.collect::<Vec<_>>());
+        }
+        JsResult::Ok(())
     });
     native!("shadowRoot", |s, rt, a| JsResult::Ok(
         a.node(0)?
@@ -1830,6 +1842,19 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     native!("imageReady", |s, rt, a| JsResult::Ok(
         s.host.load_image_ahead(&s.resolve(&a.string(0)?))
     ));
+    // imageKnown(url): whether the document has the image, or knows that there is none
+    native!("imageKnown", |s, rt, a| JsResult::Ok(
+        s.host.has_image(&s.resolve(&a.string(0)?))
+    ));
+    // imageSource(id): the URL of the image that an element shows, as the document has it
+    native!("imageSource", |s, rt, a| {
+        let source = a.node(0)?.and_then(|node| s.host.image_source(node));
+        JsResult::Ok(source.map(|(url, _)| url))
+    });
+    native!("imageDensity", |s, rt, a| {
+        let source = a.node(0)?.and_then(|node| s.host.image_source(node));
+        JsResult::Ok(source.map_or(1.0, |(_, density)| density))
+    });
     // imagesWaiting(count): how many images of scripts did not come yet
     native!("imagesWaiting", |s, rt, a| {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // A small count.
@@ -1850,6 +1875,11 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
     });
 
     // ---- storage ----
+    native!("treeVersion", |s, rt, a| {
+        #[allow(clippy::cast_precision_loss)] // (There are far fewer changes.)
+        let version = (s.host.tree_version(a.boolean(0))).map_or(-1.0, |version| version as f64);
+        JsResult::Ok(version)
+    });
     native!("hasStorage", |s, rt, a| JsResult::Ok(s.host.has_storage()));
     native!("storageGet", |s, rt, a| JsResult::Ok(
         s.host
