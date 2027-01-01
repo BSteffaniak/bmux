@@ -11,6 +11,7 @@ pub mod contexts;
 mod crypto;
 mod datagrams;
 pub mod files;
+mod keys;
 mod natives;
 mod network;
 mod ports;
@@ -121,6 +122,7 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("internal/performance.js"),
     ),
     ("internal/wire", include_str!("internal/wire.js")),
+    ("internal/key-pairs", include_str!("internal/key-pairs.js")),
     ("internal/keys", include_str!("internal/keys.js")),
     ("internal/lines", include_str!("internal/lines.js")),
     ("internal/leaving", include_str!("internal/leaving.js")),
@@ -380,7 +382,7 @@ pub fn costly(name: &str) -> &'static [&'static str] {
             "WriteStream",
             "promises",
         ],
-        "crypto" => &["subtle", "webcrypto"],
+        "crypto" => &["Sign", "Verify", "subtle", "webcrypto"],
         "_http_agent" => &["Agent", "globalAgent"],
         "_http_client" => &["ClientRequest"],
         "_http_incoming" => &["IncomingMessage"],

@@ -124,7 +124,11 @@
   lazyTransform(Hash);
 
   const KEY = [...["string"], ...BYTES, "KeyObject", "CryptoKey"];
-  const keyBytes = (key, encoding) => (key instanceof KeyObject ? secretOf(key) : bytesOf(key, "key", KEY, encoding, invalidSecret));
+  function secretIn(key) {
+    if (key.type !== "secret") throw fail(TypeError, "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", `Invalid key object type ${key.type}, expected secret.`);
+    return secretOf(key);
+  }
+  const keyBytes = (key, encoding) => (key instanceof KeyObject ? secretIn(key) : bytesOf(key, "key", KEY, encoding, invalidSecret));
 
   function Hmac(algorithm, key, options) {
     if (!new.target) return new Hmac(algorithm, key, options);
@@ -184,6 +188,7 @@
     static from() { throw fail(Error, "ERR_METHOD_NOT_IMPLEMENTED", "Node's crypto.KeyObject.from() is not available in bmux js"); }
     equals(other) {
       if (!(other instanceof KeyObject)) throw invalidType("otherKeyObject", "KeyObject", other);
+      if (other.type !== "secret") return false;
       const mine = secretOf(this), theirs = secretOf(other);
       return mine.length === theirs.length && host.equal(mine, theirs);
     }
@@ -211,6 +216,16 @@
     // A copy: what becomes of the other bytes is nothing to the key.
     return new SecretKeyObject(typeof bytes === "string" ? Buffer.from(bytes) : Buffer.from(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)));
   }
+
+  // Keys with two halves and their signatures.
+  let pairs;
+  const withPairs = () => pairs ??= require("internal/key-pairs")({ KeyObject, by: secret, bytesOf, invalidSecret, own, written, tell, BYTES, DATA });
+  function createPrivateKey(key) { return withPairs().createPrivateKey(key); }
+  function createPublicKey(key) { return withPairs().createPublicKey(key); }
+  function signOneShot(algorithm, data, key, callback) { return withPairs().signOneShot(algorithm, data, key, callback); }
+  function verifyOneShot(algorithm, data, key, signature, callback) { return withPairs().verifyOneShot(algorithm, data, key, signature, callback); }
+  function createSign(algorithm, options) { return new (withPairs().Sign)(algorithm, options); }
+  function createVerify(algorithm, options) { return new (withPairs().Verify)(algorithm, options); }
 
   function timingSafeEqual() {
     const [a, b] = [0, 1].map((i) => {
@@ -366,7 +381,7 @@
 
   function hkdfWith(digest, key, salt, info, length, callback) {
     wantString(digest, "digest");
-    key = key instanceof KeyObject ? secretOf(key) : bytesOf(key, "ikm", KEY, undefined, invalidSecret);
+    key = key instanceof KeyObject ? secretIn(key) : bytesOf(key, "ikm", KEY, undefined, invalidSecret);
     salt = bytesOf(salt, "salt");
     info = bytesOf(info, "info");
     wantInteger(length, "length", 0, MOST);
@@ -448,9 +463,17 @@
     createHmac(algorithm, key, options) { return new Hmac(algorithm, key, options); },
     createSecretKey, getHashes: () => host.names(), hkdf, hkdfSync, pbkdf2, pbkdf2Sync, randomBytes, randomFill, randomFillSync,
     randomInt, randomUUID, randomUUIDv7, scrypt, scryptSync, timingSafeEqual, getFips: () => 0, hash, Hash, Hmac, KeyObject,
+    createPrivateKey, createPublicKey, createSign, createVerify, sign: signOneShot, verify: verifyOneShot,
     constants: Object.freeze(constants),
   };
   for (const name of ["prng", "pseudoRandomBytes", "rng"]) defineProperty(exports, name, { value: randomBytes, writable: true, configurable: true });
+  for (const name of ["Sign", "Verify"]) {
+    defineProperty(exports, name, {
+      get: () => withPairs()[name],
+      set(value) { defineProperty(exports, name, { value, writable: true }); },
+      enumerable: true, configurable: true,
+    });
+  }
   defineProperties(exports, {
     fips: { get: () => 0, configurable: true },
     webcrypto: { get: () => globalThis.crypto, enumerable: true, configurable: true },

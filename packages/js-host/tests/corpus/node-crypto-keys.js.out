@@ -1,0 +1,881 @@
+names [ [ 'createSign', 'createSign', 2 ], [ 'createVerify', 'createVerify', 2 ], [ 'sign', 'signOneShot', 4 ], [ 'verify', 'verifyOneShot', 5 ], [ 'createPrivateKey', 'createPrivateKey', 1 ], [ 'createPublicKey', 'createPublicKey', 1 ], [ 'Sign', 'Sign', 2 ], [ 'Verify', 'Verify', 2 ] ]
+rsa [ PrivateKeyObject {}, PublicKeyObject {}, 'private', 'public', 'rsa', { modulusLength: 2048, publicExponent: 65537n }, { modulusLength: 2048, publicExponent: 65537n }, undefined, true, '[object KeyObject]', [], '{}' ]
+rsa pkcs8 pem '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCfgQ+0A4Jz0CWR\n5Ac/MdK2ABuCzttNkvBQFl1Hz8q4o8Qct3isdVN5P475dXaNGiN02HElZMO813ue\npDRUSJlAfP8AmZIKkxokxEFIUqspvbCpXAZT82xg5gv5C2JY3aVvNwR7pcLR0Cmv\nnJ1AuseqQceKDdEGit1pnoCP6gEeoUQdik97tOl7459V8d3UTpxLozUVlwPU00tg\nPmUUek8j1tPAmWx17e6EaoLRkK4QeDyWHPA4eu0hBtLQVVtv2Tf61VNTh+D/cv++\neJQUArC4IuoqdLYFjB2r+bNKdstjuH+qLGhHuOKDf/+RGG5rHBSRHPmJqJCSqBzm\nAd2s0/nPAgMBAAECggEAbWUC9B+EFRIo8kpGfh0ZuyGPvMNKvYWNtB/ikiH9k20e\nT+O1q/I78eiZkpXxXQ0UTEs2LsNRS+8uJbvQ+A1irkwMSMkK1J3XTGgdrhCku9gR\nldY7sNA/AKZGh+Q661/42rINLRCe8W+nZ34ui/qOfkLnK9QWDDqpaIsA+bMwWWSD\nFu2MUBYwkHTMEzLYGqOe04noqeq1hExBTHBOBdkMXiuFhUq1BU6l+DqEiWxqg82s\nXt2h+LMnT3046AOYJoRioz75tSUQfGCshWTBnP5uDjd18kKhyv07lhfSJdrPdM5P\nlyl21hsFf4L/mHCuoFau7gdsPfHPxxjVOcOpBrQzwQKBgQDdKXGD8PBNclxvrT3l\nGhfKBAIBnlGcC9mWejXKEe2dR7H9+nsBn/2dFo7sdf/5IV8ZB661qjZMOMMBZThW\n6mTyvD0lHQDNnQ3Z++4gCav9YKyYal42pCd6/VPsjISyeHxQy36fkJp+GSKTOESy\nuad0fovE6u9EmWw+npm/xtSrSQKBgQC4oTZ2H5xN/oREXiTh7+PLvwZ89hQhpTKh\nJIm4HOncK5uTc4KqzqCtPxtH9y7QObUxnBaa12oPIj3ketR6rcw/Xm8ww43yUdN5\nm7aWYq/CpbtqdXlTOEzWJnvPjIyS5TAVagG/Jjz3wRe9EP6F2pHEeVKoBnX3bMHe\nlUUnSzukVwKBgAfD1b15Lya49i/hmEO798va+isOYPUmoVwcLFlM6dfU1ZYCPmFf\nOatTSG9a8ULQ/iLF10d/k2p3r7kT0beTgTnYjBkKfKW7duoJY2HylPxPcZ/kVCx8\n9PnnfRPYFyyg+FRp4Kc/j30P6tvaZOcVh6CadNPUH9R7woYsUV+fXoYpAoGACLDm\nDGduhylc9o7r84rEUVn7pzQ6PF83Y+iBZx5NT+TpnOZKF1pErAMVeKzFEl41DlHH\nqqBLSM0W1sOFbwTxYWZDm6sI6og5iTbwQGIC3gnJKbi/7k/vJgGHwHxgPaX2PnvP\n+zyEkDERuf+ry4c/Z11Cq9AqC2yeL6kdKT1cYF8CgYEA3PiqvXQN0zwMeE+sBvZg\ni289XP9XCQF3VWqPzMKnIgQp7/Tugo6+NZBKCQsMf3HaEGBjTVJs/jcK8+TRXvaK\ne+7ZMaQj8VfBdYkssbu0NKDDhjJ+GtiseaDVWt7dcH0cfwxgFUHpQh7FoCrjFJ6h\n6ZEpMF6xmujs4qMpPz8aaI4=\n-----END PRIVATE KEY-----\n'
+rsa pkcs8 pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+rsa pkcs8 pem again true
+rsa pkcs8 pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+rsa pkcs8 pem half true
+rsa pkcs8 der <Buffer 30 82 04 bd 02 01 00 30 0d 06 09 2a 86 48 86 f7 0d 01 01 01 05 00 04 82 04 a7 30 82 04 a3 02 01 00 02 82 01 01 00 9f 81 0f b4 03 82 73 d0 25 91 e4 07 ... 1167 more bytes>
+rsa pkcs8 der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+rsa pkcs8 der again true
+rsa pkcs8 der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+rsa pkcs8 der half true
+rsa pkcs1 pem '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAn4EPtAOCc9AlkeQHPzHStgAbgs7bTZLwUBZdR8/KuKPEHLd4\nrHVTeT+O+XV2jRojdNhxJWTDvNd7nqQ0VEiZQHz/AJmSCpMaJMRBSFKrKb2wqVwG\nU/NsYOYL+QtiWN2lbzcEe6XC0dApr5ydQLrHqkHHig3RBordaZ6Aj+oBHqFEHYpP\ne7Tpe+OfVfHd1E6cS6M1FZcD1NNLYD5lFHpPI9bTwJlsde3uhGqC0ZCuEHg8lhzw\nOHrtIQbS0FVbb9k3+tVTU4fg/3L/vniUFAKwuCLqKnS2BYwdq/mzSnbLY7h/qixo\nR7jig3//kRhuaxwUkRz5iaiQkqgc5gHdrNP5zwIDAQABAoIBAG1lAvQfhBUSKPJK\nRn4dGbshj7zDSr2FjbQf4pIh/ZNtHk/jtavyO/HomZKV8V0NFExLNi7DUUvvLiW7\n0PgNYq5MDEjJCtSd10xoHa4QpLvYEZXWO7DQPwCmRofkOutf+NqyDS0QnvFvp2d+\nLov6jn5C5yvUFgw6qWiLAPmzMFlkgxbtjFAWMJB0zBMy2BqjntOJ6KnqtYRMQUxw\nTgXZDF4rhYVKtQVOpfg6hIlsaoPNrF7dofizJ099OOgDmCaEYqM++bUlEHxgrIVk\nwZz+bg43dfJCocr9O5YX0iXaz3TOT5cpdtYbBX+C/5hwrqBWru4HbD3xz8cY1TnD\nqQa0M8ECgYEA3Slxg/DwTXJcb6095RoXygQCAZ5RnAvZlno1yhHtnUex/fp7AZ/9\nnRaO7HX/+SFfGQeutao2TDjDAWU4Vupk8rw9JR0AzZ0N2fvuIAmr/WCsmGpeNqQn\nev1T7IyEsnh8UMt+n5CafhkikzhEsrmndH6LxOrvRJlsPp6Zv8bUq0kCgYEAuKE2\ndh+cTf6ERF4k4e/jy78GfPYUIaUyoSSJuBzp3Cubk3OCqs6grT8bR/cu0Dm1MZwW\nmtdqDyI95HrUeq3MP15vMMON8lHTeZu2lmKvwqW7anV5UzhM1iZ7z4yMkuUwFWoB\nvyY898EXvRD+hdqRxHlSqAZ192zB3pVFJ0s7pFcCgYAHw9W9eS8muPYv4ZhDu/fL\n2vorDmD1JqFcHCxZTOnX1NWWAj5hXzmrU0hvWvFC0P4ixddHf5Nqd6+5E9G3k4E5\n2IwZCnylu3bqCWNh8pT8T3Gf5FQsfPT5530T2BcsoPhUaeCnP499D+rb2mTnFYeg\nmnTT1B/Ue8KGLFFfn16GKQKBgAiw5gxnbocpXPaO6/OKxFFZ+6c0OjxfN2PogWce\nTU/k6ZzmShdaRKwDFXisxRJeNQ5Rx6qgS0jNFtbDhW8E8WFmQ5urCOqIOYk28EBi\nAt4JySm4v+5P7yYBh8B8YD2l9j57z/s8hJAxEbn/q8uHP2ddQqvQKgtsni+pHSk9\nXGBfAoGBANz4qr10DdM8DHhPrAb2YItvPVz/VwkBd1Vqj8zCpyIEKe/07oKOvjWQ\nSgkLDH9x2hBgY01SbP43CvPk0V72invu2TGkI/FXwXWJLLG7tDSgw4YyfhrYrHmg\n1Vre3XB9HH8MYBVB6UIexaAq4xSeoemRKTBesZro7OKjKT8/GmiO\n-----END RSA PRIVATE KEY-----\n'
+rsa pkcs1 pem public '-----BEGIN RSA PUBLIC KEY-----\nMIIBCgKCAQEAn4EPtAOCc9AlkeQHPzHStgAbgs7bTZLwUBZdR8/KuKPEHLd4rHVT\neT+O+XV2jRojdNhxJWTDvNd7nqQ0VEiZQHz/AJmSCpMaJMRBSFKrKb2wqVwGU/Ns\nYOYL+QtiWN2lbzcEe6XC0dApr5ydQLrHqkHHig3RBordaZ6Aj+oBHqFEHYpPe7Tp\ne+OfVfHd1E6cS6M1FZcD1NNLYD5lFHpPI9bTwJlsde3uhGqC0ZCuEHg8lhzwOHrt\nIQbS0FVbb9k3+tVTU4fg/3L/vniUFAKwuCLqKnS2BYwdq/mzSnbLY7h/qixoR7ji\ng3//kRhuaxwUkRz5iaiQkqgc5gHdrNP5zwIDAQAB\n-----END RSA PUBLIC KEY-----\n'
+rsa pkcs1 pem again true
+rsa pkcs1 pem again true
+rsa pkcs1 pem half true
+rsa pkcs1 der <Buffer 30 82 04 a3 02 01 00 02 82 01 01 00 9f 81 0f b4 03 82 73 d0 25 91 e4 07 3f 31 d2 b6 00 1b 82 ce db 4d 92 f0 50 16 5d 47 cf ca b8 a3 c4 1c b7 78 ac 75 ... 1141 more bytes>
+rsa pkcs1 der public <Buffer 30 82 01 0a 02 82 01 01 00 9f 81 0f b4 03 82 73 d0 25 91 e4 07 3f 31 d2 b6 00 1b 82 ce db 4d 92 f0 50 16 5d 47 cf ca b8 a3 c4 1c b7 78 ac 75 53 79 3f ... 220 more bytes>
+rsa pkcs1 der again true
+rsa pkcs1 der again true
+rsa pkcs1 der half true
+rsa sec1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 can only be used for EC keys.  
+rsa sec1 pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+rsa sec1 pem again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 can only be used for EC keys.  
+rsa sec1 pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+rsa sec1 pem half ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 can only be used for EC keys.  
+rsa sec1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 can only be used for EC keys.  
+rsa sec1 der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+rsa sec1 der again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 can only be used for EC keys.  
+rsa sec1 der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+rsa sec1 der half ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 can only be used for EC keys.  
+rsa spki pem ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+rsa spki pem public '-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAn4EPtAOCc9AlkeQHPzHS\ntgAbgs7bTZLwUBZdR8/KuKPEHLd4rHVTeT+O+XV2jRojdNhxJWTDvNd7nqQ0VEiZ\nQHz/AJmSCpMaJMRBSFKrKb2wqVwGU/NsYOYL+QtiWN2lbzcEe6XC0dApr5ydQLrH\nqkHHig3RBordaZ6Aj+oBHqFEHYpPe7Tpe+OfVfHd1E6cS6M1FZcD1NNLYD5lFHpP\nI9bTwJlsde3uhGqC0ZCuEHg8lhzwOHrtIQbS0FVbb9k3+tVTU4fg/3L/vniUFAKw\nuCLqKnS2BYwdq/mzSnbLY7h/qixoR7jig3//kRhuaxwUkRz5iaiQkqgc5gHdrNP5\nzwIDAQAB\n-----END PUBLIC KEY-----\n'
+rsa spki pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+rsa spki pem again true
+rsa spki pem half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+rsa spki der ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+rsa spki der public <Buffer 30 82 01 22 30 0d 06 09 2a 86 48 86 f7 0d 01 01 01 05 00 03 82 01 0f 00 30 82 01 0a 02 82 01 01 00 9f 81 0f b4 03 82 73 d0 25 91 e4 07 3f 31 d2 b6 00 ... 244 more bytes>
+rsa spki der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+rsa spki der again true
+rsa spki der half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+rsa x pem ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+rsa x pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+rsa x pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+rsa x pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+rsa x pem half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+rsa x der ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+rsa x der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+rsa x der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+rsa x der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+rsa x der half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+rsa undefined pem ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+rsa undefined pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+rsa undefined pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+rsa undefined pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+rsa undefined pem half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+rsa undefined der ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+rsa undefined der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+rsa undefined der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+rsa undefined der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+rsa undefined der half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+rsa jwk [ { kty: 'RSA', n: 'n4EPtAOCc9AlkeQHPzHStgAbgs7bTZLwUBZdR8_KuKPEHLd4rHVTeT-O-XV2jRojdNhxJWTDvNd7nqQ0VEiZQHz_AJmSCpMaJMRBSFKrKb2wqVwGU_NsYOYL-QtiWN2lbzcEe6XC0dApr5ydQLrHqkHHig3RBordaZ6Aj-oBHqFEHYpPe7Tpe-OfVfHd1E6cS6M1FZcD1NNLYD5lFHpPI9bTwJlsde3uhGqC0ZCuEHg8lhzwOHrtIQbS0FVbb9k3-tVTU4fg_3L_vniUFAKwuCLqKnS2BYwdq_mzSnbLY7h_qixoR7jig3__kRhuaxwUkRz5iaiQkqgc5gHdrNP5zw', e: 'AQAB', d: 'bWUC9B-EFRIo8kpGfh0ZuyGPvMNKvYWNtB_ikiH9k20eT-O1q_I78eiZkpXxXQ0UTEs2LsNRS-8uJbvQ-A1irkwMSMkK1J3XTGgdrhCku9gRldY7sNA_AKZGh-Q661_42rINLRCe8W-nZ34ui_qOfkLnK9QWDDqpaIsA-bMwWWSDFu2MUBYwkHTMEzLYGqOe04noqeq1hExBTHBOBdkMXiuFhUq1BU6l-DqEiWxqg82sXt2h-LMnT3046AOYJoRioz75tSUQfGCshWTBnP5uDjd18kKhyv07lhfSJdrPdM5Plyl21hsFf4L_mHCuoFau7gdsPfHPxxjVOcOpBrQzwQ', p: '3Slxg_DwTXJcb6095RoXygQCAZ5RnAvZlno1yhHtnUex_fp7AZ_9nRaO7HX_-SFfGQeutao2TDjDAWU4Vupk8rw9JR0AzZ0N2fvuIAmr_WCsmGpeNqQnev1T7IyEsnh8UMt-n5CafhkikzhEsrmndH6LxOrvRJlsPp6Zv8bUq0k', q: 'uKE2dh-cTf6ERF4k4e_jy78GfPYUIaUyoSSJuBzp3Cubk3OCqs6grT8bR_cu0Dm1MZwWmtdqDyI95HrUeq3MP15vMMON8lHTeZu2lmKvwqW7anV5UzhM1iZ7z4yMkuUwFWoBvyY898EXvRD-hdqRxHlSqAZ192zB3pVFJ0s7pFc', dp: 'B8PVvXkvJrj2L-GYQ7v3y9r6Kw5g9SahXBwsWUzp19TVlgI-YV85q1NIb1rxQtD-IsXXR3-TanevuRPRt5OBOdiMGQp8pbt26gljYfKU_E9xn-RULHz0-ed9E9gXLKD4VGngpz-PfQ_q29pk5xWHoJp009Qf1HvChixRX59ehik', dq: 'CLDmDGduhylc9o7r84rEUVn7pzQ6PF83Y-iBZx5NT-TpnOZKF1pErAMVeKzFEl41DlHHqqBLSM0W1sOFbwTxYWZDm6sI6og5iTbwQGIC3gnJKbi_7k_vJgGHwHxgPaX2PnvP-zyEkDERuf-ry4c_Z11Cq9AqC2yeL6kdKT1cYF8', qi: '3PiqvXQN0zwMeE-sBvZgi289XP9XCQF3VWqPzMKnIgQp7_Tugo6-NZBKCQsMf3HaEGBjTVJs_jcK8-TRXvaKe-7ZMaQj8VfBdYkssbu0NKDDhjJ-GtiseaDVWt7dcH0cfwxgFUHpQh7FoCrjFJ6h6ZEpMF6xmujs4qMpPz8aaI4' }, { kty: 'RSA', n: 'n4EPtAOCc9AlkeQHPzHStgAbgs7bTZLwUBZdR8_KuKPEHLd4rHVTeT-O-XV2jRojdNhxJWTDvNd7nqQ0VEiZQHz_AJmSCpMaJMRBSFKrKb2wqVwGU_NsYOYL-QtiWN2lbzcEe6XC0dApr5ydQLrHqkHHig3RBordaZ6Aj-oBHqFEHYpPe7Tpe-OfVfHd1E6cS6M1FZcD1NNLYD5lFHpPI9bTwJlsde3uhGqC0ZCuEHg8lhzwOHrtIQbS0FVbb9k3-tVTU4fg_3L_vniUFAKwuCLqKnS2BYwdq_mzSnbLY7h_qixoR7jig3__kRhuaxwUkRz5iaiQkqgc5gHdrNP5zw', e: 'AQAB' } ]
+rsa jwk true
+rsa equals [
+  true,  true,  false,
+  false, false, false,
+  false, false, false,
+  false, false, false
+]
+rsa aes-128-cbc [ '-----BEGIN ENCRYPTED PRIVATE KEY-----', 1886, true, true ]
+rsa aes-256-cbc [ '-----BEGIN ENCRYPTED PRIVATE KEY-----', 1886, true, true ]
+rsa aes-192-cbc [ '-----BEGIN RSA PRIVATE KEY-----', 1766, true, true ]
+ec [ PrivateKeyObject {}, PublicKeyObject {}, 'private', 'public', 'ec', { namedCurve: 'secp521r1' }, { namedCurve: 'secp521r1' }, undefined, true, '[object KeyObject]', [], '{}' ]
+ec pkcs8 pem '-----BEGIN PRIVATE KEY-----\nMIHuAgEAMBAGByqGSM49AgEGBSuBBAAjBIHWMIHTAgEBBEIACFE43av1ypdfWGD5\nGgjpHW1fmnatQBh2akdmgLVc0znoq2xytfrNsqKlCsJb0IZkfdPi5umehMosNgn9\n8Xf+sm2hgYkDgYYABABymSyzrAjs8+XGPe3sDVGowfee8vgvlPPHN79d55hmcerG\nJf6CV7vQOUZEyqo6r48npFhfu8rQ8kV2IAheXI9CrQHcppR7zoi8V5BIWsl0JzQr\nw1+IfYbWWgiTd+JH5guqVeToUB4q2lckrFHWkJAIAz68EKyZm51/XMJRnz/h6h2U\ndQ==\n-----END PRIVATE KEY-----\n'
+ec pkcs8 pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+ec pkcs8 pem again true
+ec pkcs8 pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+ec pkcs8 pem half true
+ec pkcs8 der <Buffer 30 81 ee 02 01 00 30 10 06 07 2a 86 48 ce 3d 02 01 06 05 2b 81 04 00 23 04 81 d6 30 81 d3 02 01 01 04 42 00 08 51 38 dd ab f5 ca 97 5f 58 60 f9 1a 08 ... 191 more bytes>
+ec pkcs8 der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+ec pkcs8 der again true
+ec pkcs8 der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+ec pkcs8 der half true
+ec pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ec pkcs1 pem public ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ec pkcs1 pem again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ec pkcs1 pem again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ec pkcs1 pem half ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ec pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ec pkcs1 der public ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ec pkcs1 der again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ec pkcs1 der again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ec pkcs1 der half ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ec sec1 pem '-----BEGIN EC PRIVATE KEY-----\nMIHcAgEBBEIACFE43av1ypdfWGD5GgjpHW1fmnatQBh2akdmgLVc0znoq2xytfrN\nsqKlCsJb0IZkfdPi5umehMosNgn98Xf+sm2gBwYFK4EEACOhgYkDgYYABABymSyz\nrAjs8+XGPe3sDVGowfee8vgvlPPHN79d55hmcerGJf6CV7vQOUZEyqo6r48npFhf\nu8rQ8kV2IAheXI9CrQHcppR7zoi8V5BIWsl0JzQrw1+IfYbWWgiTd+JH5guqVeTo\nUB4q2lckrFHWkJAIAz68EKyZm51/XMJRnz/h6h2UdQ==\n-----END EC PRIVATE KEY-----\n'
+ec sec1 pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+ec sec1 pem again true
+ec sec1 pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+ec sec1 pem half true
+ec sec1 der <Buffer 30 81 dc 02 01 01 04 42 00 08 51 38 dd ab f5 ca 97 5f 58 60 f9 1a 08 e9 1d 6d 5f 9a 76 ad 40 18 76 6a 47 66 80 b5 5c d3 39 e8 ab 6c 72 b5 fa cd b2 a2 ... 173 more bytes>
+ec sec1 der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+ec sec1 der again true
+ec sec1 der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+ec sec1 der half true
+ec spki pem ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+ec spki pem public '-----BEGIN PUBLIC KEY-----\nMIGbMBAGByqGSM49AgEGBSuBBAAjA4GGAAQAcpkss6wI7PPlxj3t7A1RqMH3nvL4\nL5Tzxze/XeeYZnHqxiX+gle70DlGRMqqOq+PJ6RYX7vK0PJFdiAIXlyPQq0B3KaU\ne86IvFeQSFrJdCc0K8NfiH2G1loIk3fiR+YLqlXk6FAeKtpXJKxR1pCQCAM+vBCs\nmZudf1zCUZ8/4eodlHU=\n-----END PUBLIC KEY-----\n'
+ec spki pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+ec spki pem again true
+ec spki pem half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+ec spki der ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+ec spki der public <Buffer 30 81 9b 30 10 06 07 2a 86 48 ce 3d 02 01 06 05 2b 81 04 00 23 03 81 86 00 04 00 72 99 2c b3 ac 08 ec f3 e5 c6 3d ed ec 0d 51 a8 c1 f7 9e f2 f8 2f 94 ... 108 more bytes>
+ec spki der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+ec spki der again true
+ec spki der half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+ec x pem ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ec x pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ec x pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ec x pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ec x pem half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ec x der ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ec x der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ec x der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ec x der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ec x der half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ec undefined pem ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ec undefined pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ec undefined pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ec undefined pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ec undefined pem half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ec undefined der ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ec undefined der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ec undefined der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ec undefined der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ec undefined der half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ec jwk [ { kty: 'EC', x: 'AHKZLLOsCOzz5cY97ewNUajB957y-C-U88c3v13nmGZx6sYl_oJXu9A5RkTKqjqvjyekWF-7ytDyRXYgCF5cj0Kt', y: 'AdymlHvOiLxXkEhayXQnNCvDX4h9htZaCJN34kfmC6pV5OhQHiraVySsUdaQkAgDPrwQrJmbnX9cwlGfP-HqHZR1', crv: 'P-521', d: 'AAhRON2r9cqXX1hg-RoI6R1tX5p2rUAYdmpHZoC1XNM56KtscrX6zbKipQrCW9CGZH3T4ubpnoTKLDYJ_fF3_rJt' }, { kty: 'EC', x: 'AHKZLLOsCOzz5cY97ewNUajB957y-C-U88c3v13nmGZx6sYl_oJXu9A5RkTKqjqvjyekWF-7ytDyRXYgCF5cj0Kt', y: 'AdymlHvOiLxXkEhayXQnNCvDX4h9htZaCJN34kfmC6pV5OhQHiraVySsUdaQkAgDPrwQrJmbnX9cwlGfP-HqHZR1', crv: 'P-521' } ]
+ec jwk true
+ec equals [
+  false, false, false,
+  true,  true,  false,
+  false, false, false,
+  false, false, false
+]
+ec aes-128-cbc [ '-----BEGIN ENCRYPTED PRIVATE KEY-----', 566, true, true ]
+ec aes-256-cbc [ '-----BEGIN ENCRYPTED PRIVATE KEY-----', 566, true, true ]
+ec aes-192-cbc [ '-----BEGIN EC PRIVATE KEY-----', 444, true, true ]
+ed [ PrivateKeyObject {}, PublicKeyObject {}, 'private', 'public', 'ed25519', {}, {}, undefined, true, '[object KeyObject]', [], '{}' ]
+ed pkcs8 pem '-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g\n-----END PRIVATE KEY-----\n'
+ed pkcs8 pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+ed pkcs8 pem again true
+ed pkcs8 pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+ed pkcs8 pem half true
+ed pkcs8 der <Buffer 30 2e 02 01 00 30 05 06 03 2b 65 70 04 22 04 20 9d 61 b1 9d ef fd 5a 60 ba 84 4a f4 92 ec 2c c4 44 49 c5 69 7b 32 69 19 70 3b ac 03 1c ae 7f 60>
+ed pkcs8 der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+ed pkcs8 der again true
+ed pkcs8 der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+ed pkcs8 der half true
+ed pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ed pkcs1 pem public ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ed pkcs1 pem again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ed pkcs1 pem again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ed pkcs1 pem half ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ed pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ed pkcs1 der public ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ed pkcs1 der again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ed pkcs1 der again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ed pkcs1 der half ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+ed sec1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 can only be used for EC keys.  
+ed sec1 pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+ed sec1 pem again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 can only be used for EC keys.  
+ed sec1 pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+ed sec1 pem half ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 can only be used for EC keys.  
+ed sec1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 can only be used for EC keys.  
+ed sec1 der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+ed sec1 der again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 can only be used for EC keys.  
+ed sec1 der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+ed sec1 der half ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 can only be used for EC keys.  
+ed spki pem ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+ed spki pem public '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n-----END PUBLIC KEY-----\n'
+ed spki pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+ed spki pem again true
+ed spki pem half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+ed spki der ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+ed spki der public <Buffer 30 2a 30 05 06 03 2b 65 70 03 21 00 d7 5a 98 01 82 b1 0a b7 d5 4b fe d3 c9 64 07 3a 0e e1 72 f3 da a6 23 25 af 02 1a 68 f7 07 51 1a>
+ed spki der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+ed spki der again true
+ed spki der half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+ed x pem ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ed x pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ed x pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ed x pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ed x pem half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ed x der ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ed x der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ed x der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ed x der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ed x der half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+ed undefined pem ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ed undefined pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ed undefined pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ed undefined pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ed undefined pem half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ed undefined der ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ed undefined der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ed undefined der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ed undefined der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ed undefined der half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+ed jwk [ { crv: 'Ed25519', d: 'nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A', x: '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo', kty: 'OKP' }, { crv: 'Ed25519', x: '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo', kty: 'OKP' } ]
+ed jwk true
+ed equals [
+  false, false, false,
+  false, false, false,
+  true,  true,  false,
+  false, false, false
+]
+ed aes-128-cbc [ '-----BEGIN ENCRYPTED PRIVATE KEY-----', 302, true, true ]
+ed aes-256-cbc [ '-----BEGIN ENCRYPTED PRIVATE KEY-----', 302, true, true ]
+ed aes-192-cbc ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 can only be used for EC keys.  
+p256 [ PrivateKeyObject {}, PublicKeyObject {}, 'private', 'public', 'ec', { namedCurve: 'prime256v1' }, { namedCurve: 'prime256v1' }, undefined, true, '[object KeyObject]', [], '{}' ]
+p256 pkcs8 pem '-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg99jPq2eESHoRTn4H\nd0awek0AQwfEdf9q47s2CGkz2EKhRANCAAR8HLEEUaLx8Kfdvag3qKQM+LymWlHL\nRgYd3qh492b1FAPVKlNml80mDMu5Fz22puHTEfX5XpzWh7KQl9dH6c2j\n-----END PRIVATE KEY-----\n'
+p256 pkcs8 pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+p256 pkcs8 pem again true
+p256 pkcs8 pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+p256 pkcs8 pem half true
+p256 pkcs8 der <Buffer 30 81 87 02 01 00 30 13 06 07 2a 86 48 ce 3d 02 01 06 08 2a 86 48 ce 3d 03 01 07 04 6d 30 6b 02 01 01 04 20 f7 d8 cf ab 67 84 48 7a 11 4e 7e 07 77 46 ... 88 more bytes>
+p256 pkcs8 der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+p256 pkcs8 der again true
+p256 pkcs8 der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+p256 pkcs8 der half true
+p256 pkcs1 pem ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+p256 pkcs1 pem public ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+p256 pkcs1 pem again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+p256 pkcs1 pem again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+p256 pkcs1 pem half ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+p256 pkcs1 der ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+p256 pkcs1 der public ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+p256 pkcs1 der again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+p256 pkcs1 der again ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+p256 pkcs1 der half ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding pkcs1 can only be used for RSA keys.  
+p256 sec1 pem '-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIPfYz6tnhEh6EU5+B3dGsHpNAEMHxHX/auO7NghpM9hCoAoGCCqGSM49\nAwEHoUQDQgAEfByxBFGi8fCn3b2oN6ikDPi8plpRy0YGHd6oePdm9RQD1SpTZpfN\nJgzLuRc9tqbh0xH1+V6c1oeykJfXR+nNow==\n-----END EC PRIVATE KEY-----\n'
+p256 sec1 pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+p256 sec1 pem again true
+p256 sec1 pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+p256 sec1 pem half true
+p256 sec1 der <Buffer 30 77 02 01 01 04 20 f7 d8 cf ab 67 84 48 7a 11 4e 7e 07 77 46 b0 7a 4d 00 43 07 c4 75 ff 6a e3 bb 36 08 69 33 d8 42 a0 0a 06 08 2a 86 48 ce 3d 03 01 ... 71 more bytes>
+p256 sec1 der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+p256 sec1 der again true
+p256 sec1 der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+p256 sec1 der half true
+p256 spki pem ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+p256 spki pem public '-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEfByxBFGi8fCn3b2oN6ikDPi8plpR\ny0YGHd6oePdm9RQD1SpTZpfNJgzLuRc9tqbh0xH1+V6c1oeykJfXR+nNow==\n-----END PUBLIC KEY-----\n'
+p256 spki pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+p256 spki pem again true
+p256 spki pem half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+p256 spki der ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+p256 spki der public <Buffer 30 59 30 13 06 07 2a 86 48 ce 3d 02 01 06 08 2a 86 48 ce 3d 03 01 07 03 42 00 04 7c 1c b1 04 51 a2 f1 f0 a7 dd bd a8 37 a8 a4 0c f8 bc a6 5a 51 cb 46 ... 41 more bytes>
+p256 spki der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+p256 spki der again true
+p256 spki der half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'spki'  
+p256 x pem ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+p256 x pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+p256 x pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+p256 x pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+p256 x pem half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+p256 x der ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+p256 x der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+p256 x der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+p256 x der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+p256 x der half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'x'  
+p256 undefined pem ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+p256 undefined pem public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+p256 undefined pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+p256 undefined pem again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+p256 undefined pem half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+p256 undefined der ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+p256 undefined der public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+p256 undefined der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+p256 undefined der again ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+p256 undefined der half ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+p256 jwk [ { kty: 'EC', x: 'fByxBFGi8fCn3b2oN6ikDPi8plpRy0YGHd6oePdm9RQ', y: 'A9UqU2aXzSYMy7kXPbam4dMR9flenNaHspCX10fpzaM', crv: 'P-256', d: '99jPq2eESHoRTn4Hd0awek0AQwfEdf9q47s2CGkz2EI' }, { kty: 'EC', x: 'fByxBFGi8fCn3b2oN6ikDPi8plpRy0YGHd6oePdm9RQ', y: 'A9UqU2aXzSYMy7kXPbam4dMR9flenNaHspCX10fpzaM', crv: 'P-256' } ]
+p256 jwk true
+p256 equals [
+  false, false, false,
+  false, false, false,
+  false, false, false,
+  true,  true,  false
+]
+p256 aes-128-cbc [ '-----BEGIN ENCRYPTED PRIVATE KEY-----', 412, true, true ]
+p256 aes-256-cbc [ '-----BEGIN ENCRYPTED PRIVATE KEY-----', 412, true, true ]
+p256 aes-192-cbc [ '-----BEGIN EC PRIVATE KEY-----', 314, true, true ]
+file aes256 true
+file aes256 public true
+file aes256 other ! Error ERR_OSSL_BAD_DECRYPT error:1C800064:Provider routines::bad decrypt Provider routines bad decrypt
+file aes256 none ! Error ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED error:07880109:common libcrypto routines::interrupted or cancelled common libcrypto routines interrupted or cancelled
+file aes256 none ! Error ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED error:07880109:common libcrypto routines::interrupted or cancelled common libcrypto routines interrupted or cancelled
+file aes256 long ! Error ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED error:07880109:common libcrypto routines::interrupted or cancelled common libcrypto routines interrupted or cancelled
+file aes256 empty ! Error ERR_OSSL_BAD_DECRYPT error:1C800064:Provider routines::bad decrypt Provider routines bad decrypt
+file des3 true
+file des3 public true
+file des3 other ! Error ERR_OSSL_BAD_DECRYPT error:1C800064:Provider routines::bad decrypt Provider routines bad decrypt
+file des3 none ! Error ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED error:07880109:common libcrypto routines::interrupted or cancelled common libcrypto routines interrupted or cancelled
+file des3 none ! Error ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED error:07880109:common libcrypto routines::interrupted or cancelled common libcrypto routines interrupted or cancelled
+file des3 long ! Error ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED error:07880109:common libcrypto routines::interrupted or cancelled common libcrypto routines interrupted or cancelled
+file des3 empty ! Error ERR_OSSL_BAD_DECRYPT error:1C800064:Provider routines::bad decrypt Provider routines bad decrypt
+file scrypt true
+file scrypt public true
+file scrypt other ! Error ERR_OSSL_BAD_DECRYPT error:1C800064:Provider routines::bad decrypt Provider routines bad decrypt
+file scrypt none ! Error ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED error:07880109:common libcrypto routines::interrupted or cancelled common libcrypto routines interrupted or cancelled
+file scrypt none ! Error ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED error:07880109:common libcrypto routines::interrupted or cancelled common libcrypto routines interrupted or cancelled
+file scrypt long ! Error ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED error:07880109:common libcrypto routines::interrupted or cancelled common libcrypto routines interrupted or cancelled
+file scrypt empty ! Error ERR_OSSL_BAD_DECRYPT error:1C800064:Provider routines::bad decrypt Provider routines bad decrypt
+file oldAes128 true
+file oldAes128 public true
+file oldAes128 other ! Error ERR_OSSL_BAD_DECRYPT error:1C800064:Provider routines::bad decrypt Provider routines bad decrypt
+file oldAes128 none ! Error ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED error:07880109:common libcrypto routines::interrupted or cancelled common libcrypto routines interrupted or cancelled
+file oldAes128 none ! Error ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED error:07880109:common libcrypto routines::interrupted or cancelled common libcrypto routines interrupted or cancelled
+file oldAes128 long ! Error ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED error:07880109:common libcrypto routines::interrupted or cancelled common libcrypto routines interrupted or cancelled
+file oldAes128 empty ! Error ERR_OSSL_BAD_DECRYPT error:1C800064:Provider routines::bad decrypt Provider routines bad decrypt
+file oldDes3 true
+file oldDes3 public true
+file oldDes3 other ! Error ERR_OSSL_BAD_DECRYPT error:1C800064:Provider routines::bad decrypt Provider routines bad decrypt
+file oldDes3 none ! Error ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED error:07880109:common libcrypto routines::interrupted or cancelled common libcrypto routines interrupted or cancelled
+file oldDes3 none ! Error ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED error:07880109:common libcrypto routines::interrupted or cancelled common libcrypto routines interrupted or cancelled
+file oldDes3 long ! Error ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED error:07880109:common libcrypto routines::interrupted or cancelled common libcrypto routines interrupted or cancelled
+file oldDes3 empty ! Error ERR_OSSL_BAD_DECRYPT error:1C800064:Provider routines::bad decrypt Provider routines bad decrypt
+file certificate ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+file certificate public true
+file certificate other ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+file certificate none ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+file certificate none ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+file certificate long 'public'
+file certificate empty 'public'
+file compressed ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+file compressed public true
+file compressed other ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+file compressed none ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+file compressed none ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+file compressed long 'public'
+file compressed empty 'public'
+file plain true
+file plain public true
+file plain other 'private'
+file plain none 'private'
+file plain none true
+file plain long 'public'
+file plain empty 'public'
+no password ! TypeError ERR_MISSING_PASSPHRASE Passphrase required for encrypted key  
+text empty ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text empty public ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text word ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text word public ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text label ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text label public ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text cut ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text cut public ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text cut end ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text cut end public ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text other end ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text other end public ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text lines of Windows { namedCurve: 'prime256v1' }
+text lines of Windows public { namedCurve: 'prime256v1' }
+text around { namedCurve: 'prime256v1' }
+text around public { namedCurve: 'prime256v1' }
+text trimmed { namedCurve: 'prime256v1' }
+text trimmed public { namedCurve: 'prime256v1' }
+text a mark { namedCurve: 'prime256v1' }
+text a mark public { namedCurve: 'prime256v1' }
+text spaces after { namedCurve: 'prime256v1' }
+text spaces after public { namedCurve: 'prime256v1' }
+text short lines ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text short lines public ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text one line ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text one line public ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text indented ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text indented public ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text stars ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text stars public ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text other label { namedCurve: 'prime256v1' }
+text other label public { namedCurve: 'prime256v1' }
+text sec1 as pkcs8 ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text sec1 as pkcs8 public ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text parameters { namedCurve: 'prime256v1' }
+text parameters public { namedCurve: 'prime256v1' }
+text two { namedCurve: 'prime256v1' }
+text two public { namedCurve: 'prime256v1' }
+text public too { namedCurve: 'prime256v1' }
+text public too public { namedCurve: 'secp521r1' }
+text dashes ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text dashes public ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text certificate ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text certificate public { namedCurve: 'prime256v1' }
+text public ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text public public { namedCurve: 'secp521r1' }
+text bytes { namedCurve: 'prime256v1' }
+text bytes public { namedCurve: 'prime256v1' }
+text zeros ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text zeros public ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+text hex { namedCurve: 'prime256v1' }
+text hex public { namedCurve: 'prime256v1' }
+der pkcs8 as pkcs8 'private'
+der pkcs8 as pkcs8 public 'public'
+der pkcs8 as pkcs1 'private'
+der pkcs8 as pkcs1 public 'public'
+der pkcs8 as sec1 'private'
+der pkcs8 as sec1 public 'public'
+der sec1 as pkcs1 'private'
+der sec1 as pkcs1 public 'public'
+der sec1 as sec1 'private'
+der sec1 as sec1 public 'public'
+der more as pkcs8 'private'
+der more as pkcs8 public 'public'
+der spki as spki ! TypeError ERR_INVALID_ARG_VALUE The property 'key.type' is invalid. Received 'spki'  
+der spki as spki public 'public'
+der spki as pkcs1 ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+der spki as sec1 ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+no key undefined ! TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined  
+no key undefined ! TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received undefined  
+no key null ! TypeError undefined Cannot destructure property 'key' of 'key' as it is null.  
+no key null ! TypeError undefined Cannot destructure property 'key' of 'key' as it is null.  
+no key {} ! TypeError ERR_INVALID_ARG_TYPE The "key.key" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined  
+no key {} ! TypeError ERR_INVALID_ARG_TYPE The "key.key" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received undefined  
+no key { key: '-----BEGIN PRIVATE KEY ! TypeError ERR_INVALID_ARG_VALUE The property 'key.format' is invalid. Received 'nope'  
+no key { key: '-----BEGIN PRIVATE KEY ! TypeError ERR_INVALID_ARG_VALUE The property 'key.format' is invalid. Received 'nope'  
+no key { key: '-----BEGIN PRIVATE KEY ! TypeError ERR_INVALID_ARG_VALUE The property 'key.type' is invalid. Received 'nope'  
+no key { key: '-----BEGIN PRIVATE KEY ! TypeError ERR_INVALID_ARG_VALUE The property 'key.type' is invalid. Received 'nope'  
+no key { key: '-----BEGIN PRIVATE KEY ! TypeError ERR_INVALID_ARG_VALUE The property 'key.type' is invalid. Received undefined  
+no key { key: '-----BEGIN PRIVATE KEY ! TypeError ERR_INVALID_ARG_VALUE The property 'key.type' is invalid. Received undefined  
+no key { key: '-----BEGIN PRIVATE KEY ! TypeError ERR_INVALID_ARG_VALUE The property 'key.passphrase' is invalid. Received null  
+no key { key: '-----BEGIN PRIVATE KEY ! TypeError ERR_INVALID_ARG_VALUE The property 'key.passphrase' is invalid. Received null  
+no key PublicKeyObject {} ! TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received an instance of PublicKeyObject  
+no key PublicKeyObject {} ! TypeError ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE Invalid key object type public, expected private.  
+no key PrivateKeyObject {} ! TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received an instance of PrivateKeyObject  
+no key PrivateKeyObject {} PublicKeyObject {}
+no key { key: PrivateKeyObject {} } ! TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received an instance of PrivateKeyObject  
+no key { key: PrivateKeyObject {} } PublicKeyObject {}
+no key { key: PublicKeyObject {} } ! TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received an instance of PublicKeyObject  
+no key { key: PublicKeyObject {} } ! TypeError ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE Invalid key object type public, expected private.  
+no key SecretKeyObject {} ! TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received an instance of SecretKeyObject  
+no key SecretKeyObject {} ! TypeError ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE Invalid key object type secret, expected private.  
+no key { key: null, format: 'jwk' } ! TypeError ERR_INVALID_ARG_TYPE The "key.key" property must be of type object. Received null  
+no key { key: null, format: 'jwk' } ! TypeError ERR_INVALID_ARG_TYPE The "key.key" property must be of type object. Received null  
+jwk nothing ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK format  
+jwk nothing public ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK format  
+jwk kind ! TypeError ERR_CRYPTO_INVALID_JWK x is not a supported JWK key type  
+jwk kind public ! TypeError ERR_CRYPTO_INVALID_JWK x is not a supported JWK key type  
+jwk oct ! TypeError ERR_CRYPTO_INVALID_JWK oct is not a supported JWK key type  
+jwk oct public ! TypeError ERR_CRYPTO_INVALID_JWK oct is not a supported JWK key type  
+jwk RSA alone ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK RSA key  
+jwk RSA alone public ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK RSA key  
+jwk EC alone ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK EC key  
+jwk EC alone public ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK EC key  
+jwk EC curve ! TypeError ERR_CRYPTO_INVALID_CURVE Invalid EC curve name  
+jwk EC curve public ! TypeError ERR_CRYPTO_INVALID_CURVE Invalid EC curve name  
+jwk EC point ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK EC key  
+jwk EC point public ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK EC key  
+jwk EC swapped ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK EC key  
+jwk EC swapped public ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK EC key  
+jwk OKP alone ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK OKP key  
+jwk OKP alone public ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK OKP key  
+jwk OKP short ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK OKP key  
+jwk OKP short public ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK OKP key  
+jwk OKP curve ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK OKP key  
+jwk OKP curve public ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK OKP key  
+jwk OKP number ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK OKP key  
+jwk OKP number public ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK OKP key  
+jwk OKP half ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK OKP key  
+jwk OKP half public ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK OKP key  
+jwk RSA no p ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK RSA key  
+jwk RSA no p public ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK RSA key  
+jwk RSA no dp ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK RSA key  
+jwk RSA no dp public ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK RSA key  
+jwk RSA number ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK RSA key  
+jwk RSA number public ! TypeError ERR_CRYPTO_INVALID_JWK Invalid JWK RSA key  
+jwk RSA half ! TypeError ERR_CRYPTO_INVALID_JWK JWK does not contain private key material  
+jwk RSA half public 'rsa'
+jwk RSA padded 'rsa'
+jwk RSA padded public 'rsa'
+jwk more 'ec'
+jwk more public 'ec'
+export undefined ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received undefined  
+export undefined public ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received undefined  
+export null ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null  
+export null public ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null  
+export 'x' ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')  
+export 'x' public ! TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')  
+export {} ! TypeError ERR_INVALID_ARG_VALUE The property 'options.format' is invalid. Received undefined  
+export {} public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.format' is invalid. Received undefined  
+export { format: 'pem' } ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+export { format: 'pem' } public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received undefined  
+export { type: 'pkcs8' } ! TypeError ERR_INVALID_ARG_VALUE The property 'options.format' is invalid. Received undefined  
+export { type: 'pkcs8' } public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.format' is invalid. Received undefined  
+export { format: 'x', type: 'pkcs8' } ! TypeError ERR_INVALID_ARG_VALUE The property 'options.format' is invalid. Received 'x'  
+export { format: 'x', type: 'pkcs8' } public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.format' is invalid. Received 'x'  
+export { format: 'jwk', type: 'x' } { kty: 'EC', x: 'AHKZLLOsCOzz5cY97ewNUajB957y-C-U88c3v13nmGZx6sYl_oJXu9A5RkTKqjqvjyekWF-7ytDyRXYgCF5cj0Kt', y: 'AdymlHvOiLxXkEhayXQnNCvDX4h9htZaCJN34kfmC6pV5OhQHiraVySsUdaQkAgDPrwQrJmbnX9cwlGfP-HqHZR1', crv: 'P-521', d: 'AAhRON2r9cqXX1hg-RoI6R1tX5p2rUAYdmpHZoC1XNM56KtscrX6zbKipQrCW9CGZH3T4ubpnoTKLDYJ_fF3_rJt' }
+export { format: 'jwk', type: 'x' } public { kty: 'EC', x: 'AHKZLLOsCOzz5cY97ewNUajB957y-C-U88c3v13nmGZx6sYl_oJXu9A5RkTKqjqvjyekWF-7ytDyRXYgCF5cj0Kt', y: 'AdymlHvOiLxXkEhayXQnNCvDX4h9htZaCJN34kfmC6pV5OhQHiraVySsUdaQkAgDPrwQrJmbnX9cwlGfP-HqHZR1', crv: 'P-521' }
+export { format: 'pem', type: 'pkcs8', cipher: 'aes-256-cbc' } ! TypeError ERR_INVALID_ARG_VALUE The property 'options.passphrase' is invalid. Received undefined  
+export { format: 'pem', type: 'pkcs8', cipher: 'aes-256-cbc' } public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+export { format: 'pem', type: 'pkcs8', cipher: 'nope', passphrase: 'a' } ! Error ERR_CRYPTO_UNKNOWN_CIPHER Unknown cipher  
+export { format: 'pem', type: 'pkcs8', cipher: 'nope', passphrase: 'a' } public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+export { format: 'der', type: 'sec1', cipher: 'aes-256-cbc', passphrase: 'a' } ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding sec1 does not support encryption.  
+export { format: 'der', type: 'sec1', cipher: 'aes-256-cbc', passphrase: 'a' } public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'sec1'  
+export { format: 'pem', type: 'pkcs8', passphrase: 'a' } ! TypeError ERR_INVALID_ARG_VALUE The property 'options.cipher' is invalid. Received undefined  
+export { format: 'pem', type: 'pkcs8', passphrase: 'a' } public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+export { format: 'pem', type: 'pkcs8', cipher: 1, passphrase: 'a' } ! TypeError ERR_INVALID_ARG_VALUE The property 'options.cipher' is invalid. Received 1  
+export { format: 'pem', type: 'pkcs8', cipher: 1, passphrase: 'a' } public ! TypeError ERR_INVALID_ARG_VALUE The property 'options.type' is invalid. Received 'pkcs8'  
+export { format: 'jwk', cipher: 'aes-256-cbc', passphrase: 'a' } ! Error ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS The selected key encoding jwk does not support encryption.  
+export { format: 'jwk', cipher: 'aes-256-cbc', passphrase: 'a' } public { kty: 'EC', x: 'AHKZLLOsCOzz5cY97ewNUajB957y-C-U88c3v13nmGZx6sYl_oJXu9A5RkTKqjqvjyekWF-7ytDyRXYgCF5cj0Kt', y: 'AdymlHvOiLxXkEhayXQnNCvDX4h9htZaCJN34kfmC6pV5OhQHiraVySsUdaQkAgDPrwQrJmbnX9cwlGfP-HqHZR1', crv: 'P-521' }
+equals ! TypeError ERR_INVALID_ARG_TYPE The "otherKeyObject" argument must be an instance of KeyObject. Received type number (1)  
+equals [ false, false ]
+as secret ! TypeError ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE Invalid key object type private, expected secret.  
+as secret ! TypeError ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE Invalid key object type public, expected secret.  
+token rs256 [ [ true, true ], [ false, false ] ]
+token rs256 [ 256, [ true, true ], [ false, false ], [ false, false ] ]
+token rs256 true
+token rs256 [ true, true ]
+token ps384 [ [ true, true ], [ false, false ] ]
+token ps384 [ 256, [ true, true ], [ false, false ], [ false, false ] ]
+token ps384 [ true, true ]
+token es512 [ [ true, true ], [ false, false ] ]
+token es512 [ 132, [ true, true ], [ false, false ], [ false, false ] ]
+token es512 [ true, true ]
+token eddsa [ [ true, true ], [ false, false ] ]
+token eddsa [ 64, [ true, true ], [ false, false ], [ false, false ] ]
+token eddsa true
+sign null rsa [ true, 'e6309fae3e63c5eb6179f8bf3d24c1e1' ]
+sign null ec [ true, '' ]
+sign null ed [ true, '' ]
+sign null p256 [ true, '' ]
+sign undefined rsa [ true, 'e6309fae3e63c5eb6179f8bf3d24c1e1' ]
+sign undefined ec [ true, '' ]
+sign undefined ed [ true, '' ]
+sign undefined p256 [ true, '' ]
+sign sha256 rsa [ true, 'e6309fae3e63c5eb6179f8bf3d24c1e1' ]
+Sign sha256 rsa true
+sign sha256 ec [ true, '' ]
+Sign sha256 ec true
+sign sha256 ed ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+Sign sha256 ed ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+sign sha256 p256 [ true, '' ]
+Sign sha256 p256 true
+sign RSA-SHA256 rsa [ true, 'e6309fae3e63c5eb6179f8bf3d24c1e1' ]
+Sign RSA-SHA256 rsa true
+sign RSA-SHA256 ec [ true, '' ]
+Sign RSA-SHA256 ec true
+sign RSA-SHA256 ed ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+Sign RSA-SHA256 ed ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+sign RSA-SHA256 p256 [ true, '' ]
+Sign RSA-SHA256 p256 true
+sign md5 rsa [ true, 'ea4b09a6ced3ceede1c1dd5b912e0fe0' ]
+Sign md5 rsa true
+sign md5 ec [ true, '' ]
+Sign md5 ec true
+sign md5 ed ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+Sign md5 ed ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+sign md5 p256 [ true, '' ]
+Sign md5 p256 true
+sign sha1 rsa [ true, '702495b4fef2697fc32c9bee2295e306' ]
+Sign sha1 rsa true
+sign sha1 ec [ true, '' ]
+Sign sha1 ec true
+sign sha1 ed ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+Sign sha1 ed ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+sign sha1 p256 [ true, '' ]
+Sign sha1 p256 true
+sign sha224 rsa [ true, '8e4170ac0987e7359396b0d57f9089e8' ]
+Sign sha224 rsa true
+sign sha224 ec [ true, '' ]
+Sign sha224 ec true
+sign sha224 ed ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+Sign sha224 ed ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+sign sha224 p256 [ true, '' ]
+Sign sha224 p256 true
+sign sha384 rsa [ true, '2618ac3c183d84ce7578d1283ddb5471' ]
+Sign sha384 rsa true
+sign sha384 ec [ true, '' ]
+Sign sha384 ec true
+sign sha384 ed ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+Sign sha384 ed ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+sign sha384 p256 [ true, '' ]
+Sign sha384 p256 true
+sign sha512 rsa [ true, 'b174b35f08a7c0b09d5c5a52c2da8c71' ]
+Sign sha512 rsa true
+sign sha512 ec [ true, '' ]
+Sign sha512 ec true
+sign sha512 ed ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+Sign sha512 ed ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+sign sha512 p256 [ true, '' ]
+Sign sha512 p256 true
+sign sha512-224 rsa [ true, 'ea685d93a724ba20d261f023bb94f61d' ]
+Sign sha512-224 rsa true
+sign sha512-224 ec [ true, '' ]
+Sign sha512-224 ec true
+sign sha512-224 ed ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+Sign sha512-224 ed ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+sign sha512-224 p256 [ true, '' ]
+Sign sha512-224 p256 true
+sign sha512-256 rsa [ true, '61a108fa2503ea5ed6d9d6f5e39bd41e' ]
+Sign sha512-256 rsa true
+sign sha512-256 ec [ true, '' ]
+Sign sha512-256 ec true
+sign sha512-256 ed ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+Sign sha512-256 ed ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+sign sha512-256 p256 [ true, '' ]
+Sign sha512-256 p256 true
+sign sha3-224 rsa [ true, 'bc2b769d0372655a70eab862e07ccbf7' ]
+Sign sha3-224 rsa true
+sign sha3-224 ec [ true, '' ]
+Sign sha3-224 ec true
+sign sha3-224 ed ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+Sign sha3-224 ed ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+sign sha3-224 p256 [ true, '' ]
+Sign sha3-224 p256 true
+sign sha3-256 rsa [ true, '9adb341d1f59560953295674bd40de7c' ]
+Sign sha3-256 rsa true
+sign sha3-256 ec [ true, '' ]
+Sign sha3-256 ec true
+sign sha3-256 ed ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+Sign sha3-256 ed ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+sign sha3-256 p256 [ true, '' ]
+Sign sha3-256 p256 true
+sign sha3-384 rsa [ true, '63bbcc1aa5032c0cfbcda43a8367dac9' ]
+Sign sha3-384 rsa true
+sign sha3-384 ec [ true, '' ]
+Sign sha3-384 ec true
+sign sha3-384 ed ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+Sign sha3-384 ed ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+sign sha3-384 p256 [ true, '' ]
+Sign sha3-384 p256 true
+sign sha3-512 rsa [ true, '4864844d325d7c00ebe76684e9a5cf78' ]
+Sign sha3-512 rsa true
+sign sha3-512 ec [ true, '' ]
+Sign sha3-512 ec true
+sign sha3-512 ed ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+Sign sha3-512 ed ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+sign sha3-512 p256 [ true, '' ]
+Sign sha3-512 p256 true
+sign nope rsa ! TypeError ERR_CRYPTO_INVALID_DIGEST Invalid digest: nope  
+Sign nope rsa ! TypeError ERR_CRYPTO_INVALID_DIGEST Invalid digest  
+sign nope ec ! TypeError ERR_CRYPTO_INVALID_DIGEST Invalid digest: nope  
+Sign nope ec ! TypeError ERR_CRYPTO_INVALID_DIGEST Invalid digest  
+sign nope ed ! TypeError ERR_CRYPTO_INVALID_DIGEST Invalid digest: nope  
+Sign nope ed ! TypeError ERR_CRYPTO_INVALID_DIGEST Invalid digest  
+sign nope p256 ! TypeError ERR_CRYPTO_INVALID_DIGEST Invalid digest: nope  
+Sign nope p256 ! TypeError ERR_CRYPTO_INVALID_DIGEST Invalid digest  
+sign blake2b512 rsa ! Error ERR_OSSL_DIGEST_NOT_ALLOWED error:1C8000AE:Provider routines::digest not allowed Provider routines digest not allowed
+Sign blake2b512 rsa ! Error ERR_OSSL_DIGEST_NOT_ALLOWED error:1C8000AE:Provider routines::digest not allowed Provider routines digest not allowed
+sign blake2b512 ec [ true, '' ]
+Sign blake2b512 ec true
+sign blake2b512 ed ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+Sign blake2b512 ed ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+sign blake2b512 p256 [ true, '' ]
+Sign blake2b512 p256 true
+sign shake128 rsa ! Error ERR_OSSL_DIGEST_NOT_ALLOWED error:1C8000AE:Provider routines::digest not allowed Provider routines digest not allowed
+sign shake128 ec ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+sign shake128 ed ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+sign shake128 p256 ! Error ERR_OSSL_INVALID_DIGEST error:1C80007A:Provider routines::invalid digest Provider routines invalid digest
+sign 1 rsa ! TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received type number (1)  
+Sign 1 rsa ! TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received type number (1)  
+sign 1 ec ! TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received type number (1)  
+Sign 1 ec ! TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received type number (1)  
+sign 1 ed ! TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received type number (1)  
+Sign 1 ed ! TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received type number (1)  
+sign 1 p256 ! TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received type number (1)  
+Sign 1 p256 ! TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received type number (1)  
+options {} [
+  true,  false,
+  false, false,
+  false, false,
+  false, false
+]
+options {} ec [ true, false ]
+options {} ed true
+options {} verify false
+options { padding: 6, saltLength: undefined } [
+  false, true,
+  false, true,
+  true,  false,
+  false, false
+]
+options { padding: 6, saltLength: undefined } ec [ true, false ]
+options { padding: 6, saltLength: undefined } ed true
+options { padding: 6, saltLength: undefined } verify false
+options { padding: 6, saltLength: -1 } [
+  false, true,
+  true,  false,
+  true,  true,
+  false, false
+]
+options { padding: 6, saltLength: -1 } ec [ true, false ]
+options { padding: 6, saltLength: -1 } ed true
+options { padding: 6, saltLength: -1 } verify false
+options { padding: 6, saltLength: -2 } [
+  false, true,
+  false, true,
+  true,  false,
+  false, false
+]
+options { padding: 6, saltLength: -2 } ec [ true, false ]
+options { padding: 6, saltLength: -2 } ed true
+options { padding: 6, saltLength: -2 } verify false
+options { padding: 6, saltLength: -3 } [
+  false, true,
+  false, true,
+  true,  false,
+  false, false
+]
+options { padding: 6, saltLength: -3 } ec [ true, false ]
+options { padding: 6, saltLength: -3 } ed true
+options { padding: 6, saltLength: -3 } verify false
+options { padding: 6, saltLength: -4 } [
+  false, true,
+  true,  false,
+  true,  true,
+  false, false
+]
+options { padding: 6, saltLength: -4 } ec [ true, false ]
+options { padding: 6, saltLength: -4 } ed true
+options { padding: 6, saltLength: -4 } verify false
+options { padding: 6, saltLength: -5 } ! Error ERR_OSSL_INVALID_SALT_LENGTH error:1C800070:Provider routines::invalid salt length Provider routines invalid salt length
+options { padding: 6, saltLength: -5 } ec [ true, false ]
+options { padding: 6, saltLength: -5 } ed true
+options { padding: 6, saltLength: -5 } verify ! Error ERR_OSSL_INVALID_SALT_LENGTH error:1C800070:Provider routines::invalid salt length Provider routines invalid salt length
+options { padding: 6, saltLength: 0 } [
+  false, true,
+  false, false,
+  true,  false,
+  false, true
+]
+options { padding: 6, saltLength: 0 } ec [ true, false ]
+options { padding: 6, saltLength: 0 } ed true
+options { padding: 6, saltLength: 0 } verify false
+options { padding: 6, saltLength: 20 } [
+  false, true,
+  false, false,
+  true,  false,
+  true,  false
+]
+options { padding: 6, saltLength: 20 } ec [ true, false ]
+options { padding: 6, saltLength: 20 } ed true
+options { padding: 6, saltLength: 20 } verify false
+options { padding: 6, saltLength: 32 } [
+  false, true,
+  true,  false,
+  true,  true,
+  false, false
+]
+options { padding: 6, saltLength: 32 } ec [ true, false ]
+options { padding: 6, saltLength: 32 } ed true
+options { padding: 6, saltLength: 32 } verify false
+options { padding: 6, saltLength: 222 } [
+  false, true,
+  false, true,
+  true,  false,
+  false, false
+]
+options { padding: 6, saltLength: 222 } ec [ true, false ]
+options { padding: 6, saltLength: 222 } ed true
+options { padding: 6, saltLength: 222 } verify false
+options { padding: 6, saltLength: 223 } ! Error ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE error:0200006E:rsa routines::data too large for key size rsa routines data too large for key size
+options { padding: 6, saltLength: 223 } ec [ true, false ]
+options { padding: 6, saltLength: 223 } ed true
+options { padding: 6, saltLength: 223 } verify false
+options { padding: 6, saltLength: 'a' } ! TypeError ERR_INVALID_ARG_VALUE The property 'options.saltLength' is invalid. Received 'a'  
+options { padding: 6, saltLength: 'a' } ec ! TypeError ERR_INVALID_ARG_VALUE The property 'options.saltLength' is invalid. Received 'a'  
+options { padding: 6, saltLength: 'a' } ed ! TypeError ERR_INVALID_ARG_VALUE The property 'options.saltLength' is invalid. Received 'a'  
+options { padding: 6, saltLength: 'a' } verify ! TypeError ERR_INVALID_ARG_VALUE The property 'options.saltLength' is invalid. Received 'a'  
+options { padding: 6, saltLength: 1.5 } ! TypeError ERR_INVALID_ARG_VALUE The property 'options.saltLength' is invalid. Received 1.5  
+options { padding: 6, saltLength: 1.5 } ec ! TypeError ERR_INVALID_ARG_VALUE The property 'options.saltLength' is invalid. Received 1.5  
+options { padding: 6, saltLength: 1.5 } ed ! TypeError ERR_INVALID_ARG_VALUE The property 'options.saltLength' is invalid. Received 1.5  
+options { padding: 6, saltLength: 1.5 } verify ! TypeError ERR_INVALID_ARG_VALUE The property 'options.saltLength' is invalid. Received 1.5  
+options { padding: 1, saltLength: 3 } [
+  true,  false,
+  false, false,
+  false, false,
+  false, false
+]
+options { padding: 1, saltLength: 3 } ec [ true, false ]
+options { padding: 1, saltLength: 3 } ed true
+options { padding: 1, saltLength: 3 } verify false
+options { padding: 0 } ! Error ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE error:1C8000A5:Provider routines::illegal or unsupported padding mode Provider routines illegal or unsupported padding mode
+options { padding: 0 } ec [ true, false ]
+options { padding: 0 } ed true
+options { padding: 0 } verify ! Error ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE error:1C8000A5:Provider routines::illegal or unsupported padding mode Provider routines illegal or unsupported padding mode
+options { padding: 3 } ! Error ERR_OSSL_INVALID_PADDING_MODE error:1C8000A8:Provider routines::invalid padding mode Provider routines invalid padding mode
+options { padding: 3 } ec [ true, false ]
+options { padding: 3 } ed true
+options { padding: 3 } verify ! Error ERR_OSSL_INVALID_PADDING_MODE error:1C8000A8:Provider routines::invalid padding mode Provider routines invalid padding mode
+options { padding: 4 } ! Error ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE error:1C8000A5:Provider routines::illegal or unsupported padding mode Provider routines illegal or unsupported padding mode
+options { padding: 4 } ec [ true, false ]
+options { padding: 4 } ed true
+options { padding: 4 } verify ! Error ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE error:1C8000A5:Provider routines::illegal or unsupported padding mode Provider routines illegal or unsupported padding mode
+options { padding: 77 } ! Error ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE error:1C8000A5:Provider routines::illegal or unsupported padding mode Provider routines illegal or unsupported padding mode
+options { padding: 77 } ec [ true, false ]
+options { padding: 77 } ed true
+options { padding: 77 } verify ! Error ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE error:1C8000A5:Provider routines::illegal or unsupported padding mode Provider routines illegal or unsupported padding mode
+options { padding: 'a' } ! TypeError ERR_INVALID_ARG_VALUE The property 'options.padding' is invalid. Received 'a'  
+options { padding: 'a' } ec ! TypeError ERR_INVALID_ARG_VALUE The property 'options.padding' is invalid. Received 'a'  
+options { padding: 'a' } ed ! TypeError ERR_INVALID_ARG_VALUE The property 'options.padding' is invalid. Received 'a'  
+options { padding: 'a' } verify ! TypeError ERR_INVALID_ARG_VALUE The property 'options.padding' is invalid. Received 'a'  
+options { dsaEncoding: 'x' } ! TypeError ERR_INVALID_ARG_VALUE The property 'options.dsaEncoding' is invalid. Received 'x'  
+options { dsaEncoding: 'x' } ec ! TypeError ERR_INVALID_ARG_VALUE The property 'options.dsaEncoding' is invalid. Received 'x'  
+options { dsaEncoding: 'x' } ed ! TypeError ERR_INVALID_ARG_VALUE The property 'options.dsaEncoding' is invalid. Received 'x'  
+options { dsaEncoding: 'x' } verify ! TypeError ERR_INVALID_ARG_VALUE The property 'options.dsaEncoding' is invalid. Received 'x'  
+options { dsaEncoding: 'ieee-p1363' } [
+  true,  false,
+  false, false,
+  false, false,
+  false, false
+]
+options { dsaEncoding: 'ieee-p1363' } ec [ false, true ]
+options { dsaEncoding: 'ieee-p1363' } ed true
+options { dsaEncoding: 'ieee-p1363' } verify false
+options { dsaEncoding: 1 } ! TypeError ERR_INVALID_ARG_VALUE The property 'options.dsaEncoding' is invalid. Received 1  
+options { dsaEncoding: 1 } ec ! TypeError ERR_INVALID_ARG_VALUE The property 'options.dsaEncoding' is invalid. Received 1  
+options { dsaEncoding: 1 } ed ! TypeError ERR_INVALID_ARG_VALUE The property 'options.dsaEncoding' is invalid. Received 1  
+options { dsaEncoding: 1 } verify ! TypeError ERR_INVALID_ARG_VALUE The property 'options.dsaEncoding' is invalid. Received 1  
+options { dsaEncoding: null } ! TypeError ERR_INVALID_ARG_VALUE The property 'options.dsaEncoding' is invalid. Received null  
+options { dsaEncoding: null } ec ! TypeError ERR_INVALID_ARG_VALUE The property 'options.dsaEncoding' is invalid. Received null  
+options { dsaEncoding: null } ed ! TypeError ERR_INVALID_ARG_VALUE The property 'options.dsaEncoding' is invalid. Received null  
+options { dsaEncoding: null } verify ! TypeError ERR_INVALID_ARG_VALUE The property 'options.dsaEncoding' is invalid. Received null  
+sign 256
+sign 256
+sign ! TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (1)  
+sign ! Error ERR_CRYPTO_SIGN_KEY_REQUIRED No key provided to sign  
+sign ! Error ERR_CRYPTO_SIGN_KEY_REQUIRED No key provided to sign  
+sign ! TypeError ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE Invalid key object type public, expected private.  
+sign ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported DECODER routines unsupported
+sign ! TypeError ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE Invalid key object type secret, expected private.  
+sign ! TypeError ERR_INVALID_ARG_TYPE The "key.key" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received undefined  
+sign ! TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (1)  
+sign ! TypeError ERR_INVALID_ARG_TYPE The "key.key" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received undefined  
+verify ! TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (1)  
+verify ! TypeError ERR_INVALID_ARG_TYPE The "signature" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined  
+verify false
+verify false
+verify false
+verify ! TypeError ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE Invalid key object type secret, expected private or public.  
+verify ! TypeError undefined Cannot read properties of null (reading 'padding')  
+verify ! TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (1)  
+verify false
+verify false
+createSign ! TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received undefined  
+createSign ! TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received null  
+createSign ! TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received type number (1)  
+createSign ! TypeError ERR_CRYPTO_INVALID_DIGEST Invalid digest  
+createSign ! TypeError ERR_CRYPTO_INVALID_DIGEST Invalid digest  
+createSign 'Sign'
+createVerify ! TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received undefined  
+createVerify ! TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received null  
+createVerify ! TypeError ERR_INVALID_ARG_TYPE The "algorithm" argument must be of type string. Received type number (1)  
+createVerify ! TypeError ERR_CRYPTO_INVALID_DIGEST Invalid digest  
+createVerify ! TypeError ERR_CRYPTO_INVALID_DIGEST Invalid digest  
+createVerify 'Verify'
+Sign ! Error ERR_CRYPTO_SIGN_KEY_REQUIRED No key provided to sign  
+Sign ! TypeError ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE Invalid key object type public, expected private.  
+Sign ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+Sign ! Error ERR_CRYPTO_INVALID_STATE Not initialised  
+Sign ! Error ERR_CRYPTO_INVALID_STATE Not initialised  
+Sign 256
+Sign ! TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (1)  
+Sign ! TypeError ERR_INVALID_ARG_VALUE The argument 'encoding' is invalid for data of length 1. Received 'hex'  
+Sign true
+Sign [ 'object', 'object', 'string' ]
+Sign ! TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope  
+Sign 'KYvcAKNGe/4dlpF4XccpxiiXP9PYNblipPyvUEQeHry1WLIeNqFDmInaDdGHYb7abtFZgHKWWR7LwIna2pqeJFc4zXTXxZXflbVDVO7XyJMqxFScq4+GSDOV7UynjGxSzJOV2EVQXSxszb606KkuLCTg28uDLRj7Lmx/hiILT+doNteRO92CePkdFCOR4okypRcSmDDgkNZFx14NIYnd08k1OFIj2HlErPQvCPR+s4+CRDNmGa547GrvpdkxFnM3F5dHYo8OJrymp64kFThI6x7BT9cWova451wjSUAXVx2Gr/9Zz2jC8y31KFl0nBS1kNHGeRO4R5aitXW7iPyHQQ=='
+Verify ! TypeError ERR_INVALID_ARG_TYPE The "key" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, DataView, KeyObject, or CryptoKey. Received undefined  
+Verify ! TypeError ERR_INVALID_ARG_TYPE The "signature" argument must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received undefined  
+Verify ! Error ERR_CRYPTO_UNSUPPORTED_OPERATION Unsupported crypto operation  
+Verify [ false, false, false ]
+Verify ! Error ERR_CRYPTO_INVALID_STATE Not initialised  
+classes [ true, true, [ 'constructor', '_write', 'update', 'sign' ], [ 'constructor', '_write', 'update', 'verify' ] ]
+sign undefined
+sign false null 256
+sign undefined
+sign false [ 'Error', 'error:1C8000AE:Provider routines::digest not allowed' ] undefined
+sign ! TypeError ERR_CRYPTO_INVALID_DIGEST Invalid digest: nope
+sign ! Error ERR_OSSL_UNSUPPORTED error:1E08010C:DECODER routines::unsupported
+verify undefined
+verify false null false
+verify undefined
+verify false null true
+stream true

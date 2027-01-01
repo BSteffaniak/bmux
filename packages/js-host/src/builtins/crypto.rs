@@ -15,6 +15,7 @@ use super::files::{Define, given};
 use super::{Unreachable, copied, reach};
 use crate::digests::{Hash, NAMES, Running, ScryptCost};
 use crate::host::State;
+use crate::keys::Secret;
 use crate::machine::tasks::Task;
 
 /// A hash under way.
@@ -44,24 +45,21 @@ fn size(args: &[Value], at: usize) -> usize {
 }
 
 /// The bytes of a view or buffer, or of text as UTF-8.
-fn bytes(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<Vec<u8>> {
+pub fn bytes(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<Vec<u8>> {
     match args.get(at) {
         Some(Value::String(text)) => Ok(rt.string_text(*text).into_bytes()),
         value => copied(rt, value),
     }
 }
 
-fn hash_of(rt: &Runtime, args: &[Value], at: usize) -> Option<Hash> {
+pub fn hash_of(rt: &Runtime, args: &[Value], at: usize) -> Option<Hash> {
     match args.get(at) {
         Some(Value::String(name)) => Hash::of(&rt.string_text(*name)),
         _ => None,
     }
 }
 
-/// Bytes nobody may find in memory later.
-type Secret = WipeOnDrop<Vec<u8>>;
-
-fn secret(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<Secret> {
+pub fn secret(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<Secret> {
     bytes(rt, args, at).map(WipeOnDrop::new)
 }
 
@@ -87,6 +85,7 @@ pub fn functions(rt: &mut Runtime, state: &Rc<State>) -> Value {
         define_hashes(define);
         define_keys(define);
         define_random(define);
+        super::keys::define(define);
     })
 }
 

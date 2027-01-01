@@ -256,9 +256,30 @@ What else differs from Node:
 **`crypto`**
 
 - There are hashes, HMAC, random values, `timingSafeEqual`, `pbkdf2`, `hkdf`,
-  `scrypt` and secret keys, and in `webcrypto` `getRandomValues`, `randomUUID`
-  and `subtle.digest`. Not there yet: ciphers, signatures, key pairs,
-  Diffie-Hellman, certificates, primes and `argon2`.
+  `scrypt`, keys and signatures, and in `webcrypto` `getRandomValues`,
+  `randomUUID` and `subtle.digest`. Not there yet: ciphers, making key pairs,
+  encryption with RSA, Diffie-Hellman, `X509Certificate`, primes and `argon2`.
+- Keys with two halves are RSA (512 to 16384 bits), elliptic curves P-256, P-384
+  and P-521, and Ed25519. Those of `rsa-pss`, `secp256k1`, X25519, X448, Ed448,
+  DSA and Diffie-Hellman are not read, and no curves that a file describes
+  itself. `KeyObject.from()` and `toCryptoKey()` throw, and a copy of a key made by
+  `structuredClone` or sent to a worker is an empty object.
+- A key has to fit together: one whose halves belong to different keys, which Node
+  takes in some forms, is an error. An RSA key that is read needs two primes of
+  about the same length.
+- Encrypted private keys are read in the ways of OpenSSL (AES in CBC and GCM,
+  3DES; PBKDF2 and scrypt) and of its older versions (`Proc-Type` in the text:
+  AES and 3DES in CBC), and written with AES in CBC.
+- What cannot be read as a key is always `ERR_OSSL_UNSUPPORTED`, where Node
+  sometimes tells what is wrong in the ASN.1, and there is at most one entry in
+  `opensslErrorStack`. A text with all its base64 in one line, or with empty lines
+  in it, is read, though Node refuses it. Public points are always written
+  uncompressed.
+- ECDSA signatures of the same data with the same key are the same each time (RFC
+  6979), where those of OpenSSL differ. Ed25519 has no `context`. `sign` and
+  `verify` with a callback compute at once and call back later.
+- RSA is that of the crate `rsa` from 0.10 on, which is made so that the time of an
+  operation tells nothing about the key; what 0.9 did is RUSTSEC-2023-0071.
 - The hashes are `md5`, `sha1`, SHA-2, SHA-3, SHAKE, `blake2b512` and
   `blake2s256`, with OpenSSL's other names for them; not `ripemd160`, `sm3` and
   `md5-sha1`. They come from the crates of RustCrypto.

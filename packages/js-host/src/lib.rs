@@ -24,6 +24,7 @@ mod held;
 mod hooks;
 mod host;
 pub mod inspect;
+mod keys;
 mod machine;
 mod modules;
 mod packing;

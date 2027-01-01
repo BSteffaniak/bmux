@@ -752,22 +752,68 @@ zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 zstd = { version = "0.14", default-features = false }
 
 # What `crypto` of `bmux js` computes with, all of one generation (`digest` 0.11).
+aes = { version = "0.9.4", default-features = false, features = ["zeroize"] }
+base64ct = { version = "1.8.0", default-features = false, features = ["alloc"] }
 blake2 = { version = "0.11.0", default-features = false }
+cbc = { version = "0.2.1", default-features = false, features = [
+    "alloc",
+    "block-padding",
+    "zeroize",
+] }
+des = { version = "0.9.0", default-features = false, features = ["zeroize"] }
 digest = { version = "0.11.3", default-features = false, features = [
     "alloc",
     "mac",
 ] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = [
+    "alloc",
+    "fast",
+    "pkcs8",
+    "zeroize",
+] }
 getrandom = { version = "0.3.4", default-features = false, features = ["std"] }
 hkdf = { version = "0.13.0", default-features = false }
 hmac = { version = "0.13.0", default-features = false }
-md-5 = { version = "0.11.0", default-features = false }
+md-5 = { version = "0.11.0", default-features = false, features = ["oid"] }
+p256 = { version = "0.14.0", default-features = false, features = [
+    "ecdsa",
+    "pkcs8",
+    "precomputed-tables",
+    "std",
+] }
+p384 = { version = "0.14.0", default-features = false, features = [
+    "ecdsa",
+    "pkcs8",
+    "precomputed-tables",
+    "std",
+] }
+p521 = { version = "0.14.1", default-features = false, features = [
+    "ecdsa",
+    "pkcs8",
+    "precomputed-tables",
+    "std",
+] }
 pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+# The last two are for reading keys that older programs have encrypted.
+pkcs8 = { version = "0.11.0", default-features = false, features = [
+    "alloc",
+    "encryption",
+    "3des",
+    "sha1-insecure",
+] }
+# Not 0.9: what its private keys take tells others about them (RUSTSEC-2023-0071).
+rsa = { version = "0.10.0", default-features = false, features = [
+    "encoding",
+    "pkcs1v15",
+] }
 scrypt = { version = "0.12.0", default-features = false }
-sha1 = { version = "0.11.0", default-features = false }
-sha2 = { version = "0.11.3", default-features = false }
-sha3 = { version = "0.12.0", default-features = false }
+sec1 = { version = "0.8.1", default-features = false, features = ["der"] }
+sha1 = { version = "0.11.0", default-features = false, features = ["oid"] }
+sha2 = { version = "0.11.3", default-features = false, features = ["oid"] }
+sha3 = { version = "0.12.0", default-features = false, features = ["oid"] }
 shake = { version = "0.1.0", default-features = false }
 subtle = { version = "2.6.1", default-features = false }
+x509-cert = { version = "0.3.2", default-features = false }
 
 # File-system watcher for config / theme / decoration-script hot-reload.
 notify = { version = "9", default-features = false, features = [

@@ -1,5 +1,5 @@
 // Node's `util/types`: what the engine takes an object for, whatever its properties say.
-(function (natives) {
+(function (natives, require) {
   "use strict";
   const { typeOf } = natives;
   const is = (...names) => (value) => names.includes(typeOf(value));
@@ -37,7 +37,7 @@
     isTypedArray: is(...VIEWS),
   };
   for (const name of VIEWS) types[`is${name}`] = is(name);
-  types.isKeyObject = () => false;
+  types.isKeyObject = (value) => typeof value === "object" && value !== null && value instanceof require("crypto").KeyObject;
   types.isCryptoKey = () => false;
   return types;
 })

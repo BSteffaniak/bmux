@@ -11,6 +11,8 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+aes = { workspace = true }
+base64ct = { workspace = true }
 blake2 = { workspace = true }
 bmux_js = { workspace = true }
 bmux_js_resolve = { workspace = true }
@@ -18,16 +20,25 @@ bmux_ts = { workspace = true }
 bmux_web_scripts = { workspace = true }
 bmux_wipe = { workspace = true }
 brotli = { workspace = true }
+cbc = { workspace = true }
+des = { workspace = true }
 digest = { workspace = true }
+ed25519-dalek = { workspace = true }
 getrandom = { workspace = true }
 hkdf = { workspace = true }
 hmac = { workspace = true }
 md-5 = { workspace = true }
 memchr = { workspace = true }
+p256 = { workspace = true }
+p384 = { workspace = true }
+p521 = { workspace = true }
 pbkdf2 = { workspace = true }
+pkcs8 = { workspace = true }
+rsa = { workspace = true }
 rustls = { workspace = true }
 rustls-platform-verifier = { workspace = true }
 scrypt = { workspace = true }
+sec1 = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
 sha3 = { workspace = true }
@@ -45,6 +56,7 @@ switchy_http_wire = { workspace = true }
 switchy_process = { workspace = true }
 switchy_url = { workspace = true }
 sysinfo = { workspace = true }
+x509-cert = { workspace = true }
 zlib-rs = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]

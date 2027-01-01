@@ -104,7 +104,7 @@ ignore = [
     { id = "RUSTSEC-2026-0104", reason = "rustls-webpki 0.101 CRL parsing panic — via rustls 0.21 (aws-smithy legacy stack); fixed in 0.103.13; no CRLs are configured" },
     { id = "RUSTSEC-2026-0382", reason = "rustls-webpki 0.101 distrusted intermediates — via rustls 0.21 (aws-smithy legacy stack); fixed in 0.103.16" },
     # Cryptography outside the remote path:
-    { id = "RUSTSEC-2023-0071", reason = "rsa Marvin timing attack — via age 0.12 (ssh recipients) and jsonwebtoken in bcode crates; no fixed rsa release is usable by age 0.12 (fix in rsa 0.10); bmux remote access uses ed25519 keys only" },
+    { id = "RUSTSEC-2023-0071", reason = "rsa Marvin timing attack — via age 0.12 (ssh recipients) and jsonwebtoken in bcode crates; no fixed rsa release is usable by age 0.12 (fix in rsa 0.10); bmux remote access uses ed25519 keys only, and `bmux js` uses rsa 0.10" },
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 timing variability — via elliptic-curve 0.13 / p256 (age, hpke, jsonwebtoken in bcode crates); fixed in 0.7.6, needs the RustCrypto 0.14 elliptic-curve stack" },
     # Parsers of local, user-chosen files (not remote input):
     { id = "RUSTSEC-2026-0187", reason = "lopdf 0.38 nested-object stack overflow — via pdf-extract in bcode_document_plugin (local PDFs); fixed in 0.42, needs a pdf-extract release" },

@@ -87,6 +87,47 @@ fn secrets_are_not_shown() {
     assert_eq!((run.out.as_str(), run.err.as_str()), ("29 true []\n", ""));
 }
 
+/// Neither are private keys, in none of their forms.
+#[test]
+fn private_keys_are_not_shown() {
+    let run = run_code(
+        r#"
+        const c = require("crypto"), { inspect } = require("util");
+        const d = "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A", x = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
+        const jwk = { kty: "OKP", crv: "Ed25519", x, d }, key = c.createPrivateKey({ key: jwk, format: "jwk" });
+        const pem = key.export({ type: "pkcs8", format: "pem" }), der = key.export({ type: "pkcs8", format: "der" }), base64 = der.toString("base64");
+        const password = "hunter2hunter2", none = () => {}, shown = [];
+        const look = (value) => {
+            shown.push(inspect(value, { showHidden: true, depth: 9, getters: true }), String(value), JSON.stringify(value) ?? "");
+            if (value instanceof Error) shown.push(value.message, value.stack, JSON.stringify(Object.entries(value)));
+        };
+        look(key);
+        look([key, Object.getOwnPropertyDescriptors(key), { key }]);
+        const sign = c.createSign("sha256");
+        let errors = 0;
+        const refused = (act) => { try { look(act()); console.log("not refused", act); } catch (error) { errors++; look(error); } };
+        refused(() => sign.sign(key));
+        look(sign);
+        for (const wrong of [pem.slice(30), base64, d, pem.replace("BEGIN", "BEGINN"), pem.replace("MC4C", "MC5C"), der.subarray(1), { key: d, format: "jwk" }, { key: base64, format: "x" }, { key: base64, format: "pem", type: base64.length }, { key: { ...jwk, x: 1 }, format: "jwk" }, { key: { ...jwk, crv: "P-256", kty: "EC" }, format: "jwk" }, { key: { ...jwk, d: `${d}AA` }, format: "jwk" }]) {
+            refused(() => c.createPrivateKey(wrong));
+            refused(() => c.sign(null, "data", wrong));
+        }
+        refused(() => c.createPrivateKey({ key: pem, passphrase: 86753094 }));
+        refused(() => key.export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: 86753094 }));
+        const locked = key.export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "other" });
+        refused(() => c.createPrivateKey({ key: locked, passphrase: password }));
+        refused(() => key.export({ type: "pkcs8", format: "pem", cipher: "nope", passphrase: password }));
+        refused(() => c.createHmac("sha256", key));
+        look(structuredClone(key));
+        const all = shown.join("\n"), bytes = Buffer.from(d, "base64url");
+        const forms = ["86753094", password, d.slice(0, 8), base64.slice(4, 16), base64.slice(-12), bytes.toString("hex", 0, 4), "9d 61 b1 9d", [...bytes.subarray(0, 4)].join(", "), bytes.toString("base64").slice(8, 16)];
+        console.log(errors, forms.filter((form) => all.includes(form)));
+        "#,
+        Path::new(ROOT),
+    );
+    assert_eq!((run.out.as_str(), run.err.as_str()), ("30 []\n", ""));
+}
+
 /// The most memory this process had so far, where the system tells.
 fn peak() -> Option<usize> {
     #[allow(clippy::disallowed_methods)] // The memory of the test.
