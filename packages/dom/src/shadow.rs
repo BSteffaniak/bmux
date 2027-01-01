@@ -356,6 +356,12 @@ impl Dom {
         self.queue_mutation_microtask();
     }
 
+    /// The slots to fire `slotchange` at since the last time, for hosts that tell scripts of
+    /// changes themselves ([`Dom::notify_mutation_observers`] gives them too).
+    pub fn take_slot_changes(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.signal_slots)
+    }
+
     /// `slot.assignedNodes({ flatten })`.
     #[must_use]
     pub fn assigned_nodes(&self, slot: NodeId, flatten: bool) -> Vec<NodeId> {

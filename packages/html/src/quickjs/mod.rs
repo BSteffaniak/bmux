@@ -921,6 +921,18 @@ impl WebHost for PageHost {
         self.page.borrow().shadow_root(host)
     }
 
+    fn assigned_nodes(&self, slot: NodeId, flatten: bool) -> Vec<NodeId> {
+        self.page.borrow().assigned_nodes(slot, flatten)
+    }
+
+    fn assigned_slot(&self, node: NodeId) -> Option<NodeId> {
+        self.page.borrow().assigned_slot(node)
+    }
+
+    fn take_slot_changes(&self) -> Vec<NodeId> {
+        self.page.borrow_mut().take_slot_changes()
+    }
+
     fn set_adopted_style_sheets(&self, root: NodeId, sheets: Vec<String>) {
         if self.may_grow(sheets.iter().map(String::len).sum()) {
             self.page

@@ -2722,6 +2722,18 @@ impl Dom for NativePage {
         self.native.shadow_root(host)
     }
 
+    fn assigned_nodes(&self, slot: NodeId, flatten: bool) -> Vec<NodeId> {
+        self.native.assigned_nodes(slot, flatten)
+    }
+
+    fn assigned_slot(&self, node: NodeId) -> Option<NodeId> {
+        self.native.assigned_slot(node)
+    }
+
+    fn take_slot_changes(&mut self) -> Vec<NodeId> {
+        self.native.take_slot_changes()
+    }
+
     fn set_adopted_style_sheets(&mut self, root: NodeId, sheets: Vec<String>) {
         self.native.set_adopted_style_sheets(root, sheets);
     }

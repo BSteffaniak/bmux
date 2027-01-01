@@ -1184,6 +1184,16 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
                 )
             })
     });
+    native!("assignedNodes", |s, rt, a| {
+        let Some(slot) = a.node(0)? else {
+            return Ok(Vec::new());
+        };
+        JsResult::Ok(ids(s.host.assigned_nodes(slot, a.boolean(1))))
+    });
+    native!("assignedSlot", |s, rt, a| {
+        let slot = a.node(0)?.and_then(|node| s.host.assigned_slot(node));
+        JsResult::Ok(slot.map_or(-1.0, number))
+    });
     native!("matches", |s, rt, a| {
         let selector = a.string(1)?;
         let Some(n) = a.node(0)? else {

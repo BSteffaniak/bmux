@@ -51,6 +51,8 @@ pub const TOP_LAYER: &str = include_str!("top_layer.js");
 /// The rows and cells of tables for scripts, compiled on first use.
 pub const TABLES: &str = include_str!("tables.js");
 pub const XPATH: &str = include_str!("xpath.js");
+/// The classes of objects that scripts do not make, compiled when a page first names one.
+pub const INTERFACES: &str = include_str!("interfaces.js");
 
 /// `WebSocket` and `CloseEvent`, which the prelude compiles the first time a page uses one.
 pub const WEB_SOCKET: &str = include_str!("web_socket.js");
@@ -66,6 +68,7 @@ pub fn module_source(name: &str) -> Option<&'static str> {
         "streams" => bmux_web_scripts::STREAMS,
         "canvas" => CANVAS,
         "documents" => DOCUMENTS,
+        "interfaces" => INTERFACES,
         "intl" => INTL,
         "svg" => SVG,
         "range" => RANGE,
@@ -82,7 +85,7 @@ pub fn module_source(name: &str) -> Option<&'static str> {
 
 /// Consecutive turns that may exceed the CPU budget before scripts stop.
 const OVERRUNS_BEFORE_STOP: u32 = 3;
-/// Most rounds of microtask checkpoint and rejection notification in one turn.
+/// Most rounds of microtask checkpoint and of what is told after it in one turn.
 const REJECTION_ROUNDS: usize = 8;
 /// Native stack the engine may use (the host's worker thread stack is larger).
 const MAX_STACK_BYTES: usize = 8 * 1024 * 1024;
@@ -851,6 +854,24 @@ fn adopt_platform<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult
     attach_platform(rt)
 }
 
+/// Fires `slotchange` at the slots that got or lost nodes, after the microtasks of a turn. Whether
+/// there were any.
+fn slots_changed<'js, R: JsRuntime<'js>>(rt: &R, state: &State) -> bool {
+    let slots = state.host.take_slot_changes();
+    if slots.is_empty() {
+        return false;
+    }
+    let slots = slots.into_iter();
+    let slots = slots.map(|slot| rt.number(crate::natives::number(slot)));
+    let told = rt
+        .new_array(slots.collect())
+        .and_then(|slots| engine_call(rt, "slotsChanged", vec![slots]));
+    if let Err(error) = told {
+        report_exception(rt, state, error);
+    }
+    true
+}
+
 pub fn engine_call<'js, R: JsRuntime<'js>>(
     rt: &R,
     name: &str,
@@ -1095,8 +1116,9 @@ impl<E: JsEngine> WebPlatform<E> {
                 if state.fault.borrow().is_some() || failures.iter().any(|text| is_bound(text)) {
                     break;
                 }
+                let has_slots = slots_changed(rt, &state);
                 let rejections = rt.take_rejections();
-                if rejections.is_empty() {
+                if rejections.is_empty() && !has_slots {
                     break;
                 }
                 let mut list = Vec::with_capacity(rejections.len() * 3);

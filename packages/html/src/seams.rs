@@ -406,6 +406,23 @@ pub trait Dom {
         None
     }
 
+    /// The nodes that `slot` shows (with `flatten`, those in the end: see `WebHost`).
+    fn assigned_nodes(&self, slot: NodeId, flatten: bool) -> Vec<NodeId> {
+        let _ = (slot, flatten);
+        Vec::new()
+    }
+
+    /// The slot of an open shadow tree that `node` is shown in.
+    fn assigned_slot(&self, node: NodeId) -> Option<NodeId> {
+        let _ = node;
+        None
+    }
+
+    /// The slots that got or lost nodes since the last time.
+    fn take_slot_changes(&mut self) -> Vec<NodeId> {
+        Vec::new()
+    }
+
     /// Replace a shadow root's adopted stylesheets with these CSS texts. The default
     /// ignores them.
     fn set_adopted_style_sheets(&mut self, root: NodeId, sheets: Vec<String>) {

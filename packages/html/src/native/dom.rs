@@ -463,6 +463,25 @@ impl Dom for NativeDom {
             .map(ext)
     }
 
+    fn assigned_nodes(&self, slot: NodeId, flatten: bool) -> Vec<NodeId> {
+        self.id(slot)
+            .map(|id| self.dom.assigned_nodes(id, flatten))
+            .unwrap_or_default()
+            .into_iter()
+            .map(ext)
+            .collect()
+    }
+
+    fn assigned_slot(&self, node: NodeId) -> Option<NodeId> {
+        self.id(node)
+            .and_then(|id| self.dom.find_a_slot(id, true))
+            .map(ext)
+    }
+
+    fn take_slot_changes(&mut self) -> Vec<NodeId> {
+        self.dom.take_slot_changes().into_iter().map(ext).collect()
+    }
+
     fn set_adopted_style_sheets(&mut self, root: NodeId, sheets: Vec<String>) {
         if self.adopted.get(&root.0) != Some(&sheets) {
             if sheets.is_empty() {
