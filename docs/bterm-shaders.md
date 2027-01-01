@@ -28,7 +28,7 @@ bmux shaders reset             # back to the configuration
 
 `bmux shaders panel` opens the panel too, and you can [bind a key to it](#keys).
 
-`bmux shaders list` names every shader and `bmux shaders status` says what each window draws, how
+`bmux shaders list` names every shader (it asks the bterm beside `bmux`, as `bterm shaders list` does) and `bmux shaders status` says what each window draws, how
 long the GPU takes for it and what is wrong. Except for `off`, changes made with
 commands last until the window closes or you choose other effects in the panel. `bmux shaders preset save NAME` keeps the stack under a
 name.
@@ -413,6 +413,9 @@ again and leaves that shader off.
 
   The answer holds for that look on that screen size and graphics chip. A window without the tab bar
   has nobody to ask, and draws on.
+
+  `bmux shaders bench crt amber` measures how long this machine's GPU takes, still, while typing and
+  while scrolling; `--size 3840x2160` picks the size and `--passes` tells the passes apart.
 - **The graphics driver failed.** The shader it failed over is left off, and a notice offers to try
   it again; so does `bmux shaders enable NAME`.
 - **Text is hard to read.** `crt` with `subtle` changes the least. Turn `curvature` and

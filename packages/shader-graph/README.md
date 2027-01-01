@@ -15,7 +15,6 @@ It works that out for each pass: in a shader that moves, passes that stand still
 picture, and only those that move are drawn. After a while an effect's parameters are built into
 its passes, which then need less time.
 
-[`bench`] measures shaders on this machine's GPU:
-`cargo run --release -p bmux_shader_graph --example bench_shaders -- crt amber --passes`.
+[`bench`] measures shaders on this machine's GPU, for `bmux shaders bench crt amber --passes`.
 
 There is nothing about terminals in here: a target is a rectangle with a number.

@@ -64,7 +64,7 @@ pub fn load(name: &str) -> Option<Result<ShaderPackage, ShaderError>> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "translate"))]
 mod tests {
     use super::*;
 

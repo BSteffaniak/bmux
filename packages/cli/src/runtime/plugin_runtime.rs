@@ -1023,10 +1023,7 @@ fn emit_plugin_runtime_phase_timing(payload: &serde_json::Value) {
     emit_phase_timing(PhaseChannel::Plugin, payload);
 }
 
-pub(super) fn resolve_plugin_search_paths(
-    config: &BmuxConfig,
-    paths: &ConfigPaths,
-) -> Vec<PathBuf> {
+pub fn resolve_plugin_search_paths(config: &BmuxConfig, paths: &ConfigPaths) -> Vec<PathBuf> {
     let mut resolved = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
 

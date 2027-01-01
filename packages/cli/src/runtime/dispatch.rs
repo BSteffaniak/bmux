@@ -262,6 +262,7 @@ pub(super) fn built_in_handler_for_command(command: &Command) -> BuiltInHandlerI
         Command::Shaders { command } => match command {
             ShadersCommand::List { .. } => BuiltInHandlerId::ShadersList,
             ShadersCommand::Check { .. } => BuiltInHandlerId::ShadersCheck,
+            ShadersCommand::Bench { .. } => BuiltInHandlerId::ShadersBench,
         },
         Command::Terminal { command } => match command {
             TerminalCommand::Doctor { .. } => BuiltInHandlerId::TerminalDoctor,
@@ -624,6 +625,19 @@ pub(super) async fn dispatch_built_in_command(
                 command: ShadersCommand::Check { shaders, json },
             },
         ) => super::shaders_cli::run_check(shaders, *json),
+        (
+            BuiltInHandlerId::ShadersBench,
+            Command::Shaders {
+                command:
+                    ShadersCommand::Bench {
+                        shader,
+                        presets,
+                        size,
+                        passes,
+                        lighter,
+                    },
+            },
+        ) => super::shaders_cli::run_bench(shader, presets, size, *passes, *lighter),
         (
             BuiltInHandlerId::TerminalDoctor,
             Command::Terminal {

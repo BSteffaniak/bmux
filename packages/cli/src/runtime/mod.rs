@@ -75,6 +75,7 @@ mod server_runtime;
 mod session_cli;
 mod session_follow;
 mod shaders_cli;
+pub use plugin_runtime::resolve_plugin_search_paths as plugin_search_roots;
 mod shutdown_signals;
 pub mod slot;
 mod slot_cli;

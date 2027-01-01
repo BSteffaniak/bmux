@@ -304,7 +304,7 @@ fn scan(directory: &Path, source: &Source, found: &mut Vec<Located>) {
     found.append(&mut here);
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "translate"))]
 mod tests {
     use super::*;
 

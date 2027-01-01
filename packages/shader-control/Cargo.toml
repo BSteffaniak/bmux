@@ -16,6 +16,7 @@ notify              = { workspace = true }
 serde               = { workspace = true, features = ["derive", "std"] }
 
 [dev-dependencies]
+bmux_render_shaders = { workspace = true, features = ["translate"] }
 bmux_test_tmp = { workspace = true }
 bmux_toml     = { workspace = true }
 

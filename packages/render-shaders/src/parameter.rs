@@ -445,6 +445,7 @@ pub fn wgsl_struct(name: &str, parameters: &[Parameter]) -> String {
 }
 
 /// The block's lines in GLSL, and the choices' `#define`s.
+#[cfg(feature = "translate")]
 pub fn glsl_fields(parameters: &[Parameter]) -> (String, String) {
     let mut fields = String::new();
     for parameter in parameters {
@@ -480,7 +481,7 @@ pub fn choice_constants(parameters: &[Parameter]) -> impl Iterator<Item = (Strin
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "translate"))]
 mod tests {
     use super::*;
 

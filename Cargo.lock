@@ -9387,6 +9387,7 @@ dependencies = [
  "bmux_config",
  "bmux_error",
  "bmux_frontend_runtime",
+ "bmux_gpu",
  "bmux_ipc",
  "bmux_pane_runtime_plugin_api",
  "bmux_plugin_sdk",

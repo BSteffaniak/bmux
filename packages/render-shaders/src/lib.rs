@@ -10,14 +10,23 @@ mod catalog;
 mod compile;
 mod diagnostic;
 mod facts;
+#[cfg(feature = "translate")]
 mod glsl;
 mod limits;
 mod manifest;
 mod package;
 mod parameter;
 mod stack;
+#[cfg(feature = "translate")]
+mod translate;
 mod uniforms;
+#[cfg(feature = "translate")]
+mod walk;
 mod warp;
+#[cfg_attr(
+    not(feature = "translate"),
+    expect(dead_code, reason = "what translates it is not built")
+)]
 mod wgsl;
 
 pub use animation::{Animation, AnimationMode, AnimationOverride, MAX_FLICKER_HZ, PowerState};

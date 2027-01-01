@@ -9,9 +9,10 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
+use bmux_plugin_repository::{Clock, Keep, PublishOptions, publish, read_key_file};
 use bmux_render_shaders::{Catalog, Source};
-use serde_json::Value;
 
 const PACK: &str = "example.shader_pack";
 
@@ -86,21 +87,27 @@ impl Home {
         ran.output
     }
 
-    fn publish(&self) -> Ran {
-        self.run(&[
-            "plugin",
-            "repository",
-            "publish",
-            "site",
-            "--resources",
-            "pack",
-            "--name",
-            "Example",
-            "--publisher",
-            "Somebody",
-            "--key",
-            "signing.key",
-        ])
+    /// As `bmux plugin repository publish` does, without looking at the shaders: bterm does
+    /// that, whose tests have it.
+    fn publish(&self) {
+        let options = PublishOptions {
+            output: self.path("site"),
+            sources: Vec::new(),
+            resources: vec![self.path("pack")],
+            check: None,
+            name: "Example".to_owned(),
+            description: String::new(),
+            publisher: "Somebody".to_owned(),
+            revision: None,
+            lifetime: Duration::from_secs(60 * 60),
+            successor: None,
+            featured: Vec::new(),
+            keep: Keep::Nothing,
+            clock: Clock::default(),
+        };
+        let key = read_key_file(&self.path("signing.key")).unwrap();
+        let runtime = switchy_async::runtime::Builder::new().build().unwrap();
+        runtime.block_on(publish(options, vec![key])).unwrap();
     }
 
     /// Give the pack this version, and `dusk` this description.
@@ -119,20 +126,19 @@ impl Home {
             std::fs::write(&path, text.replace(old, new)).unwrap();
         }
     }
+}
 
-    /// The pack's shaders as `bmux shaders list` has them, with their descriptions.
-    fn shaders(&self) -> Vec<(String, String)> {
-        let list: Vec<Value> =
-            serde_json::from_str(&self.bmux(&["shaders", "list", "--json"])).unwrap();
-        list.iter()
-            .filter(|shader| shader["source"] == format!("plugin {PACK}"))
-            .map(|shader| {
-                assert_eq!(shader["ok"], true, "{shader}");
-                let text = |key: &str| shader[key].as_str().unwrap_or_default().to_owned();
-                (text("name"), text("description"))
-            })
-            .collect()
-    }
+/// The pack's shaders as a window lists them, with their descriptions.
+fn shaders(window: &Catalog) -> Vec<(String, String)> {
+    window
+        .list()
+        .into_iter()
+        .filter(|shader| shader.source == Source::Plugin(PACK.to_owned()))
+        .map(|shader| {
+            let description = shader.load().unwrap().manifest.description;
+            (shader.name, description)
+        })
+        .collect()
 }
 
 fn copy(from: &Path, to: &Path) {
@@ -163,7 +169,7 @@ fn a_shader_pack_is_published_installed_updated_rolled_back_and_removed() {
         Some(shader.load().unwrap().manifest.description)
     };
     assert_eq!(description(), None);
-    assert_eq!(home.shaders(), []);
+    assert_eq!(shaders(&window), []);
 
     let key = home.bmux(&["plugin", "repository", "key", "signing.key"]);
     let fingerprint = key
@@ -172,34 +178,7 @@ fn a_shader_pack_is_published_installed_updated_rolled_back_and_removed() {
         .unwrap()
         .trim();
 
-    // A broken shader is told, with its place, and nothing is written.
-    let dusk = home.path("pack/shaders/dusk.wgsl");
-    let good = std::fs::read(&dusk).unwrap();
-    std::fs::write(&dusk, "fn effect(pixel: FxPixel) -> nonsense {}").unwrap();
-    let refused = home.publish();
-    assert!(
-        !refused.good && refused.errors.contains("dusk.wgsl"),
-        "{}",
-        refused.errors
-    );
-    assert!(!home.path("site").exists());
-    std::fs::write(&dusk, good).unwrap();
-
-    // So is a theme that asks for a shader nobody has.
-    let evening = home.path("pack/themes/evening.toml");
-    let good = std::fs::read_to_string(&evening).unwrap();
-    std::fs::write(&evening, good.replace("\"dusk\"", "\"noon\"")).unwrap();
-    let refused = home.publish();
-    assert!(
-        !refused.good && refused.errors.contains("evening.toml") && refused.errors.contains("noon"),
-        "{}",
-        refused.errors
-    );
-    assert!(!home.path("site").exists());
-    std::fs::write(&evening, good).unwrap();
-
-    let published = home.publish();
-    assert!(published.good, "{}", published.errors);
+    home.publish();
     home.bmux(&["plugin", "repository", "add", "site", "--key", fingerprint]);
     let info = home.bmux(&["plugin", "info", PACK]);
     assert!(info.contains("no program code"), "{info}");
@@ -208,7 +187,7 @@ fn a_shader_pack_is_published_installed_updated_rolled_back_and_removed() {
     let installed = home.bmux(&["plugin", "install", PACK, "--yes"]);
     assert!(installed.contains("runs no program code"), "{installed}");
     assert!(!installed.contains("native code"), "{installed}");
-    let listed = home.shaders();
+    let listed = shaders(&window);
     assert_eq!(
         listed.iter().map(|(name, _)| &name[..]).collect::<Vec<_>>(),
         ["dusk", "paper"]
@@ -216,16 +195,14 @@ fn a_shader_pack_is_published_installed_updated_rolled_back_and_removed() {
     let first = description().unwrap();
     assert_eq!(first, listed[0].1);
     assert!(window.find("paper").unwrap().load().is_ok());
-    assert!(home.bmux(&["shaders", "check", "paper"]).contains("ok"));
 
     home.change("1.1.0", "A later evening");
     // This version also has a shader with the name of a built-in one.
+    let dusk = home.path("pack/shaders/dusk.wgsl");
     std::fs::copy(&dusk, home.path("pack/shaders/vignette.wgsl")).unwrap();
     std::fs::copy(&dusk, home.path("pack/shaders/Late dusk.wgsl")).unwrap();
     let full = format!("{PACK}/vignette");
-    let published = home.publish();
-    assert!(published.good, "{}", published.errors);
-    assert!(published.output.contains(&full), "{}", published.output);
+    home.publish();
     let updated = home.bmux(&["plugin", "update", "--yes"]);
     assert!(updated.contains("1.0.0 -> 1.1.0"), "{updated}");
     assert_eq!(description().as_deref(), Some("A later evening"));
@@ -234,10 +211,9 @@ fn a_shader_pack_is_published_installed_updated_rolled_back_and_removed() {
         window.find(&full).unwrap().source,
         Source::Plugin(PACK.to_owned())
     );
-    assert!(home.shaders().iter().any(|(name, _)| *name == full));
+    assert!(shaders(&window).iter().any(|(name, _)| *name == full));
     for name in [full.as_str(), "Late dusk", &format!("{PACK}/Late dusk")] {
-        let checked = home.bmux(&["shaders", "check", name]);
-        assert!(checked.contains(&format!("{name}: ok")), "{checked}");
+        assert!(window.find(name).unwrap().load().is_ok(), "{name}");
     }
     let plugins = home.bmux(&["plugin", "installed"]);
     assert!(plugins.contains(&format!("{PACK} 1.1.0")), "{plugins}");
@@ -248,5 +224,5 @@ fn a_shader_pack_is_published_installed_updated_rolled_back_and_removed() {
 
     home.bmux(&["plugin", "remove", PACK, "--yes"]);
     assert_eq!(description(), None);
-    assert_eq!(home.shaders(), []);
+    assert_eq!(shaders(&window), []);
 }

@@ -37,6 +37,7 @@ use self::frame_admission::{FrameAdmission, PresentError};
 use self::frame_cadence::FrameCadence;
 use self::input_backlog::INPUT_BACKLOG_RETRY;
 pub use self::launch::run;
+pub(crate) use self::launch::window_gpu;
 use self::output_pacer::{OutputPacer, Turn};
 use self::pointer::native_pointer_icon;
 use self::recovery::{

@@ -7,6 +7,10 @@ panel and tests can use it on any machine. Drawing is the renderer's work.
 
 `docs/bterm-shaders.md` is the guide for people who write shaders.
 
+bterm is what uses this. `bmux` itself does not contain it, which `scripts/check-workspace-dependencies.sh`
+checks; its `bmux shaders list` and `check` run the bterm beside it. The feature `translate` (`effects`
+in bterm, on by default) is what needs naga: without it packages can be read, and none draws.
+
 - `ShaderPackage::load` takes a directory with a `shader.toml` or a single `.glsl` or `.wgsl` file and
   gives WGSL for every pass, or every mistake with its file, line and column.
 - `FrameUniforms` and `ThemeUniforms` are what every shader can read. One table makes the Rust value,

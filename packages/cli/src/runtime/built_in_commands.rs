@@ -37,6 +37,7 @@ pub enum BuiltInHandlerId {
     Shaders,
     ShadersList,
     ShadersCheck,
+    ShadersBench,
     Terminal,
     TerminalDoctor,
     TerminalInstallTerminfo,
@@ -283,6 +284,11 @@ pub fn built_in_execution_commands() -> Vec<BuiltInExecutionCommand> {
             BuiltInHandlerId::ShadersCheck,
             &["shaders", "check"],
             "Check shaders without a window",
+        ),
+        BuiltInExecutionCommand::new(
+            BuiltInHandlerId::ShadersBench,
+            &["shaders", "bench"],
+            "Measure how long the GPU takes for a shader",
         ),
         BuiltInExecutionCommand::new(
             BuiltInHandlerId::Terminal,

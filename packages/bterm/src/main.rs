@@ -14,7 +14,7 @@ fn main() -> ExitCode {
     // included, reach stderr now.
     bmux_plugin_sdk::perf_telemetry::flush();
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("bterm: {error:#}");
             ExitCode::FAILURE

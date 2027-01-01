@@ -32,6 +32,7 @@ bmux_cli_args = { workspace = true }
 bmux_client = { workspace = true }
 bmux_config = { workspace = true }
 bmux_error = { workspace = true }
+bmux_gpu = { workspace = true }
 bmux_frontend_runtime = { workspace = true }
 bmux_ipc = { workspace = true }
 bmux_pane_runtime_plugin_api = { workspace = true }
@@ -75,6 +76,7 @@ switchy_fs = { workspace = true, features = ["std"] }
 switchy_uuid = { workspace = true }
 
 [dev-dependencies]
+bmux_render_shaders = { workspace = true, features = ["translate"] }
 # Shared waits on test conditions (a deadline is only a hang guard).
 bmux_socket_path  = { workspace = true }
 bmux_test_support = { workspace = true }
@@ -87,7 +89,9 @@ libc = { workspace = true }
 zbus = { workspace = true }
 
 [features]
-default = []
+default = ["effects"]
+# Shaders over the window. Without it none is drawn, and bterm says so of those that are asked for.
+effects = ["bmux_render_shaders/translate"]
 fail-on-warnings = [
     "bmux_tui/fail-on-warnings",
     "bmux_appearance/fail-on-warnings",
@@ -99,6 +103,7 @@ fail-on-warnings = [
     "bmux_config/fail-on-warnings",
     "bmux_error/fail-on-warnings",
     "bmux_frontend_runtime/fail-on-warnings",
+    "bmux_gpu/fail-on-warnings",
     "bmux_ipc/fail-on-warnings",
     "bmux_pane_runtime_plugin_api/fail-on-warnings",
     "bmux_render_policy/fail-on-warnings",

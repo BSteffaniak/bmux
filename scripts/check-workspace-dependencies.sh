@@ -70,6 +70,34 @@ for path, manifest in manifests.items():
     check(path, manifest)
 
 
+# bmux runs in every terminal and on servers without a screen: what understands shaders or draws
+# with a GPU belongs to bterm, which bmux runs when it needs that. Tests may use it.
+def needed(manifest):
+    tables = [manifest, *manifest.get("target", {}).values()]
+    for table in tables:
+        for kind in ("dependencies", "build-dependencies"):
+            for name, spec in table.get(kind, {}).items():
+                yield spec.get("package", name) if isinstance(spec, dict) else name
+
+
+local = {manifest["package"]["name"]: manifest
+         for path, manifest in manifests.items()
+         # Not the copies that tests read.
+         if "package" in manifest and pathlib.Path(path).name == "Cargo.toml"}
+reached = {"bmux_cli": ["bmux_cli"]}
+waiting = ["bmux_cli"]
+while waiting:
+    package = waiting.pop()
+    for name in needed(local[package]):
+        if name in reached:
+            continue
+        reached[name] = [*reached[package], name]
+        if name in {"naga", "wgpu", "bmux_render_shaders"}:
+            errors.append(f"bmux must not contain {name}: {' -> '.join(reached[name])}")
+        if name in local:
+            waiting.append(name)
+
+
 def git_sources(path):
     packages = tomllib.loads(pathlib.Path(path).read_text())["package"]
     sources = {package.get("source", "") for package in packages}

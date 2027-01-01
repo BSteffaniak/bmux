@@ -12,7 +12,7 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_toml            = { workspace = true }
-naga                 = { workspace = true }
+naga                 = { workspace = true, optional = true }
 serde                = { workspace = true, features = ["derive", "std"] }
 switchy_digest       = { workspace = true }
 switchy_error_derive = { workspace = true }
@@ -21,9 +21,19 @@ switchy_error_derive = { workspace = true }
 bmux_test_tmp = { workspace = true }
 proptest      = { workspace = true }
 
+[[test]]
+name              = "guide"
+required-features = ["translate"]
+
+[[test]]
+name              = "packages"
+required-features = ["translate"]
+
 [features]
-default          = []
+default          = ["translate"]
 fail-on-warnings = ["bmux_toml/fail-on-warnings"]
+# Turns shaders into what a GPU gets. Without it packages are read, but none works.
+translate        = ["dep:naga"]
 
 # What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
 [package.metadata.switchy.simulation]

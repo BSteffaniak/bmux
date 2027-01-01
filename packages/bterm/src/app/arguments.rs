@@ -82,6 +82,10 @@ pub enum ConfigurationCommand {
     Config {
         command: ConfigurationAction [subcommand],
     } [],
+    /// Which shaders there are, and what is wrong with one; never opens a window.
+    Shaders {
+        command: crate::shaders_cli::ShadersCommand [subcommand],
+    } [],
 }
 }
 

@@ -339,7 +339,7 @@ impl Default for ThemeUniforms {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "translate"))]
 mod tests {
     use super::*;
 

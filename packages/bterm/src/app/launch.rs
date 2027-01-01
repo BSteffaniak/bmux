@@ -1,5 +1,6 @@
 //! From the command line to the open window.
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use bmux_cli_args::Parser as _;
 use bmux_error::{Context as _, Result};
@@ -18,9 +19,16 @@ use crate::window_shaders::WindowShaders;
 ///
 /// # Errors
 /// Selection, compatibility, attach, and graphics failures remain visible.
-pub fn run() -> Result<()> {
+pub fn run() -> Result<ExitCode> {
     startup_timing::begin();
     let arguments = Arguments::parse();
+    if let Some(ConfigurationCommand::Shaders { command }) = &arguments.command {
+        return crate::shaders_cli::run(command);
+    }
+    open(arguments).map(|()| ExitCode::SUCCESS)
+}
+
+fn open(arguments: Arguments) -> Result<()> {
     let (configuration, sandbox, slot) = arguments.capture_configuration()?;
     if arguments.command.is_none()
         && let Some(context) = &sandbox
@@ -235,7 +243,7 @@ pub(super) fn open_window(arguments: Vec<std::ffi::OsString>) {
 }
 
 /// Which GPU `[rendering]`, `[rendering.bterm]` and the environment choose for the window.
-fn window_gpu(config: &bmux_config::BmuxConfig) -> bmux_render_policy::AdapterRequest {
+pub fn window_gpu(config: &bmux_config::BmuxConfig) -> bmux_render_policy::AdapterRequest {
     use bmux_render_policy::{Consumer, gpu_request};
     let settings = config.rendering.settings(Consumer::Bterm);
     for invalid in &settings.invalid {

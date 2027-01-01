@@ -990,6 +990,19 @@ pub enum ShadersCommand {
         /// Print the findings as JSON
         json: bool [.long()],
     } [],
+    /// Measure how long the GPU takes for a shader, still, while typing and while scrolling
+    Bench {
+        /// A shader file, a directory with a shader.toml, or the name of an installed shader
+        shader: String [],
+        /// Presets to measure; every one, when left out
+        presets: Vec<String> [],
+        /// Size of the window in pixels, such as 3840x2160; may be given more than once
+        size: Vec<String> [.long().value_name("WIDTHxHEIGHT")],
+        /// Also print the time of each pass
+        passes: bool [.long()],
+        /// As it is drawn after "Make it lighter"
+        lighter: bool [.long()],
+    } [],
 }
 }
 

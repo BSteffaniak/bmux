@@ -6,11 +6,13 @@ use std::path::{Path, PathBuf};
 use switchy_digest::Sha256;
 
 use crate::animation::{AnimationMode, AnimationOverride};
-use crate::compile::{self, CompiledPass, Job};
+use crate::compile::{CompiledPass, Job};
 use crate::diagnostic::{Diagnostic, ShaderError};
 use crate::limits::Limits;
 use crate::manifest::{self, AssetContent, Manifest, ManifestPreset, TargetKind};
 use crate::parameter::{ParameterValues, RawValue};
+#[cfg(feature = "translate")]
+use crate::translate::compile;
 use crate::{
     Address, Condition, Filter, Input, InputSource, Layer, Output, Pass, Size, TextureFormat, Warp,
 };
@@ -116,6 +118,11 @@ pub struct ShaderPackage {
     pub files: Vec<String>,
     /// What to look at even though the shader works.
     pub warnings: Vec<Diagnostic>,
+}
+
+#[cfg(not(feature = "translate"))]
+fn compile(job: Job<'_>, _: &Limits) -> Result<CompiledPass, ShaderError> {
+    Err(Diagnostic::error(job.file, None, "this program was built without effects").into())
 }
 
 impl ShaderPackage {
@@ -251,7 +258,7 @@ impl ShaderPackage {
                 parameters: &manifest.parameters,
                 warp: &manifest.warp,
             };
-            match compile::compile(job, limits) {
+            match compile(job, limits) {
                 Ok(compiled) => passes.push(compiled),
                 Err(error) => problems.extend(error.diagnostics()),
             }

@@ -19,6 +19,7 @@ wgpu                = { workspace = true }
 
 [dev-dependencies]
 bmux_gpu           = { workspace = true, features = ["testing"] }
+bmux_render_shaders = { workspace = true, features = ["translate"] }
 bmux_render_policy = { workspace = true }
 
 [features]

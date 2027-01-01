@@ -5998,6 +5998,7 @@ Usage: bmux shaders [OPTIONS] <COMMAND>
 Commands:
   list     List built-in shaders, the ones in the configuration's `shaders` directory, and whether they work
   check    Read, check and translate shaders without a window; fails when one of them is broken
+  bench    Measure how long the GPU takes for a shader, still, while typing and while scrolling
   panel    Choose and tune the effects of this window
   status   Show what each bterm window draws, how long it takes and what is wrong
   enable   Draw a shader
@@ -6028,6 +6029,7 @@ Usage: bmux shaders [OPTIONS] <COMMAND>
 Commands:
   list     List built-in shaders, the ones in the configuration's `shaders` directory, and whether they work
   check    Read, check and translate shaders without a window; fails when one of them is broken
+  bench    Measure how long the GPU takes for a shader, still, while typing and while scrolling
   panel    Choose and tune the effects of this window
   status   Show what each bterm window draws, how long it takes and what is wrong
   enable   Draw a shader
@@ -6058,6 +6060,7 @@ Usage: bmux shaders [OPTIONS] <COMMAND>
 Commands:
   list     List built-in shaders, the ones in the configuration's `shaders` directory, and whether they work
   check    Read, check and translate shaders without a window; fails when one of them is broken
+  bench    Measure how long the GPU takes for a shader, still, while typing and while scrolling
   panel    Choose and tune the effects of this window
   status   Show what each bterm window draws, how long it takes and what is wrong
   enable   Draw a shader
@@ -6168,6 +6171,66 @@ Options:
       --config <PATH>               Merge an additional config file (highest precedence layer)
       --json                        Print the findings as JSON
       --target <connection_target>  Execute command against a configured target (local or remote)
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux shaders bench --help
+exit 0 stdout
+Measure how long the GPU takes for a shader, still, while typing and while scrolling
+
+Usage: bmux shaders bench [OPTIONS] <SHADER> [PRESETS]...
+
+Arguments:
+  <SHADER>      A shader file, a directory with a shader.toml, or the name of an installed shader
+  [PRESETS]...  Presets to measure; every one, when left out
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --size <WIDTHxHEIGHT>         Size of the window in pixels, such as 3840x2160; may be given more than once
+      --passes                      Also print the time of each pass
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --lighter                     As it is drawn after "Make it lighter"
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux shaders bench -h
+exit 0 stdout
+Measure how long the GPU takes for a shader, still, while typing and while scrolling
+
+Usage: bmux shaders bench [OPTIONS] <SHADER> [PRESETS]...
+
+Arguments:
+  <SHADER>      A shader file, a directory with a shader.toml, or the name of an installed shader
+  [PRESETS]...  Presets to measure; every one, when left out
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --size <WIDTHxHEIGHT>         Size of the window in pixels, such as 3840x2160; may be given more than once
+      --passes                      Also print the time of each pass
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --lighter                     As it is drawn after "Make it lighter"
+      --runtime <RUNTIME>           Select named runtime instance (default: `default`)
+      --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
+  -h, --help                        Print help
+
+$ bmux help shaders bench
+exit 0 stdout
+Measure how long the GPU takes for a shader, still, while typing and while scrolling
+
+Usage: bmux shaders bench [OPTIONS] <SHADER> [PRESETS]...
+
+Arguments:
+  <SHADER>      A shader file, a directory with a shader.toml, or the name of an installed shader
+  [PRESETS]...  Presets to measure; every one, when left out
+
+Options:
+      --config <PATH>               Merge an additional config file (highest precedence layer)
+      --size <WIDTHxHEIGHT>         Size of the window in pixels, such as 3840x2160; may be given more than once
+      --passes                      Also print the time of each pass
+      --target <connection_target>  Execute command against a configured target (local or remote)
+      --lighter                     As it is drawn after "Make it lighter"
       --runtime <RUNTIME>           Select named runtime instance (default: `default`)
       --log-level <LOG_LEVEL>       Set log level for file logging [possible values: error, warn, info, debug, trace]
   -h, --help                        Print help

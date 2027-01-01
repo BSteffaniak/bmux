@@ -22,7 +22,8 @@ bmux render backends --json
 ```
 
 `bmux shaders check` reports what is wrong with a shader for bterm before a window
-draws it; see [bterm-shaders.md](bterm-shaders.md).
+draws it; see [bterm-shaders.md](bterm-shaders.md). The bterm beside `bmux` does the checking, so a
+`bmux` installed without bterm says that it is missing.
 
 Choose or rule out hardware in `bmux.toml`:
 
