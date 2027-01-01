@@ -50,6 +50,13 @@
     if (typeof value !== "string") throw failure("TypeError", "ERR_INVALID_ARG_TYPE", `The "${name}" argument must be of type string. ${received(value)}`);
   }
 
+  // Node takes a `Set` of them, and hooks give a list. Nothing stands for the usual ones.
+  function listed(conditions) {
+    if (conditions == null || isArray(conditions)) return conditions ?? undefined;
+    if (typeof conditions.has !== "function") throw new TypeError("conditions.has is not a function");
+    return [...conditions];
+  }
+
   // The file or built-in module that `request` names in the module `parent`.
   Module._resolveFilename = function (request, parent, isMain, options) {
     wantString(request, "request");
@@ -66,10 +73,11 @@
       found.requireStack = stack;
       return found;
     };
+    const conditions = listed(options?.conditions);
     let from = options?.paths;
     if (from === undefined) {
       try {
-        return resolve(request, parent?.filename ?? "", options?.conditions);
+        return resolve(request, parent?.filename ?? "", conditions);
       } catch (error) {
         throw missing(error);
       }
@@ -78,7 +86,7 @@
     let last = failure("Error", "MODULE_NOT_FOUND", "");
     for (let i = 0; i < from.length; i++) {
       try {
-        return resolve(request, `${from[i]}/noop.js`);
+        return resolve(request, `${from[i]}/noop.js`, conditions);
       } catch (error) {
         last = error;
         if (error?.code !== "MODULE_NOT_FOUND") break;

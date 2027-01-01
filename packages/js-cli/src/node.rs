@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 
-use bmux_js_host::{Preload, Watch};
+use bmux_js_host::{Preload, Watch, option_words};
 
 use crate::args::Program;
 use crate::lossy;
@@ -30,6 +30,8 @@ pub struct Call {
     /// Options for tests, whichever file runs: names and values in turn.
     pub tests: Vec<String>,
     pub features: Features,
+    /// Conditions that hold in the `exports` of packages besides the usual ones.
+    pub conditions: Vec<String>,
     /// `--permission` and what belongs to it, which `bmux js` understands as they are.
     pub access: Vec<OsString>,
 }
@@ -105,6 +107,7 @@ enum Valued {
     Variables,
     VariablesIfThere,
     Heap,
+    Condition,
     Rejections,
     /// Of `bmux js`, too.
     Access,
@@ -134,6 +137,7 @@ fn kind(name: &str) -> Kind {
         "--env-file" => Kind::Value(Valued::Variables),
         "--env-file-if-exists" => Kind::Value(Valued::VariablesIfThere),
         "--max-old-space-size" | "--max-heap-size" => Kind::Value(Valued::Heap),
+        "-C" | "--conditions" => Kind::Value(Valued::Condition),
         "--unhandled-rejections" => Kind::Value(Valued::Rejections),
         "--no-warnings" => Kind::Flag(Flag::Set("noProcessWarnings")),
         "--no-deprecation" => Kind::Flag(Flag::Set("noDeprecation")),
@@ -180,11 +184,9 @@ fn kind(name: &str) -> Kind {
         "-c" | "--check" => Kind::Refused("it does not check a file without running it"),
         "--run" => Kind::Refused("`bmux js run NAME` runs scripts of a package.json"),
         "--expose-gc" => Kind::Refused("it has no `gc`"),
-        "-C"
-        | "--conditions"
-        | "--preserve-symlinks"
-        | "--preserve-symlinks-main"
-        | "--entry-url" => Kind::Refused(OTHER_MODULES),
+        "--preserve-symlinks" | "--preserve-symlinks-main" | "--entry-url" => {
+            Kind::Refused(OTHER_MODULES)
+        }
         "--loader" | "--experimental-loader" => Kind::Refused(NO_HOOKS),
         "--debug-port" | "--inspect-port" | "--inspect-publish-uid" => Kind::IgnoredValue,
         "--snapshot-blob"
@@ -340,6 +342,7 @@ struct Reader {
     is_tests: bool,
     tests: Vec<String>,
     features: Features,
+    conditions: Vec<String>,
     access: Vec<OsString>,
     watches: bool,
     /// Its arguments come last.
@@ -496,6 +499,7 @@ impl Reader {
                     .map_err(|_| format!("{name} takes a number of megabytes"))?;
                 self.heap_mb = mb;
             }
+            Valued::Condition => self.conditions.push(value),
             Valued::Rejections => match value.as_str() {
                 "throw" | "strict" => {}
                 "none" | "warn" | "warn-with-error-codes" => {
@@ -632,6 +636,7 @@ pub fn parse(arguments: &[OsString], variable: Option<&str>) -> Result<Call, Str
         heap_mb: reader.heap_mb,
         tests: reader.tests,
         features: reader.features,
+        conditions: reader.conditions,
         access: reader.access,
     })
 }
@@ -692,33 +697,10 @@ fn access_of(mut words: VecDeque<OsString>) -> Vec<OsString> {
     found
 }
 
-/// The words of `NODE_OPTIONS`: spaces separate them, unless they are between quotation marks,
-/// where a backslash takes the next character as it is.
+/// The words of `NODE_OPTIONS`.
 fn words(text: &str) -> Result<VecDeque<OsString>, String> {
-    let mut words = VecDeque::new();
-    let mut word: Option<String> = None;
-    let mut is_quoted = false;
-    let mut rest = text.chars();
-    while let Some(c) = rest.next() {
-        match c {
-            ' ' if !is_quoted => words.extend(word.take().map(OsString::from)),
-            '"' => {
-                is_quoted = !is_quoted;
-                word.get_or_insert_default();
-            }
-            '\\' if is_quoted => {
-                let next = rest.next();
-                let next = next.ok_or("invalid value for NODE_OPTIONS (invalid escape)")?;
-                word.get_or_insert_default().push(next);
-            }
-            c => word.get_or_insert_default().push(c),
-        }
-    }
-    if is_quoted {
-        return Err("invalid value for NODE_OPTIONS (unterminated string)".to_string());
-    }
-    words.extend(word.map(OsString::from));
-    Ok(words)
+    let words = option_words(text)?;
+    Ok(words.into_iter().map(OsString::from).collect())
 }
 
 #[cfg(test)]
@@ -911,7 +893,6 @@ mod tests {
             "--loader=x",
             "--cpu-prof",
             "--check",
-            "--conditions=x",
             "--expose-gc",
             "--expose_gc",
             "--frozen-intrinsics",

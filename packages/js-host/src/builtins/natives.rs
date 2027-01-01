@@ -75,6 +75,12 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         let file = text(rt, args, 0)?;
         Ok(optional(rt, own.program.command_of(&file)))
     });
+    let own = Rc::clone(state);
+    rt.define_function(natives, "conditions", 0, move |rt, _, _| {
+        let all = &own.threads.like.conditions;
+        let all = all.iter().map(|one| rt.string_value(one)).collect();
+        Ok(list(rt, all))
+    });
     // Whether this program was started with a channel.
     let own = Rc::clone(state);
     rt.define_function(natives, "isForked", 0, move |_, _, _| {

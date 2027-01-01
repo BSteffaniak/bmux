@@ -127,6 +127,7 @@ pub fn run_with(
             access: Access::Open,
             data: settings.data.clone(),
             node: None,
+            conditions: Vec::new(),
         };
         return on_script_thread(|| run(start, watch));
     }
@@ -139,6 +140,7 @@ pub fn run_with(
         ..node::Features::default()
     };
     let watch_wanted = cli.watching(&options);
+    let conditions = std::mem::take(&mut cli.conditions);
     let outer = restrictions_from_outside().and_then(|access| cli.restrict(access));
     let access = outer.and_then(|()| cli.access(settings, &around));
     let parts = access.and_then(|access| Ok((cli.program()?, access)));
@@ -174,6 +176,7 @@ pub fn run_with(
         access,
         data: settings.data.clone(),
         node: None,
+        conditions,
     };
     on_script_thread(|| run(start, watch))
 }
@@ -260,6 +263,7 @@ fn as_node(
             flags: call.flags,
             tests: call.tests,
         }),
+        conditions: call.conditions,
     };
     on_script_thread(|| run(start, watch))
 }
@@ -313,8 +317,11 @@ struct Start<'a> {
     data: Option<PathBuf>,
     /// This program is called `node`.
     node: Option<AsNode>,
+    /// Conditions that hold in the `exports` of packages besides the usual ones.
+    conditions: Vec<String>,
 }
 
+#[derive(Default)]
 struct AsNode {
     preload: Vec<Preload>,
     flags: Vec<&'static str>,
@@ -332,6 +339,7 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
         access,
         data,
         node,
+        conditions,
     } = start;
     let mut env: Vec<_> = std::env::vars_os()
         .map(|(name, value)| (lossy(name), lossy(value)))
@@ -359,6 +367,8 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
         access,
         vm_modules: features.vm_modules,
         source_maps: features.source_maps,
+        conditions,
+        reads_node_options: node.is_some(),
         coverage,
         gc_interval: gc_interval(),
     };
@@ -372,11 +382,7 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
         host.tell_files_in(Appended(file));
     }
     let is_node = node.is_some();
-    let node = node.unwrap_or_else(|| AsNode {
-        preload: Vec::new(),
-        flags: Vec::new(),
-        tests: Vec::new(),
-    });
+    let node = node.unwrap_or_default();
     tests.extend(node.tests);
     host.set_test_options(tests);
     for flag in node.flags {

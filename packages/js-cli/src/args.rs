@@ -39,6 +39,8 @@ pub struct Cli {
     pub allow_worker: bool [.long()],
     /// Show in the stacks of errors where code comes from that has a source map.
     pub enable_source_maps: bool [.long()],
+    /// Let NAME hold, too, where a `package.json` chooses files by conditions, in `exports` and `imports`. Can be repeated.
+    pub conditions: Vec<String> [.long().short_named('C').value_name("NAME")],
     /// Run FILE again whenever a file changes that it loads, or `run NAME` for those that `bmux js` loads in it.
     pub watch: bool [.long()],
     /// Run it again whenever PATH changes, or what is in it. Can be repeated.

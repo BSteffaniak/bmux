@@ -94,8 +94,8 @@
     }
   }
 
-  const forImport = () => ["node", "import", "module-sync", "node-addons"];
-  const forRequire = () => ["require", "node", "node-addons", "module-sync"];
+  const forImport = () => ["node", "import", "module-sync", "node-addons", ...natives.conditions()];
+  const forRequire = () => ["require", "node", "node-addons", ...natives.conditions(), "module-sync"];
   // Those that a hook asks for instead, if it does.
   const changed = (conditions, usual) => (Array.isArray(conditions) && `${conditions}` !== `${usual()}` ? conditions.map(String) : undefined);
 
@@ -139,7 +139,7 @@
     const { MessageChannel, Worker } = require("worker_threads");
     const { port1, port2 } = new MessageChannel();
     const state = new Int32Array(new SharedArrayBuffer(4));
-    const worker = new Worker(natives.hooksThread, { workerData: { port: port2, state }, transferList: [port2], execArgv: [] });
+    const worker = new Worker(natives.hooksThread, { workerData: { port: port2, state }, transferList: [port2], execArgv: natives.conditions().map((one) => `--conditions=${one}`) });
     // Nobody waits for its end.
     worker.unref();
     thread = { port: port1, state, worker, asked: 0 };

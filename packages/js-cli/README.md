@@ -119,11 +119,12 @@ This `node` takes Node's options and `NODE_OPTIONS`:
 
 - `-e`, `-p`, `-r`, `--import`, `--env-file`, `--no-warnings` and `--permission`
   work. `--max-old-space-size` raises the bound for memory above 1024 MB.
+- `--conditions` (`-C`) lets more conditions hold in the `exports` and `imports` of packages, also in
+  threads, tests and programs started with `fork`. `bmux js` has it, too.
 - `--experimental-vm-modules` gives `vm` its classes for modules, also in threads.
 - Those that change nothing here are accepted, as `--pending-deprecation`.
 - Those that ask for something that is not there end it with exit code 9:
-  `--inspect`, `--check`, `--loader`, `--conditions`,
-  `--expose-gc` and profiles.
+  `--inspect`, `--check`, `--loader`, `--expose-gc` and profiles.
 
 ### `node --watch`
 

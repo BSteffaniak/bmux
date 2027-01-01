@@ -243,6 +243,8 @@ pub fn run_by(
             access,
             vm_modules: false,
             source_maps: false,
+            conditions: Vec::new(),
+            reads_node_options: false,
             gc_interval: std::env::var("BMUX_JS_GC_STRESS")
                 .ok()
                 .and_then(|bytes| bytes.parse().ok()),

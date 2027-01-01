@@ -1,0 +1,132 @@
+=== package.json
+{ "name": "app", "imports": { "#x": { "one": "./x1.cjs", "default": "./x0.cjs" } } }
+=== x0.cjs
+module.exports = "x0";
+=== x1.cjs
+module.exports = "x1";
+=== node_modules/p/package.json
+{ "name": "p", "exports": {
+  ".": { "one": "./one.js", "two": { "import": "./two.mjs", "default": "./two.js" }, "default": "./plain.js" },
+  "./i": { "import": { "one": "./one.mjs" }, "default": "./plain.js" }
+} }
+=== node_modules/p/one.js
+module.exports = "one";
+=== node_modules/p/two.js
+module.exports = "two";
+=== node_modules/p/plain.js
+module.exports = "plain";
+=== node_modules/p/one.mjs
+export default "one";
+=== node_modules/p/two.mjs
+export default "two, imported";
+=== main.cjs
+const { basename } = require("path");
+const all = [process.argv[2] ?? "main", require("p"), require("p/i"), require("#x")];
+if (process.argv[2] !== "test") all.push(JSON.stringify(process.execArgv));
+all.push(basename(require.resolve("p")), basename(require.resolve("p", { conditions: new Set(["two"]) })));
+import("p").then(async (p) => console.log(...all, p.default, (await import("p/i")).default)).catch((error) => console.log(...all, error.message));
+=== starts.cjs
+const { Worker } = require("worker_threads"), { fork, execFileSync } = require("child_process");
+const ended = (one) => new Promise((resolve) => one.on("exit", resolve));
+const work = (name, options) => ended(new Worker("./main.cjs", { argv: [name], ...options }));
+(async () => {
+  await work("worker");
+  await work("none", { execArgv: [] });
+  await work("two", { execArgv: ["--conditions", "two"] });
+  await work("-C", { execArgv: ["-C", "two"] });
+  await work("no-variables", { env: {} });
+  await work("variable", { env: { NODE_OPTIONS: '"-C" two' }, execArgv: [] });
+  await ended(fork("./main.cjs", ["fork"]));
+  await ended(fork("./main.cjs", ["fork-two"], { execArgv: ["--conditions=two"] }));
+  console.log(execFileSync(process.execPath, ["main.cjs", "exec"], { encoding: "utf8" }).trim());
+})();
+=== hooks.cjs
+require("module").registerHooks({
+  resolve(name, context, next) {
+    if (name !== "p") return next(name, context);
+    console.log(context.conditions.join());
+    return next(name, globalThis.only ? { ...context, conditions: ["node", "import", "two"] } : context);
+  },
+});
+console.log(require("p"));
+globalThis.only = true;
+import("p").then((p) => console.log(p.default));
+=== thread.mjs
+import { register } from "node:module";
+register(`data:text/javascript,${encodeURIComponent('export const resolve = (name, context, next) => { if (name === "p") name = "p/i"; return next(name, context); }')}`, import.meta.url);
+console.log((await import("p")).default);
+=== some.test.cjs
+require("node:test")("in a file of tests", () => require("assert").equal(require("p"), "one"));
+=== resolve.cjs
+const { createRequire, _resolveFilename } = require("module");
+const told = (find) => { try { console.log(require("path").basename(find())); } catch (error) { console.log(error.code, error.message); } };
+for (const conditions of [undefined, null, new Set(["two"]), new Set(), new Set(["node"])]) told(() => require.resolve("p", { conditions }));
+told(() => require.resolve("p", { conditions: 5 }));
+told(() => require.resolve("p", { conditions: new Set(["two"]), paths: [__dirname] }));
+told(() => createRequire(__filename).resolve("p", { conditions: new Set(["two"]) }));
+told(() => _resolveFilename("p", module, false, { conditions: new Set(["two"]) }));
+told(() => require.resolve("#x", { conditions: new Set(["one"]) }));
+=== RUN -C one resolve.cjs
+one.js
+one.js
+two.js
+plain.js
+plain.js
+undefined conditions.has is not a function
+two.js
+two.js
+two.js
+x1.cjs
+=== RUN main.cjs
+main plain plain x0 [] plain.js two.js plain plain
+=== RUN --conditions one main.cjs
+main one plain x1 ["--conditions","one"] one.js two.js one one
+=== RUN --conditions=one main.cjs
+main one plain x1 ["--conditions=one"] one.js two.js one one
+=== RUN -C one main.cjs
+main one plain x1 ["-C","one"] one.js two.js one one
+=== RUN -C two -C one main.cjs
+main one plain x1 ["-C","two","-C","one"] one.js two.js one one
+=== RUN --conditions two main.cjs
+main two plain x0 ["--conditions","two"] two.js two.js two, imported plain
+=== RUN --conditions one,two main.cjs
+main plain plain x0 ["--conditions","one,two"] plain.js two.js plain plain
+=== RUN -C=one main.cjs
+node: bad option: -C=one
+=== RUN NODE_OPTIONS=-C_one main.cjs
+main one plain x1 [] one.js two.js one one
+=== RUN NODE_OPTIONS=--conditions=two -C one main.cjs
+main one plain x1 ["-C","one"] one.js two.js one one
+=== RUN -C one starts.cjs
+worker one plain x1 ["-C","one"] one.js two.js one one
+none plain plain x0 [] plain.js two.js plain plain
+two two plain x0 ["--conditions","two"] two.js two.js two, imported plain
+-C two plain x0 ["-C","two"] two.js two.js two, imported plain
+no-variables one plain x1 ["-C","one"] one.js two.js one one
+variable two plain x0 [] two.js two.js two, imported plain
+fork one plain x1 ["-C","one"] one.js two.js one one
+fork-two two plain x0 ["--conditions=two"] two.js two.js two, imported plain
+exec plain plain x0 [] plain.js two.js plain plain
+=== RUN NODE_OPTIONS=-C_one starts.cjs
+worker one plain x1 [] one.js two.js one one
+none one plain x1 [] one.js two.js one one
+two one plain x1 ["--conditions","two"] one.js two.js one one
+-C one plain x1 ["-C","two"] one.js two.js one one
+no-variables plain plain x0 [] plain.js two.js plain plain
+variable two plain x0 [] two.js two.js two, imported plain
+fork one plain x1 [] one.js two.js one one
+fork-two one plain x1 ["--conditions=two"] one.js two.js one one
+exec one plain x1 [] one.js two.js one one
+=== RUN -C one hooks.cjs
+require,node,node-addons,one,module-sync
+one
+node,import,module-sync,node-addons,one
+two, imported
+=== RUN -C one thread.mjs
+one
+=== RUN -C one --test --test-reporter=dot some.test.cjs
+.
+=== RUN -C one -p require("p")
+one
+=== RUN -C one -r p -e console.log(require.cache[require.resolve("p")].exports)
+one

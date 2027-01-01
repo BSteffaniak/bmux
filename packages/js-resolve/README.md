@@ -22,7 +22,8 @@ here is up to the caller) or to a file without symbolic links.
 - `require` of the same (URLs excepted), trying `.js`, `.json`, `.node` and
   directories.
 - `exports` with subpaths, patterns, arrays and conditions: `node`,
-  `module-sync`, `default`, and `import` or `require`. Without `exports`, `main`
+  `module-sync`, `default`, `import` or `require`, and those of
+  `Resolver::with_conditions`. Without `exports`, `main`
   and then `index`.
 - The nearest `package.json` up to a `node_modules` says with `type` what a
   `.js`, `.jsx`, `.ts` or `.tsx` file is.

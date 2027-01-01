@@ -117,6 +117,8 @@ impl Threads {
             access: Access::Open,
             vm_modules: options.vm_modules,
             source_maps: options.source_maps,
+            conditions: options.conditions.clone(),
+            reads_node_options: options.reads_node_options,
             coverage: options.coverage.clone(),
             gc_interval: options.gc_interval,
         };

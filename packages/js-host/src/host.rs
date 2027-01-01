@@ -121,6 +121,11 @@ pub struct HostOptions {
     pub vm_modules: bool,
     /// Stacks show where code comes from that has a source map (Node's `--enable-source-maps`).
     pub source_maps: bool,
+    /// Conditions that hold besides the usual ones, in the `exports` and `imports` of packages
+    /// (Node's `--conditions`).
+    pub conditions: Vec<String>,
+    /// `NODE_OPTIONS` counts, also that of threads with variables of their own.
+    pub reads_node_options: bool,
     /// The directory for files that tell which parts of the scripts ran, from
     /// [`crate::coverage_directory`]. [`Host::check_coverage`] says whether it can be used.
     pub coverage: Option<PathBuf>,
@@ -372,6 +377,11 @@ fn show_sources(rt: &mut Runtime, state: &Rc<State>) {
     rt.set_source_maps(move |name, line, column| scripts.place_in_source(name, line, column));
 }
 
+fn resolver(machine: &Rc<Machine>, options: &HostOptions) -> Resolver<ModuleFiles> {
+    let files = ModuleFiles::new(Rc::clone(machine));
+    Resolver::new(files).with_conditions(options.conditions.clone())
+}
+
 /// The byte order mark.
 pub const MARK: char = '\u{feff}';
 
@@ -444,6 +454,7 @@ impl Host {
         });
         let mut rt = runtime(&machine, options);
         let counting = Counting::new(&mut rt, options.coverage.clone());
+        let first = options.argv.first().cloned().unwrap_or_default();
         let state = Rc::new_cyclic(|me| State {
             me: Weak::clone(me),
             listeners_of: RefCell::default(),
@@ -460,12 +471,9 @@ impl Host {
             held: Rc::default(),
             is_extra_told: Cell::default(),
             builtins: RefCell::default(),
-            resolver: Resolver::new(ModuleFiles::new(Rc::clone(&machine))),
+            resolver: resolver(&machine, options),
             machine,
-            program: Program::new(
-                options.argv.first().cloned().unwrap_or_default(),
-                options.runner.clone(),
-            ),
+            program: Program::new(first, options.runner.clone()),
             channel: RefCell::default(),
             evaluated_code: RefCell::default(),
             test_options: RefCell::default(),

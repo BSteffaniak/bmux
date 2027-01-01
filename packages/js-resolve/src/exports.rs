@@ -42,6 +42,18 @@ struct Lookup<'a> {
 }
 
 impl<F: Files> Resolver<F> {
+    fn holds(&self, condition: &str, by: By<'_>) -> bool {
+        let is_in = |all: &[String]| all.iter().any(|one| one == condition);
+        match condition {
+            "default" => true,
+            _ if let By::Conditions(all) = by => is_in(all),
+            "node" | "module-sync" => true,
+            "import" if by == By::Import => true,
+            "require" if by == By::Require => true,
+            _ => is_in(&self.more),
+        }
+    }
+
     /// The file `package` offers as `subpath` (`.` or `./...`).
     pub(crate) fn exported(
         &self,
@@ -151,7 +163,7 @@ impl<F: Files> Resolver<F> {
                     return Err(Error::new(Code::InvalidPackage, message));
                 }
                 for (condition, target) in entries {
-                    if holds(condition, lookup.by) {
+                    if self.holds(condition, lookup.by) {
                         match self.target(target, lookup)? {
                             Target::Nothing => {}
                             found => return Ok(found),
@@ -270,18 +282,6 @@ fn entry<'a>(entries: &'a Json, name: &'a str) -> Option<(&'a str, &'a Json, Opt
         }
     }
     best
-}
-
-fn holds(condition: &str, by: By<'_>) -> bool {
-    if let By::Conditions(all) = by {
-        return condition == "default" || all.iter().any(|one| one == condition);
-    }
-    match condition {
-        "default" | "node" | "module-sync" => true,
-        "import" => by == By::Import,
-        "require" => by == By::Require,
-        _ => false,
-    }
 }
 
 /// Whether JavaScript would take `key` for an index, and so change its place.

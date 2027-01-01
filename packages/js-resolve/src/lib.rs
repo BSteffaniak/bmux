@@ -121,6 +121,8 @@ enum By<'a> {
 #[derive(Debug)]
 pub struct Resolver<F> {
     files: F,
+    /// The conditions that hold besides the usual ones.
+    more: Vec<String>,
     packages: RefCell<BTreeMap<PathBuf, Rc<Package>>>,
 }
 
@@ -130,8 +132,17 @@ impl<F: Files> Resolver<F> {
     pub const fn new(files: F) -> Self {
         Self {
             files,
+            more: Vec::new(),
             packages: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// The same, but these conditions hold, too, in the `exports` and `imports` of packages
+    /// (Node's `--conditions`).
+    #[must_use]
+    pub fn with_conditions(mut self, conditions: Vec<String>) -> Self {
+        self.more = conditions;
+        self
     }
 
     /// The file system it sees.

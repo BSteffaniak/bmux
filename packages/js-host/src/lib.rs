@@ -27,6 +27,7 @@ pub mod inspect;
 mod keys;
 mod machine;
 mod modules;
+mod node_options;
 mod packing;
 mod process;
 mod program;
@@ -51,6 +52,7 @@ pub use coverage::{
 pub use host::{Host, HostOptions, Limits, SCRIPT_STACK_BYTES, Stop, on_script_thread};
 pub use machine::channel::Channel;
 pub use machine::signals::Signals;
+pub use node_options::option_words;
 pub use program::Runner;
 pub use startup::Preload;
 pub use system::{NativeSystem, Stream, System, usual_path};

@@ -19,6 +19,7 @@ use crate::machine::threads::{
     Environment, Full, Group, Half, Letter, Life, Parcel, Received, Why,
 };
 use crate::modules::denied;
+use crate::node_options::{conditions_in, option_words};
 use crate::startup::Preload;
 use crate::system::Stream;
 use crate::workers::{Job, Run, work};
@@ -32,6 +33,8 @@ fn texts(rt: &mut Runtime, args: &[Value], at: usize) -> JsResult<Vec<String>> {
     let all = text(rt, args, at)?;
     Ok(all.split_terminator('\0').map(str::to_string).collect())
 }
+
+const NODE_OPTIONS: &str = "NODE_OPTIONS";
 
 fn pairs(all: Vec<String>) -> Vec<(String, String)> {
     let mut all = all.into_iter();
@@ -282,6 +285,29 @@ fn member(rt: &mut Runtime, args: &[Value]) -> JsResult<u64> {
     Ok(text(rt, args, 1)?.parse().unwrap_or(u64::MAX))
 }
 
+/// The conditions of a thread of a program with the options `like`: those of `NODE_OPTIONS` in its
+/// variables, shared or its own, if that counts, and of its `execArgv`.
+fn conditions(
+    like: &HostOptions,
+    shared: Option<&Environment>,
+    own: &[(String, String)],
+    exec_argv: &[String],
+) -> Vec<String> {
+    let variable = shared.map_or_else(
+        || {
+            let mut own = own.iter();
+            let found = own.find(|(name, _)| name == NODE_OPTIONS);
+            found.map(|(_, value)| value.clone())
+        },
+        |all| all.get(NODE_OPTIONS),
+    );
+    let words = variable.filter(|_| like.reads_node_options);
+    let words = words.and_then(|text| option_words(&text).ok());
+    let mut conditions = conditions_in(&words.unwrap_or_default());
+    conditions.extend(conditions_in(exec_argv));
+    conditions
+}
+
 /// `(control, port, how, what, address, name, args, options, variables, preload, megabytes)`:
 /// starts a thread with the first two, which are ends of channels. `how` is 0 for a file, 1 for
 /// code and 2 for a module with an address. Without variables, it shares those of this one.
@@ -335,8 +361,11 @@ fn start(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
     let coverage = threads.like.coverage.clone();
     let coverage =
         coverage.filter(|_| environment.is_some() || env.iter().any(|(name, _)| is_variable(name)));
+    let conditions = conditions(&threads.like, environment.as_deref(), &env, &exec_argv);
     let options = HostOptions {
         argv: arguments,
+        conditions,
+        reads_node_options: threads.like.reads_node_options,
         vm_modules: threads.like.vm_modules
             || exec_argv
                 .iter()
