@@ -62,6 +62,9 @@ use switchy_uuid::Uuid;
 const BMUX_RELAY: &str = "use1.relay.bmux.io";
 const RELAYS: [&str; 2] = [DEFAULT_RELAY, BMUX_RELAY];
 const DEVICES: [&str; 3] = ["laptop", "phone", "tablet"];
+/// How often a device runs its last command again where the host's system refuses to start
+/// processes, which it does for one in ten or so.
+const MOST_STARTS: usize = 30;
 
 /// The invariants a run checks (see the crate documentation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -314,6 +317,14 @@ struct Person {
     calls: u64,
     /// Commands whose end it was not told.
     lost: Vec<String>,
+}
+
+/// Whether the host's system could not start the command's processes, which a run whose terminals
+/// have faults (`SIMULATOR_PTY_FAULTS`) makes happen. Only the simulated kernel says this, so
+/// nothing else is excused.
+fn no_process(learned: &Learned) -> bool {
+    matches!(learned, Learned::Refused(refused) if refused.why == Why::NotStarted
+        && refused.message.contains("simulated fault: cannot start another process"))
 }
 
 const fn transport_role(role: DeviceRole) -> Role {
@@ -700,7 +711,15 @@ impl Person {
                 switchy_async::time::sleep(Duration::from_millis(500)).await;
             }
         }
-        match (self.standing, self.run_command(Leave::Stays, 3).await) {
+        let mut learned = self.run_command(Leave::Stays, 3).await;
+        // Where terminals have faults, those do not end with the others.
+        for _ in 0..MOST_STARTS {
+            if !learned.as_ref().is_some_and(no_process) {
+                break;
+            }
+            learned = self.run_command(Leave::Stays, 3).await;
+        }
+        match (self.standing, learned) {
             (Standing::Paired(DeviceRole::Full), Some(Learned::Ended { .. }))
             | (Standing::Revoked | Standing::Unpaired, Some(Learned::Unreached(_))) => {}
             (Standing::Paired(DeviceRole::ViewOnly), Some(Learned::Refused(refused)))
