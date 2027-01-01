@@ -19,11 +19,13 @@ bmux_plugin_schema_macros = { workspace = true }
 bmux_plugin_sdk           = { workspace = true }
 serde                     = { workspace = true, features = ["derive", "std"] }
 serde_json                = { workspace = true }
+switchy_env               = { workspace = true, features = ["std"] }
+switchy_fs                = { workspace = true, features = ["native-directories", "std", "sync"] }
+switchy_thread            = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 bmux_plugin_runtime = { workspace = true }
 switchy_async       = { workspace = true, features = ["macros", "rt-multi-thread"] }
-switchy_fs          = { workspace = true, features = ["std"] }
 
 [package.metadata.cargo-machete]
 # BPDL-generated clients and providers reference these crates directly.
@@ -41,4 +43,12 @@ fail-on-warnings = [
     "bmux_machines_plugin_api/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
+]
+# Deterministic simulation (see simulation/).
+simulator = [
+    "bmux_ipc/simulator",
+    "bmux_plugin_sdk/simulator",
+    "switchy_env/simulator",
+    "switchy_fs/simulator",
+    "switchy_thread/simulator",
 ]

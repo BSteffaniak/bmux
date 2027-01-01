@@ -22,10 +22,10 @@ use switchy_pty::simulator::{
 use switchy_pty::{PtySize, Signal, SpawnCommand};
 use switchy_thread::sync::{Arc, Mutex, PoisonError};
 
-use crate::window::Window;
+use crate::{ssh, window::Window};
 
 /// Where `bmux` is installed.
-const BMUX: &str = "/usr/local/bin/bmux";
+pub const BMUX: &str = "/usr/local/bin/bmux";
 /// What a `bmux` that is asked something about the server, or is it, is called here.
 const SERVER: &str = "bmux server";
 /// Where a machine keeps its name.
@@ -113,7 +113,14 @@ impl System {
         });
         register_program("sh", |process| {
             place(process, "sh");
+            if process.args().iter().any(|word| word == "-c") {
+                return switchy_process::simulator::run_program(process, ssh::reach);
+            }
             shell(process)
+        });
+        register_program("ssh", |process| {
+            place(process, "ssh");
+            switchy_process::simulator::run_program(process, ssh::main)
         });
         register_program("hostname", |process| {
             let name = switchy_network::current_node().unwrap_or_default();
@@ -149,10 +156,12 @@ impl Machine {
             home: Some(home),
         }));
         with_filesystem(&disk, || fill(name))?;
+        let desktop = crate::clipboard::one_in(3).not();
+        ssh::install(name, &disk, login(desktop));
         Ok(Self {
             name,
             disk,
-            desktop: crate::clipboard::one_in(3).not(),
+            desktop,
             sidebar: Mutex::new(Some(false)),
         })
     }
@@ -177,13 +186,6 @@ impl Machine {
         *self.sidebar.lock().unwrap_or_else(PoisonError::into_inner) = shown;
     }
 
-    /// The environment of a login on it.
-    fn login(&self) -> impl Iterator<Item = (&'static str, &'static str)> + use<> {
-        LOGIN
-            .into_iter()
-            .chain(self.desktop.then_some(("DISPLAY", ":0")))
-    }
-
     /// Do `work` on this machine, which what it starts is then on too.
     pub fn on<T>(&self, work: impl FnOnce() -> T) -> T {
         switchy_network::with_node(self.name, || with_filesystem(&self.disk, work))
@@ -195,7 +197,7 @@ impl Machine {
         command
             .args(args)
             .env_clear()
-            .envs(self.login())
+            .envs(login(self.desktop))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -219,7 +221,7 @@ impl Machine {
     pub fn window(&self, args: &[&str], size: PtySize) -> io::Result<Window> {
         let mut command = SpawnCommand::new(BMUX);
         command.args(args).env_clear().cwd(HOME);
-        for (name, value) in self.login() {
+        for (name, value) in login(self.desktop) {
             command.env(name, value);
         }
         self.on(|| Window::open(&command, size))
@@ -313,6 +315,13 @@ impl Machine {
             })
             .collect()
     }
+}
+
+/// The environment of a login on a machine, which may have a `desktop`.
+fn login(desktop: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
+    LOGIN
+        .into_iter()
+        .chain(desktop.then_some(("DISPLAY", ":0")))
 }
 
 /// End every program that runs on any machine, as when all of them go down.

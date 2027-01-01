@@ -33,6 +33,8 @@ tabs there too (`src/sidebar.rs`).
 Where there are several machines, one of them then lets someone at another use its
 `bmux` (`src/visit.rs`): they pair as people do, looking at both screens, and the
 guest uses the host's tabs over the simulated network until the host revokes that.
+Or the guest can log in to the host's machine, and adds it with `bmux machine`: bmux starts
+there and pairs the two over `ssh` by itself (`src/ssh.rs` is the simulated `ssh`).
 While the guest is attached, things go wrong (`src/trouble.rs`): the machines lose their
 way to each other, wholly or in one direction, the guest goes offline, the relays go
 down, or the host's `bmux` is stopped or killed or its machine loses power, and comes

@@ -24,6 +24,10 @@ bmux_plugin_sdk             = { workspace = true }
 serde                       = { workspace = true, features = ["derive", "std"] }
 serde_json                  = { workspace = true }
 switchy_async               = { workspace = true, features = ["io", "macros", "util"] }
+switchy_env                 = { workspace = true, features = ["std"] }
+switchy_process             = { workspace = true }
+switchy_thread              = { workspace = true, features = ["std"] }
+switchy_time                = { workspace = true, features = ["std"] }
 
 # The native runtime, except on Windows, which keeps the Tokio backend until the native
 # Windows driver is verified on Windows.
@@ -60,4 +64,16 @@ fail-on-warnings = [
     "bmux_plugin/fail-on-warnings",
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
+]
+# Deterministic simulation (see simulation/).
+simulator = [
+    "bmux_client/simulator",
+    "bmux_config/simulator",
+    "bmux_ipc/simulator",
+    "bmux_plugin/simulator",
+    "bmux_plugin_sdk/simulator",
+    "switchy_env/simulator",
+    "switchy_process/simulator",
+    "switchy_thread/simulator",
+    "switchy_time/simulator",
 ]

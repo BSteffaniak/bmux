@@ -441,6 +441,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_boat_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_machines_plugin_api",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bmux_broadcast_plugin_api"
 version = "0.0.1-alpha.5"
 dependencies = [
@@ -469,6 +482,7 @@ dependencies = [
  "bmux_attach_layout_protocol",
  "bmux_attach_pipeline",
  "bmux_attach_view_protocol",
+ "bmux_boat_plugin",
  "bmux_broadcast_plugin_api",
  "bmux_cli_args",
  "bmux_cli_output",
@@ -508,6 +522,7 @@ dependencies = [
  "bmux_keybind",
  "bmux_keyboard",
  "bmux_local_terminal",
+ "bmux_machines_plugin",
  "bmux_pane_runtime_plugin",
  "bmux_pane_runtime_plugin_api",
  "bmux_pane_runtime_plugin_client",
@@ -549,6 +564,7 @@ dependencies = [
  "bmux_snapshot_plugin",
  "bmux_snapshot_plugin_api",
  "bmux_socket_path",
+ "bmux_ssh_plugin",
  "bmux_start_screen",
  "bmux_start_screen_cells",
  "bmux_start_sessions",
@@ -1235,6 +1251,40 @@ dependencies = [
  "bmux_error",
  "bmux_pty",
  "switchy_async",
+]
+
+[[package]]
+name = "bmux_machines_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_client",
+ "bmux_codec",
+ "bmux_config",
+ "bmux_connections_plugin_api",
+ "bmux_error",
+ "bmux_ipc",
+ "bmux_machines_plugin_api",
+ "bmux_plugin",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "serde_json",
+ "switchy_async",
+ "switchy_env",
+ "switchy_process",
+ "switchy_thread",
+ "switchy_time",
+]
+
+[[package]]
+name = "bmux_machines_plugin_api"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
 ]
 
 [[package]]
@@ -2220,6 +2270,23 @@ version = "0.0.1-alpha.5"
 dependencies = [
  "libc",
  "switchy_digest",
+]
+
+[[package]]
+name = "bmux_ssh_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_codec",
+ "bmux_connections_plugin_api",
+ "bmux_ipc",
+ "bmux_machines_plugin_api",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "serde",
+ "serde_json",
+ "switchy_env",
+ "switchy_fs",
+ "switchy_thread",
 ]
 
 [[package]]

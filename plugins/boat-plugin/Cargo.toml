@@ -40,3 +40,5 @@ fail-on-warnings = [
     "bmux_plugin_schema_macros/fail-on-warnings",
     "bmux_plugin_sdk/fail-on-warnings",
 ]
+# Deterministic simulation (see simulation/).
+simulator = ["bmux_ipc/simulator", "bmux_plugin_sdk/simulator"]

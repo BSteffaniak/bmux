@@ -15,7 +15,8 @@ use bmux_plugin_sdk::rt::process::Command;
 use bmux_plugin_sdk::{CoreCliCommandRequest, StorageGetRequest, StorageKey, StorageSetRequest};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
+use switchy_process::{eprintln, println};
 
 const DEFAULT_HOURS: f64 = 2.0;
 const POLL: Duration = Duration::from_secs(3);
@@ -248,7 +249,7 @@ impl Session {
 
     /// Wait until the machine runs.
     async fn wait(&mut self, mut found: Found) -> Result<Found> {
-        let started = Instant::now();
+        let started = switchy_time::instant_now();
         let mut shown = String::new();
         loop {
             let Found { provider, machine } = &found;
@@ -280,7 +281,7 @@ impl Session {
 
     /// Wait for a machine that is stopping. Any other is returned as it is.
     async fn stopped(&mut self, mut found: Found) -> Result<Found> {
-        let started = Instant::now();
+        let started = switchy_time::instant_now();
         if found.machine.state == MachineState::Stopping {
             eprintln!("{}: stopping", found.machine.name);
         }
@@ -547,7 +548,7 @@ fn explain(name: &str, existing: bool, error: &SetupError) -> bmux_error::Error 
 
 /// This computer's side of the pairing: this very bmux, on the same saved hosts.
 fn device(context: &NativeCommandContext, alias: &str) -> Result<Command> {
-    let program = std::env::current_exe().context("find this bmux")?;
+    let program = switchy_env::current_exe().context("find this bmux")?;
     let connection = &context.connection;
     let mut command = Command::new(program);
     command
@@ -763,7 +764,7 @@ fn status(machine: &Machine) -> String {
         let _ = write!(status, " ({detail})");
     }
     if let (MachineState::Running, Some(stops_at)) = (machine.state, machine.stops_at) {
-        let now = SystemTime::now()
+        let now = switchy_time::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_secs());
         let minutes = stops_at.saturating_sub(now) / 60;

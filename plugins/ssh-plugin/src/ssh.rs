@@ -4,7 +4,7 @@ use bmux_machines_plugin_api::machine_types::{Machine, MachineError, MachineStat
 use bmux_plugin_sdk::rt::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use switchy_thread::sync::{Mutex, PoisonError};
 
 /// Keeps these identifiers apart from other providers'.
 const ID_PREFIX: &str = "ssh-";
@@ -70,10 +70,10 @@ pub struct Ssh {
 
 impl Default for Ssh {
     fn default() -> Self {
-        let data = std::env::var_os("XDG_DATA_HOME")
+        let data = switchy_env::var_os("XDG_DATA_HOME")
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
-            .or_else(|| std::env::home_dir().map(|home| home.join(".local/share")));
+            .or_else(|| switchy_fs::directories::home_dir().map(|home| home.join(".local/share")));
         Self {
             program: "ssh".into(),
             saved: data.map(|data| data.join("ssh-machines/computers.json")),
@@ -226,7 +226,10 @@ impl Ssh {
     }
 }
 
-fn machine(computer: &Computer, probed: std::io::Result<std::process::Output>) -> Machine {
+fn machine(
+    computer: &Computer,
+    probed: std::io::Result<bmux_plugin_sdk::rt::process::Output>,
+) -> Machine {
     let (state, detail) = match probed {
         // Every other status is the remote shell's.
         Ok(output) if output.status.code() == Some(255) => {
@@ -289,7 +292,7 @@ fn checked(address: &str) -> Result<&str> {
 
 fn load(saved: &Path) -> Result<Vec<Computer>> {
     let unreadable = |error: String| failed(format!("could not read {}: {error}", saved.display()));
-    match std::fs::read(saved) {
+    match switchy_fs::sync::read(saved) {
         Ok(text) => serde_json::from_slice(&text).map_err(|error| unreadable(error.to_string())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(unreadable(error.to_string())),
@@ -298,11 +301,11 @@ fn load(saved: &Path) -> Result<Vec<Computer>> {
 
 fn store(saved: &Path, computers: &[Computer]) -> std::io::Result<()> {
     if let Some(directory) = saved.parent() {
-        std::fs::create_dir_all(directory)?;
+        switchy_fs::sync::create_dir_all(directory)?;
     }
     let new = saved.with_extension("new");
-    std::fs::write(&new, serde_json::to_vec_pretty(computers)?)?;
-    std::fs::rename(new, saved)
+    switchy_fs::sync::write(&new, serde_json::to_vec_pretty(computers)?)?;
+    switchy_fs::sync::rename(new, saved)
 }
 
 #[cfg(all(test, unix))]

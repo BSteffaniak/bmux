@@ -54,6 +54,7 @@ mod gathering;
 mod machine;
 mod person;
 mod sidebar;
+mod ssh;
 mod tabs;
 mod themes;
 mod trouble;

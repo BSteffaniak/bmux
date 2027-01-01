@@ -35,7 +35,7 @@ use bmux_plugin::owned_extensions::OwnedExtensions;
 use bmux_plugin_sdk::author::{self, Activation, Call, Declarations, Plugin};
 use bmux_plugin_sdk::prelude::NativeCommandContext;
 use bmux_plugin_sdk::rt::io::HostIo;
-use std::sync::{PoisonError, RwLock};
+use switchy_thread::sync::{PoisonError, RwLock};
 
 /// The remote machines plugin.
 #[derive(Default)]

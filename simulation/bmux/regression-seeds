@@ -24,3 +24,4 @@
 13515175312155695249 SIMULATOR_BMUX_MACHINES=2 # someone looked right after a resize, before the open sidebar was drawn again, and closed it with the key that opens it: a mistake of the check, not of bmux
 4 SIMULATOR_BMUX_MACHINES=2 # someone closed the tab they were in and went to another that was not on their tab bar: they were taken from it, to an empty window
 28 SIMULATOR_BMUX_MACHINES=2 # someone kept the theme that was in use, which asks nothing: a mistake of the check, not of bmux
+1 SIMULATOR_BMUX_MACHINES=2 # `bmux machine list` was never told that its `ssh` had ended, and waited forever: a mistake of the simulator, not of bmux

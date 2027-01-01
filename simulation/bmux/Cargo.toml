@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 # With the plugins that are deterministic; the others join as they become so.
 bmux_cli = { workspace = true, features = [
+    "bundled-plugin-boat",
     "bundled-plugin-cli",
     "bundled-plugin-clients",
     "bundled-plugin-clipboard",
@@ -24,6 +25,7 @@ bmux_cli = { workspace = true, features = [
     "bundled-plugin-contexts",
     "bundled-plugin-control-catalog",
     "bundled-plugin-finder",
+    "bundled-plugin-machines",
     "bundled-plugin-pane-runtime",
     "bundled-plugin-performance",
     "bundled-plugin-permissions",
@@ -34,6 +36,7 @@ bmux_cli = { workspace = true, features = [
     "bundled-plugin-shaders",
     "bundled-plugin-sidebar",
     "bundled-plugin-snapshot",
+    "bundled-plugin-ssh",
     "bundled-plugin-tab-bar",
     "bundled-plugin-theme",
     "bundled-plugin-windows",

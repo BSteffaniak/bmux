@@ -16,14 +16,28 @@ pub const LARGE: PtySize = PtySize::new(400, 120);
 
 /// `host` pairs with `guest`, who uses its sessions until `host` revokes that. `None` if
 /// something went wrong.
-pub async fn visit(host: &mut Person<'_>, guest: &Person<'_>, relays: &mut Relays) -> Option<()> {
+pub async fn visit(
+    host: &mut Person<'_>,
+    guest: &mut Person<'_>,
+    relays: &mut Relays,
+) -> Option<()> {
     host.start().await?;
     host.create().await?;
-    host.says(&["remote", "enable", "--yes"], "Remote access enabled")
-        .await?;
-    let window = pair(host, guest).await?;
+    let over_ssh = over_ssh();
+    let window = if over_ssh {
+        adds(host, guest).await?
+    } else {
+        host.says(&["remote", "enable", "--yes"], "Remote access enabled")
+            .await?;
+        pair(host, guest).await?
+    };
     let left = guest.leave(window).await?;
     host.alone(left.forgotten_after()).await?;
+    if over_ssh {
+        guest.stop().await?;
+        guest.gone().await?;
+    }
+    let guest = &*guest;
 
     checked(Invariant::Reaches);
     let (there, here) = (host.name(), guest.name());
@@ -73,6 +87,44 @@ async fn refused(host: &Person<'_>, guest: &Person<'_>) -> Option<()> {
         return None;
     }
     Some(())
+}
+
+/// Whether the guest can log in to the host's machine, and lets `bmux` do all of it over `ssh`.
+fn over_ssh() -> bool {
+    switchy_simulation::stream("bmux_ssh")
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .below(2)
+        == 0
+}
+
+/// `guest` adds the machine of `host` to theirs, and opens it: `bmux` pairs the two by itself. What
+/// `guest` has then is attached to `host`.
+async fn adds(host: &Person<'_>, guest: &mut Person<'_>) -> Option<Window> {
+    checked(Invariant::Reaches);
+    let there = host.name();
+    guest.start().await?;
+    sim_support::event(
+        "machine",
+        format!("{} adds {there}", guest.name()),
+        Tone::Info,
+    );
+    guest.says(&["machine", "list"], "No machines.").await?;
+    let running = format!("{there} is running");
+    guest.says(&["machine", "add", there], &running).await?;
+    guest.says(&["machine", "list"], there).await?;
+    guest
+        .says(&["machine", "run", there, "hostname"], there)
+        .await?;
+    let mut window = guest.window(&["machine", "open", there], LARGE)?;
+    guest
+        .shows(
+            &mut window,
+            crate::machine::PROMPT.trim_end(),
+            Invariant::Reaches,
+        )
+        .await?;
+    Some(window)
 }
 
 /// Pair `guest` with `host`, both looking at what `bmux` tells them. What `guest` has then is
