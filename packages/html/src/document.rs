@@ -578,6 +578,7 @@ impl Document {
             #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
             let _tick = bmux_web_api::probe::phase(bmux_web_api::probe::Phase::Tick);
             hosted.loading.seen_arrivals = hosted.assets.arrivals();
+            let now = hosted.assets.time().reach(now);
             hosted.go_on_with_scripts(Instant::now() + SCRIPT_SLICE, true);
             let page = hosted.page.borrow_mut().tick(now);
             let scripted = hosted
@@ -784,6 +785,16 @@ impl Document {
                 .and_then(|engine| catch_unwind(AssertUnwindSafe(|| engine.next_wake())).ok())
                 .flatten()
         })
+    }
+
+    /// What time it is in the document: that of its last tick, unless its time is
+    /// [live](crate::NetworkHooks::live_time). [`Self::next_wake`] is in the same time.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn time(&self) -> Result<Duration, HtmlError> {
+        self.with_page(|hosted| hosted.assets.time().now())
     }
 
     /// Whether the document itself is not all there yet: its source still comes, some of its

@@ -3320,7 +3320,13 @@
   let timerOrder = 0;
   // The "timer nesting level" of what runs now: how many timers set one another up to it.
   let timerLevel = 0;
+  // What time it was last, and whether it goes on while scripts run.
   let now = 0;
+  let isLive = false;
+  const time = () => isLive ? (now = Math.max(now, H.time())) : now;
+  // How long tasks run in one tick that goes on by itself: then the host has its turn, which shows
+  // what they did, before the next.
+  const TASKS_MS = 12;
   let frames = [];
   // The time between two animation frames, and when the last ones ran.
   const FRAME_MS = 16;
@@ -3375,7 +3381,7 @@
     if (last !== timer) placeTimer(last, timer.place);
   }
   const addTimer = (id, fn, args, delay, interval) =>
-    setTimer(id, fn, args, now + waitOf(delay), interval, timerLevel + 1);
+    setTimer(id, fn, args, time() + waitOf(delay), interval, timerLevel + 1);
   // A delay is a number of 32 bits: `Infinity` is 0, and so is what does not fit and turns negative.
   G.setTimeout = function (fn, ms, ...args) {
     ms |= 0;
@@ -3393,12 +3399,14 @@
   // Runs `fn` as a task of the browser, which is no timer of the page: it neither waits longer in
   // a chain nor makes one.
   function later(fn, ms) {
-    return setTimer(nextTimer++, fn, [], now + ms, null, 0);
+    return setTimer(nextTimer++, fn, [], time() + ms, null, 0);
   }
   G.clearTimeout = G.clearInterval = function (id) { clearTimer(id); };
   G.requestAnimationFrame = function (fn) { const id = nextFrame++; frames.push({ id, fn }); return id; };
   G.cancelAnimationFrame = function (id) { frames = frames.filter((f) => f.id !== id); };
-  G.requestIdleCallback = function (fn) { return later(() => fn({ didTimeout: false, timeRemaining: () => 16 }), 1); };
+  G.requestIdleCallback = function (fn) {
+    return later(() => { const began = time(); fn({ didTimeout: false, timeRemaining: () => Math.max(0, 16 - (time() - began)) }); }, 1);
+  };
   G.cancelIdleCallback = G.clearTimeout;
   G.queueMicrotask = function queueMicrotask(fn) {
     if (typeof fn !== "function") throw new TypeError("Failed to execute 'queueMicrotask': parameter 1 is not of type 'Function'.");
@@ -3418,7 +3426,7 @@
   // The time origin is the document's: taken when it attaches.
   const nativeDateNow = Date.now;
   let timeOrigin = 0;
-  Date.now = () => timeOrigin + now;
+  Date.now = () => Math.floor(timeOrigin + time());
   const ENTRY_TYPES = Object.freeze(["mark", "measure", "navigation", "paint", "resource"]);
   const timeline = []; // buffered entries in insertion order
   const MAX_RESOURCE_ENTRIES = 250;
@@ -3470,14 +3478,14 @@
   function recordResource(url, initiatorType, startTime, size) {
     if (resourceCount >= MAX_RESOURCE_ENTRIES) return;
     resourceCount++;
-    addEntry(entry(PerformanceResourceTiming, resourceFields(String(url), initiatorType, startTime, now, size)));
+    addEntry(entry(PerformanceResourceTiming, resourceFields(String(url), initiatorType, startTime, time(), size)));
   }
   let painted = false;
   function recordPaint() {
     if (painted) return;
     painted = true;
-    addEntry(entry(PerformancePaintTiming, { name: "first-paint", entryType: "paint", startTime: now, duration: 0 }));
-    addEntry(entry(PerformancePaintTiming, { name: "first-contentful-paint", entryType: "paint", startTime: now, duration: 0 }));
+    addEntry(entry(PerformancePaintTiming, { name: "first-paint", entryType: "paint", startTime: time(), duration: 0 }));
+    addEntry(entry(PerformancePaintTiming, { name: "first-contentful-paint", entryType: "paint", startTime: time(), duration: 0 }));
   }
   const byStartTime = (list) => list.slice().sort((a, b) => a.startTime - b.startTime);
   function markTime(name, what) {
@@ -3523,13 +3531,13 @@
     });
   }
   const milestoneSet = {};
-  function milestone(name) { milestones[name] = now; milestoneSet[name] = true; }
+  function milestone(name) { milestones[name] = time(); milestoneSet[name] = true; }
   const PERFORMANCE_TIMING = new PerformanceTiming();
   class PerformanceNavigation { get type() { return 0; } get redirectCount() { return 0; } toJSON() { return { type: 0, redirectCount: 0 }; } }
   PerformanceNavigation.TYPE_NAVIGATE = 0; PerformanceNavigation.TYPE_RELOAD = 1; PerformanceNavigation.TYPE_BACK_FORWARD = 2; PerformanceNavigation.TYPE_RESERVED = 255;
   const PERFORMANCE_NAVIGATION = new PerformanceNavigation();
   class Performance extends EventTarget {
-    now() { return now; }
+    now() { return time(); }
     get timeOrigin() { return timeOrigin; }
     get timing() { timingFields(); return PERFORMANCE_TIMING; }
     get navigation() { return PERFORMANCE_NAVIGATION; }
@@ -3555,7 +3563,7 @@
         start = markTime(startOrOptions, "measure");
         end = markTime(endMark, "measure");
       }
-      if (end === undefined) end = start !== undefined && duration !== undefined ? start + duration : now;
+      if (end === undefined) end = start !== undefined && duration !== undefined ? start + duration : time();
       if (start === undefined) start = duration !== undefined ? end - duration : 0;
       const m = entry(PerformanceMeasure, { name, entryType: "measure", startTime: start, duration: end - start, detail });
       addEntry(m);
@@ -3649,19 +3657,20 @@
   function runFrames() {
     // A hidden page's wait until it shows again.
     if (pageHidden || !frames.length) return false;
-    lastFrame = now;
+    // (All of one frame get the same time.)
+    const at = lastFrame = now;
     const due = frames;
     frames = [];
     for (const f of due) {
-      try { callback(f.fn, G, [now]); } catch (e) { reportError(e); }
+      try { callback(f.fn, G, [at]); } catch (e) { reportError(e); }
     }
     return true;
   }
   function runTimers(limit) {
-    // Timers due by `limit` run in due order; intervals re-arm.
+    // Timers that are due run in due order, until `limit`; intervals re-arm.
     for (let guard = 0; guard < 10000; guard++) {
       const t = timerQueue[0];
-      if (t === undefined || t.at > limit) return;
+      if (t === undefined || t.at > time() || now > limit) return;
       if (t.interval) {
         t.at = Math.max(t.at + (t.level > 5 ? Math.max(4, t.interval) : t.interval), now);
         placeTimer(t, 0);
@@ -4039,7 +4048,7 @@
       this._targets.push(target);
       later(() => {
         const r = clientRect(target);
-        try { this._cb([{ __proto__: kinds.IntersectionObserverEntry, target, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r, rootBounds: null, time: now }], this); } catch (e) { reportError(e); }
+        try { this._cb([{ __proto__: kinds.IntersectionObserverEntry, target, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r, rootBounds: null, time: time() }], this); } catch (e) { reportError(e); }
       }, 0);
     }
     unobserve(target) { this._targets = this._targets.filter((t) => t !== target); }
@@ -4606,12 +4615,12 @@
   const network = () => networkModule || (networkModule = H.module("requests")(H, {
     EventTarget, Event, ProgressEvent, DOMException, URL, Request, Response, Blob, File, FormData, BYTES, fire, streaming,
     baseHref, extractBody, bodyBytes, blobParts, blobUrlEntry, makeBlob, blobType, fromUtf8, latin1, B64, recordResource, later, defineHandlers,
-    clearLater: clearTimer, clock: () => now,
+    clearLater: clearTimer, clock: time,
   }));
   lazyGlobal("XMLHttpRequest", () => network().XMLHttpRequest);
   lazyGlobal("EventSource", () => H.module("event_source")(H, {
     EventTarget, Event, MessageEvent, DOMException, URL, fire, defineHandlers, baseHref, later,
-    clearLater: clearTimer, clock: () => now, network,
+    clearLater: clearTimer, clock: time, network,
   }));
   let socketModule = null;
   const sockets = () => socketModule || (socketModule = H.module("web_socket")(H, {
@@ -4892,9 +4901,9 @@
     assert: (c, ...a) => { if (!c) H.log(3, "Assertion failed: " + format(a)); },
     count: (l) => { l = l || "default"; counts.set(l, (counts.get(l) || 0) + 1); H.log(1, l + ": " + counts.get(l)); },
     countReset: (l) => counts.delete(l || "default"),
-    time: (l) => timersConsole.set(l || "default", now),
-    timeEnd: (l) => { l = l || "default"; H.log(1, l + ": " + (now - (timersConsole.get(l) || now)) + "ms"); timersConsole.delete(l); },
-    timeLog: (l) => { l = l || "default"; H.log(1, l + ": " + (now - (timersConsole.get(l) || now)) + "ms"); },
+    time: (l) => timersConsole.set(l || "default", time()),
+    timeEnd: (l) => { l = l || "default"; H.log(1, l + ": " + (time() - (timersConsole.get(l) || time())) + "ms"); timersConsole.delete(l); },
+    timeLog: (l) => { l = l || "default"; H.log(1, l + ": " + (time() - (timersConsole.get(l) || time())) + "ms"); },
     group: (...a) => { if (a.length) H.log(1, format(a)); },
     groupCollapsed: (...a) => { if (a.length) H.log(1, format(a)); },
     groupEnd: () => {},
@@ -5283,7 +5292,8 @@
   function attach() {
     if (attached) return;
     attached = true;
-    timeOrigin = nativeDateNow();
+    isLive = H.time() >= 0;
+    timeOrigin = nativeDateNow() - time();
     timeline.unshift(navigationEntry());
     locationHref = H.documentUrl();
     inheritedBase = H.inheritedBase();
@@ -5359,7 +5369,7 @@
       if (type === "focus") activeId = id;
       if (type === "blur" && activeId === id) activeId = -1;
       let ev = built;
-      if (ev) ev.timeStamp = now;
+      if (ev) ev.timeStamp = time();
       else ev = hostEvent(type, target, bubbles, cancelable, detail);
       G.event = ev;
       let ok = fire(target, ev);
@@ -5375,7 +5385,7 @@
       // Frames that wait come before the tasks: a page draws between two of them, however many
       // there are. What the tasks ask for is drawn after them, if nothing was before.
       const drew = runFrames();
-      runTimers(now);
+      runTimers(isLive ? now + TASKS_MS : now);
       if (!drew) runFrames();
     }),
     // Something came for a request (`H.fetchAnswer`).

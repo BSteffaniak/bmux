@@ -1502,6 +1502,11 @@ impl WebHost for PageHost {
             .map_err(|error| error.message)
     }
 
+    fn live_time(&self) -> Option<Duration> {
+        let time = self.assets.time();
+        time.is_live().then(|| time.now())
+    }
+
     fn requests(&self) -> Option<&dyn PageRequests> {
         Some(self)
     }

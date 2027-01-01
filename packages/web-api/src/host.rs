@@ -736,6 +736,11 @@ pub trait WebHost {
     /// Waits until [`Self::holds_scripts`] is over, for documents whose scripts run in one go
     /// (those of frames).
     fn wait_for_styles(&self) {}
+    /// What time it is in the document, if that goes on while scripts run. By default it is
+    /// that of the last tick.
+    fn live_time(&self) -> Option<std::time::Duration> {
+        None
+    }
     /// How many loads beside the page have ended so far.
     fn arrivals(&self) -> u64 {
         0

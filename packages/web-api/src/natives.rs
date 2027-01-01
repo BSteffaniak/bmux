@@ -1198,6 +1198,12 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             .map(|found| found.map_or(-1.0, number))
             .map_err(|_| bad_selector(rt, &selector))
     });
+    // What time it is in the document, in milliseconds (to a tenth of one, as scripts may not
+    // measure finer), or -1 when only ticks tell.
+    native!("time", |s, rt, a| {
+        let time = s.host.live_time();
+        JsResult::Ok(time.map_or(-1.0, |time| (time.as_secs_f64() * 10_000.0).floor() / 10.0))
+    });
     // The first element in a document or, when that is an `html`, the first of its children that
     // is one of the HTML elements named in the list given; or -1.
     native!("topElement", |s, rt, a| {

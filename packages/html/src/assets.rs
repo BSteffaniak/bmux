@@ -24,6 +24,7 @@ use bmux_web_fetch::headers::HeaderList;
 #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
 use bmux_web_fetch::page::EventsRefused;
 use bmux_web_fetch::page::{PageFetcher, ScriptRequest};
+use bmux_web_fetch::policy::{PolicyDecision, RequestFilter};
 use bmux_web_fetch::socket::Sockets;
 use bmux_web_fetch::transport::Streaming;
 use bmux_web_fetch::{
@@ -35,6 +36,7 @@ use bmux_web_fetch::{
 
 use crate::ahead::{Ahead, Key, Loaded, Spawn};
 use crate::models::{ErrorKind, HtmlError, PagePolicy, ViolationDetail};
+use crate::page_time::PageTime;
 
 /// The base URL used when the host does not supply one.
 pub const DEFAULT_BASE: &str = "bmux-page://page/";
@@ -104,6 +106,10 @@ pub struct NetworkHooks {
     /// [`Self::wake`] tells when there is more, [`crate::Document::next_wake`] is due then and
     /// the document's next tick goes on. Without it a document waits for each of them in turn.
     pub spawn: Option<Spawn>,
+    /// A document's time goes on by itself, also while its scripts run, as in any browser.
+    /// Otherwise it is only what the host says ([`crate::Document::tick`]), so that a document
+    /// does the same each time.
+    pub live_time: bool,
     /// The embedder's side of fetch: the clock, `blob:` URLs, other `file:` URLs, other
     /// custom schemes and CSP violation reports. Page assets under the document's
     /// directory are still answered by the resolver first.
@@ -122,10 +128,25 @@ impl std::fmt::Debug for NetworkHooks {
             .field("sockets", &self.sockets.is_some())
             .field("wake", &self.wake.is_some())
             .field("spawn", &self.spawn.is_some())
+            .field("live_time", &self.live_time)
             .field("host", &self.host.is_some())
             .field("config", &self.config.is_some())
             .finish()
     }
+}
+
+/// What `filter` allows and the host's own one, too.
+fn with_host_filter(
+    filter: Arc<dyn RequestFilter>,
+    host_filter: Option<Arc<dyn RequestFilter>>,
+) -> Arc<dyn RequestFilter> {
+    let Some(host_filter) = host_filter else {
+        return filter;
+    };
+    Arc::new(move |request: &Request| match filter.decide(request) {
+        PolicyDecision::Allow => host_filter.decide(request),
+        blocked @ PolicyDecision::Block(_) => blocked,
+    })
 }
 
 /// What a document's response said about it (the headers fetch honours: CSP and
@@ -514,6 +535,8 @@ pub struct AssetLoader {
     network: NetworkHooks,
     /// What loads beside the page.
     ahead: Option<Arc<Ahead>>,
+    /// What time it is in the page (the same in its frames).
+    time: Arc<PageTime>,
     /// How many requests are on their way that nobody waits for.
     asides: Arc<AtomicUsize>,
 }
@@ -622,9 +645,8 @@ struct PagePolicyFilter {
     network: crate::models::NetworkPolicy,
 }
 
-impl bmux_web_fetch::policy::RequestFilter for PagePolicyFilter {
-    fn decide(&self, request: &Request) -> bmux_web_fetch::policy::PolicyDecision {
-        use bmux_web_fetch::policy::PolicyDecision;
+impl RequestFilter for PagePolicyFilter {
+    fn decide(&self, request: &Request) -> PolicyDecision {
         let url = request.current_url();
         if !matches!(url.scheme(), "http" | "https") || url.as_str().starts_with(&self.directory) {
             return PolicyDecision::Allow;
@@ -755,7 +777,7 @@ impl AssetLoader {
         let hooks = &hooks;
         let page_policy = ResourcePolicy::from_page_policy(&policy);
         let host_filter = config.policy.filter.take();
-        let filter: Arc<dyn bmux_web_fetch::policy::RequestFilter> = Arc::new(PagePolicyFilter {
+        let filter: Arc<dyn RequestFilter> = Arc::new(PagePolicyFilter {
             directory: directory.clone(),
             network: policy.network.clone(),
         });
@@ -766,17 +788,7 @@ impl AssetLoader {
             // `file:` requests reach the page host, which serves the document's directory
             // and refers everything else to the host's own `FetchHost`.
             allow_file: true,
-            filter: Some(match host_filter {
-                Some(host_filter) => {
-                    Arc::new(move |request: &Request| match filter.decide(request) {
-                        bmux_web_fetch::policy::PolicyDecision::Allow => {
-                            host_filter.decide(request)
-                        }
-                        blocked @ bmux_web_fetch::policy::PolicyDecision::Block(_) => blocked,
-                    })
-                }
-                None => filter,
-            }),
+            filter: Some(with_host_filter(filter, host_filter)),
             ..config.policy
         };
         let blobs = BlobStore::default();
@@ -838,6 +850,7 @@ impl AssetLoader {
             document: Arc::new(Mutex::new(DocumentState::default())),
             reports: hooks.host.clone(),
             ahead: loads_beside(hooks),
+            time: Arc::new(PageTime::new(hooks.live_time)),
             asides: Arc::default(),
             network: hooks.clone(),
             blobs,
@@ -1249,7 +1262,7 @@ impl AssetLoader {
         inherit: bool,
         response: &DocumentResponse,
     ) -> Result<Self, HtmlError> {
-        let loader = Self::in_page(
+        let mut loader = Self::in_page(
             Some(base),
             self.policy.clone(),
             Arc::clone(&self.resolver),
@@ -1257,6 +1270,7 @@ impl AssetLoader {
             response,
             Arc::clone(&self.refused_address),
         )?;
+        loader.time = Arc::clone(&self.time);
         if self.prohibits_mixed_content() {
             let mut fetchers = loader
                 .fetchers
@@ -1461,6 +1475,11 @@ impl AssetLoader {
             }
         }
         Some(loaded)
+    }
+
+    /// What time it is in the page.
+    pub(crate) fn time(&self) -> &PageTime {
+        &self.time
     }
 
     /// Whether subresources load beside the page (see [`NetworkHooks::spawn`]).
@@ -1698,12 +1717,33 @@ impl AssetLoader {
         };
         let opening = fetchers.network.open_script(streaming, &request);
         drop(fetchers);
-        Some(Box::pin(async move {
+        Some(self.opened_beside(Box::pin(async move {
             opening.await.map_err(|error| EventsRefused {
                 message: format!("{}: {}", request.url, error.message),
                 is_final: false,
             })
-        }))
+        })))
+    }
+
+    /// Goes on with `opening` while the page does something else, if the host can. (It takes
+    /// several steps to send a request, and the script that asked for it can go on for long.)
+    #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
+    fn opened_beside(
+        &self,
+        opening: crate::quickjs::requests::Opening,
+    ) -> crate::quickjs::requests::Opening {
+        let Some(spawn) = &self.network.spawn else {
+            return opening;
+        };
+        let opened = crate::handed::beside(spawn, opening);
+        Box::pin(async move {
+            opened.await.unwrap_or_else(|| {
+                Err(EventsRefused {
+                    message: "the host ended the request".to_string(),
+                    is_final: false,
+                })
+            })
+        })
     }
 
     /// Opens the event stream at `url` beside the page, if the host can.
@@ -1735,12 +1775,12 @@ impl AssetLoader {
             &request.last_event_id,
         );
         drop(fetchers);
-        Ok(Box::pin(async move {
+        Ok(self.opened_beside(Box::pin(async move {
             opening.await.map_err(|refused| EventsRefused {
                 message: format!("{resolved}: {}", refused.message),
                 ..refused
             })
-        }))
+        })))
     }
 
     /// Opens a `WebSocket` beside the page, if the host can.

@@ -195,22 +195,23 @@
         signal.removeEventListener("abort", onAbort);
       };
       const fail = (message) => { settle(); reject(failedFetch(message)); };
-      const send = (body) => later(() => {
-        if (settled) return;
-        let r;
-        try {
-          const { method, url, headers, mode, credentials, integrity } = request;
-          remote = openRemote(method, url, headers, body, mode, credentials, integrity, "fetch", (kind, fields) => {
-            if (kind === "failed") fail(fields[2]); else done(responseParts(fields, 2), kind === "body");
-          });
-          if (remote) return;
-          r = hostFetch(method, url, headers, body, mode, credentials, integrity);
-        } catch (e) {
-          fail(e && e.message ? e.message : String(e));
-          return;
-        }
-        done(r, false);
-      }, 0);
+      // At once if it goes on beside the page: the script can go on for long. Otherwise the page
+      // waits for it, which is not for the script that asks.
+      const send = (body) => {
+        const { method, url, headers, mode, credentials, integrity } = request;
+        const attempt = (run) => {
+          try { return run(); } catch (e) { fail(e && e.message ? e.message : String(e)); return null; }
+        };
+        remote = attempt(() => openRemote(method, url, headers, body, mode, credentials, integrity, "fetch", (kind, fields) => {
+          if (kind === "failed") fail(fields[2]); else done(responseParts(fields, 2), kind === "body");
+        }));
+        if (remote !== undefined) return;
+        later(() => {
+          if (settled) return;
+          const r = attempt(() => hostFetch(method, url, headers, body, mode, credentials, integrity));
+          if (r !== null) done(r, false);
+        }, 0);
+      };
       const done = (r, isRemote) => {
         settle();
         const nullBody = request.method === "HEAD" || r.status === 101 || r.status === 204 || r.status === 205 || r.status === 304 || r.type === "opaque" || r.type === "opaqueredirect";

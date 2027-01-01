@@ -1474,3 +1474,81 @@ fn a_started_document_knows_its_viewport_and_takes_its_sheets_as_they_come() {
         assert_eq!(logged(&order), expected, "{order:?}");
     }
 }
+
+/// A document whose time goes on by itself.
+fn live(site: &Site, source: &str) -> Document {
+    engine_with(site, true, |hooks| hooks.live_time = true)
+        .load_response(source, Some(BASE), policy(), &DocumentResponse::default())
+        .unwrap()
+}
+
+#[test]
+fn live_time_goes_on_while_a_script_runs() {
+    let script = "const date = Date.now(), from = performance.now(); let turns = 0;
+        while (performance.now() - from < 20 && ++turns < 1e7);
+        [performance.now() - from >= 20, Date.now() - date >= 19, Number.isInteger(Date.now())].join(' ')";
+    let document = live(&Site::new(&[], &[]), "<p>content</p>");
+    assert_eq!(document.evaluate(script).unwrap(), "true true true");
+    assert!(document.time().unwrap() >= Duration::from_millis(20));
+    // Who does not want to wait goes to what is due.
+    document
+        .evaluate("window.out = []; setTimeout(() => out.push(performance.now() >= 60000), 60000)")
+        .unwrap();
+    let wake = document.next_wake().unwrap().unwrap();
+    assert!(wake > document.time().unwrap());
+    document.tick(wake).unwrap();
+    assert_eq!(log(&document), "true");
+    assert!(document.time().unwrap() >= wake);
+    // Elsewhere only the host says what time it is.
+    let told = load(&Site::new(&[], &[]), "<p>content</p>", true, &[]);
+    told.tick(Duration::from_millis(7)).unwrap();
+    let script = "for (let i = 0; i < 1e5; i++); performance.now()";
+    assert_eq!(told.evaluate(script).unwrap(), "7");
+    assert_eq!(told.time().unwrap(), Duration::from_millis(7));
+}
+
+#[test]
+fn tasks_that_ask_for_more_leave_room_for_the_host() {
+    let document = live(&Site::new(&[], &[]), "<p>content</p>");
+    document
+        .evaluate(
+            "window.turns = 0; const channel = new MessageChannel();
+            channel.port1.onmessage = () => { turns++; channel.port2.postMessage(0); };
+            channel.port2.postMessage(0);",
+        )
+        .unwrap();
+    for _ in 0..3 {
+        let started = Instant::now();
+        document.tick(Duration::ZERO).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+    assert!(document.next_wake().unwrap().unwrap() <= document.time().unwrap());
+    let turns: u32 = document.evaluate("turns").unwrap().parse().unwrap();
+    assert!(turns > 3, "{turns}");
+}
+
+#[test]
+fn a_fetch_is_sent_while_its_script_goes_on() {
+    let site = Site::new(&[("x.txt", "text")], &[]);
+    let document = live(&site, "<p>content</p>");
+    let is_sent = || site.requests().contains(&"x.txt".to_string());
+    std::thread::scope(|scope| {
+        let sent = scope.spawn(|| {
+            let started = Instant::now();
+            while !is_sent() && started.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Instant::now()
+        });
+        document
+            .evaluate(
+                "window.out = []; fetch('x.txt').then((r) => r.text()).then((t) => out.push(t));
+                const from = performance.now(); while (performance.now() - from < 500);",
+            )
+            .unwrap();
+        let ended = Instant::now();
+        assert!(sent.join().unwrap() < ended);
+    });
+    assert!(is_sent());
+    settle(&document, |document| log(document) == "text");
+}

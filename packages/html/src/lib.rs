@@ -69,7 +69,10 @@ mod document;
 mod early;
 pub mod frames;
 #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
+mod handed;
+#[cfg(any(feature = "bmux_js", feature = "quickjs"))]
 mod page_memory;
+mod page_time;
 mod raster;
 mod script;
 mod seams;
