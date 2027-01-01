@@ -120,7 +120,7 @@ the BMUX companion. Both processes retain independent lifetimes; packaging never
 starts a runtime. The schema-2 `bterm-bundle.json` beside the executables
 records
 `bterm-bmux-v1`, the exact target, and relative paths with SHA-256 checksums.
-Files over 8 MiB, except the companion, also list the checksums of their 8 MiB
+Files over 8 MiB also list the checksums of their 8 MiB
 pieces with piece count and exact length. Bterm verifies those on every start,
 several at a time, instead of the whole file's checksum; staging takes both from
 one read and `verify` checks both. Schema-1 bundles, without pieces, still load.

@@ -45,7 +45,9 @@ pub struct BundleArtifact {
     pub sha256: String,
     /// The same bytes piece by piece, for a file too large for one reader. With them only the
     /// pieces are verified; that `sha256` agrees is the word of whoever wrote the manifest
-    /// (`xtask bterm stage` takes both from one read, `xtask bterm verify` checks both).
+    /// (`xtask bterm stage` takes both from one read, `xtask bterm verify` checks both). For
+    /// the companion no more rests on that word: a server tells the digest of the image it
+    /// runs, and one that differs from this is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pieces: Option<Pieces>,
 }
@@ -477,12 +479,6 @@ impl BundleArtifact {
             "artifact SHA-256 must be lowercase hexadecimal"
         );
         if let Some(pieces) = &self.pieces {
-            // Its digest is what a running server is recognized by: the loader itself proves
-            // that it is the digest of the bytes it launches.
-            ensure!(
-                self.role != "companion",
-                "the companion must be verified as a whole, not in pieces"
-            );
             pieces.validate()?;
         }
         let path = root

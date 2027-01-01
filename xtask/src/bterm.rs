@@ -51,9 +51,8 @@ impl Artifact {
     /// List the file at `path` within `root` as it is now.
     fn of(root: &Path, path: &Path, role: &str) -> Result<Self> {
         let (sha256, pieces) = digests(&root.join(path), PIECE_BYTES)?;
-        // Bterm reads the companion as a whole, as its digest identifies the running server.
         // A file of one piece gains nothing.
-        let pieces = (role != "companion" && pieces.count > 1).then_some(pieces);
+        let pieces = (pieces.count > 1).then_some(pieces);
         Ok(Self {
             role: role.into(),
             path: path.into(),
@@ -283,7 +282,7 @@ pub fn verify(root: &Path, expected_target: &str) -> Result<()> {
             return Err(error("bundle artifact hash mismatch"));
         }
         if let Some(listed) = &artifact.pieces {
-            if manifest.schema_version < 2 || artifact.role == "companion" {
+            if manifest.schema_version < 2 {
                 return Err(error("bundle artifact must not be listed in pieces"));
             }
             if *listed != pieces {
@@ -440,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_only_large_files_in_pieces_and_never_the_companion() {
+    fn lists_only_large_files_in_pieces() {
         let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
         let file = |name: &str, length| {
             let file = fs::File::create(dir.path().join(name)).unwrap();
@@ -452,7 +451,7 @@ mod tests {
         let pieces = list("large", "frontend").pieces.unwrap();
         assert_eq!((pieces.count, pieces.length), (2, PIECE_BYTES + 1));
         assert!(list("small", "frontend").pieces.is_none());
-        assert!(list("large", "companion").pieces.is_none());
+        assert!(list("large", "companion").pieces.is_some());
     }
 
     /// Both digests are checked: Bterm relies on it when it reads only the pieces.
@@ -488,7 +487,17 @@ mod tests {
         // Passed over for the next check, that both executables are there.
         assert!(refusal(2, |_| ()).contains("frontend and companion"));
         assert!(refusal(1, |_| ()).contains("in pieces"));
-        assert!(refusal(2, |file| file.role = "companion".into()).contains("in pieces"));
+        // The companion's digest is what its server is recognized by: as strict for it.
+        assert!(
+            refusal(2, |file| file.role = "companion".into()).contains("frontend and companion")
+        );
+        assert!(
+            refusal(2, |file| {
+                file.role = "companion".into();
+                file.sha256 = "0".repeat(64);
+            })
+            .contains("hash mismatch")
+        );
         assert!(refusal(2, |file| file.sha256 = "0".repeat(64)).contains("hash mismatch"));
         for change in [
             (|file| file.pieces.as_mut().unwrap().sha256[1] = "0".repeat(64)) as fn(&mut Artifact),

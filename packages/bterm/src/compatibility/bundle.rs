@@ -18,8 +18,7 @@ use super::{BundleArtifact, Pieces};
 
 /// Debug executables exceed a gigabyte: large reads amortize system calls.
 const READ_BYTES: usize = 1024 * 1024;
-/// More readers than this gain nothing: in the time eight need for the frontend's pieces, one
-/// reads the companion, which has none.
+/// Enough for a release bundle to take less time than opening the window does.
 const MOST_READERS: usize = 8;
 
 /// One artifact, open since before it was hashed.

@@ -446,13 +446,44 @@ fn pieces_that_do_not_make_up_the_file_are_refused() {
     }
 }
 
-/// What tells the companion's process apart is proved here, so it is read as a whole.
-#[test]
-fn a_companion_in_pieces_is_refused() {
-    let bundle = pieced(|manifest| {
-        manifest.artifacts[1].pieces = manifest.artifacts[0].pieces.clone();
+/// Lists the companion in pieces of 1000 bytes, as `xtask bterm stage` does a large one.
+fn companion_in_pieces(manifest: &mut BundleManifest) {
+    let bytes = std::fs::read("/bin/sh").unwrap();
+    manifest.artifacts[1].pieces = Some(Pieces {
+        bytes: 1000,
+        count: bytes.len().div_ceil(1000) as u64,
+        length: bytes.len() as u64,
+        sha256: bytes
+            .chunks(1000)
+            .map(|piece| hex_digest(&switchy_digest::sha256(piece)))
+            .collect(),
     });
-    assert!(refusal(&bundle).contains("as a whole"));
+}
+
+#[test]
+fn a_companion_in_pieces_is_launched_and_known_by_its_whole_digest() {
+    let bundle = pieced(companion_in_pieces);
+    assert_eq!(
+        bundle.verified().sha256,
+        hex_digest(&switchy_digest::sha256(std::fs::read("/bin/sh").unwrap()))
+    );
+    let image = bundle.admitted();
+    let program = image.verified_program().unwrap().expect("an ELF companion");
+    assert_eq!(output(&program), "verified\n");
+    if leased(&image) {
+        assert_eq!(reads(&image), [1, 1, 1]);
+    }
+}
+
+#[test]
+fn a_changed_companion_in_pieces_is_refused_before_and_after_its_selection() {
+    let bundle = pieced(companion_in_pieces);
+    let image = bundle.admitted();
+    forget_leases(&image);
+    tamper(&bundle.companion());
+    let error = image.verified_program().unwrap_err();
+    assert!(error.to_string().contains("hash mismatch"), "{error}");
+    assert!(refusal(&bundle).contains("hash mismatch"));
 }
 
 #[test]
