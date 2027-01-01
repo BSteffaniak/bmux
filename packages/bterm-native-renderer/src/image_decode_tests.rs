@@ -213,9 +213,7 @@ fn a_replaced_image_shows_the_last_content_there_was() {
 #[test]
 fn an_image_that_replaces_another_shows_that_one_until_it_is_decoded() {
     for side in SIZES {
-        let Some(mut gated) = Gated::new() else {
-            return;
-        };
+        let mut gated = Gated::new();
         let [red, green, blue] = [RED, GREEN, BLUE].map(|color| png(color, side));
         let show_as = |gated: &mut Gated, key, payload: &ImagePayload| {
             let frame = prepare(gated.area, PictureCapabilities::default(), |cx| {

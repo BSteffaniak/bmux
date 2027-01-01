@@ -454,9 +454,7 @@ fn rotated_edges_over(renderer: &mut NativeRenderer, backdrop: fn(&mut PaintCx<'
 /// under it shows at its edges, wherever they fall between two pixels.
 #[test]
 fn a_picture_on_cell_borders_covers_its_cells() {
-    let Some(mut renderer) = renderer() else {
-        return;
-    };
+    let mut renderer = renderer();
     let area = area(&renderer);
     let blue = PictureRecording::new(Rect::new(0, 0, 12, 6))
         .record(|cx| {
