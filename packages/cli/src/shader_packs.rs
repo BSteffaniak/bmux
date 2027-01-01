@@ -134,7 +134,7 @@ pub fn ask(bterm: &Path, files: &Files) -> Result<Checked, String> {
 ///
 /// Says what is wrong with them.
 #[cfg_attr(
-    not(any(test, feature = "bundled-plugin-marketplace")),
+    not(feature = "bundled-plugin-marketplace"),
     expect(dead_code, reason = "the marketplace publishes them")
 )]
 pub(crate) fn check(files: &Files) -> Result<Vec<String>, String> {
