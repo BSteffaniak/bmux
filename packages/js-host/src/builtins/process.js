@@ -2,7 +2,7 @@
 // script first looks for something that is not there. Returns `process`.
 (function (natives, require, process) {
   "use strict";
-  const { fail, invalidType, invalidValue, outOfRange, wantFunction, wantInteger, wantNumber, wantObject, wantString } = require("internal/errors");
+  const { fail, invalidType, invalidValue, outOfRange, wantBoolean, wantFunction, wantInteger, wantNumber, wantObject, wantString } = require("internal/errors");
   const EventEmitter = require("events");
   const { defineProperty, hasOwn } = Object;
   const system = () => require("internal/system").os;
@@ -45,7 +45,7 @@
   add("debugPort", 9229);
   add("moduleLoadList", []);
   add("allowedNodeEnvironmentFlags", new Set());
-  add("sourceMapsEnabled", false);
+  defineProperty(process, "sourceMapsEnabled", { get() { return natives.sourceMapsSupport()[0]; }, enumerable: true, configurable: true });
   add("domain", null);
   add("_exiting", false);
 
@@ -203,7 +203,10 @@
   add("getActiveResourcesInfo", function getActiveResourcesInfo() { return []; });
   add("_getActiveHandles", function _getActiveHandles() { return []; });
   add("_getActiveRequests", function _getActiveRequests() { return []; });
-  add("setSourceMapsEnabled", function setSourceMapsEnabled() {});
+  add("setSourceMapsEnabled", function setSourceMapsEnabled(enabled) {
+    wantBoolean(enabled, "enabled");
+    natives.supportSourceMaps(enabled, enabled, enabled);
+  });
   add("_tickCallback", function _tickCallback() {});
 
   // --- Signals ----------------------------------------------------------------------------------

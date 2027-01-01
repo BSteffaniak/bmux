@@ -341,6 +341,8 @@ fn start(rt: &mut Runtime, state: &State, args: &[Value]) -> JsResult<Value> {
             || exec_argv
                 .iter()
                 .any(|one| one == "--experimental-vm-modules"),
+        source_maps: threads.like.source_maps
+            || exec_argv.iter().any(|one| one == "--enable-source-maps"),
         exec_argv,
         env,
         directory: state.current.borrow().clone(),

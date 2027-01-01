@@ -242,6 +242,7 @@ pub fn run_by(
             limits,
             access,
             vm_modules: false,
+            source_maps: false,
             gc_interval: std::env::var("BMUX_JS_GC_STRESS")
                 .ok()
                 .and_then(|bytes| bytes.parse().ok()),

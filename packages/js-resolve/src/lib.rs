@@ -32,6 +32,7 @@ use switchy_url::Url;
 pub use builtin::{NAMES, WITH_SCHEME};
 pub use commonjs::{Exports, commonjs_exports};
 pub use error::{Code, Error};
+pub use json::{Json, parse as parse_json};
 pub use names::{path_to_url, set_file, shown, url_to_path};
 pub use tsconfig::CompilerSettings;
 

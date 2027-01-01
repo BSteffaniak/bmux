@@ -354,6 +354,14 @@ What else differs from Node:
   errors of Node, but some of their messages are others, decorators are refused in the
   mode `strip`, a `;` may stand where a member of a class was, code in the mode
   `transform` stays on its lines, and there are no source maps.
+- **Source maps**: `findSourceMap`, `SourceMap`, and with `--enable-source-maps`,
+  `process.setSourceMapsEnabled(true)` or `setSourceMapsSupport` the places and names of the source
+  in stacks, for files that are loaded from then on. Maps with sections work too, and `data:` URLs
+  that are not in base64, which Node cannot read. Code that no source is named for keeps its own
+  place (Node has the end of the map or a file `null`), and so does that of `eval`, whatever
+  `generatedCode` says. What an uncaught error prints has no line of the source, as without maps.
+  The last entry of a map has a name or a source only if it says so (in Node it may have the one
+  before).
 - `register` has its hooks in a thread of their own, which needs the permission
   `worker` in a restricted run, and gets those of the script and its bound for memory.
   They see what `import` and `import.meta.resolve` load, after those of `registerHooks`.
@@ -715,13 +723,12 @@ extend. What would really act, also most classes when an object is made, throws
   `stream`, `http` and `tls` that programs used under them. Node's own helpers beside these throw.
 - **`v8`**: `takeCoverage` and `stopCoverage`, and `NODE_V8_COVERAGE=DIRECTORY`: the same files as
   Node writes, for `c8` and others, also of workers and of programs that a script starts. Only
-  scripts in files are in there, those of TypeScript and JSX with the places of the source; the
-  source maps that files name are not (the tools read them themselves). Node counts a line that it
-  adds to TypeScript, so there the whole of a file is longer than here, and it counts a byte order
-  mark. A restricted run needs to be allowed to write there, or it does not begin. `serialize`,
-  `deserialize` and their four classes, with the same bytes as Node, but for what these tell of
-  how V8 keeps a value (an array that had holes once, a whole number where others have a fraction).
-  No depth is too much for them, `structuredClone` or messages;
+  scripts in files are in there, those of TypeScript and JSX with the places of the source, and the
+  source maps that files have. Node counts a line that it adds to TypeScript, so there the whole of
+  a file is longer than here. A restricted run needs to be allowed to write there, or it does not
+  begin. `serialize`, `deserialize` and their four classes, with the same bytes as Node, but for
+  what these tell of how V8 keeps a value (an array that had holes once, a whole number where others
+  have a fraction). No depth is too much for them, `structuredClone` or messages;
   `startupSnapshot.isBuildingSnapshot`, and `getHeapStatistics` with what scripts hold and may hold
   (`total_heap_size`, `total_physical_size`, `total_available_size`, `used_heap_size` and
   `heap_size_limit`). Its other numbers are not known and 0.

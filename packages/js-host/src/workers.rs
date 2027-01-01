@@ -116,6 +116,7 @@ impl Threads {
             limits: options.limits.clone(),
             access: Access::Open,
             vm_modules: options.vm_modules,
+            source_maps: options.source_maps,
             coverage: options.coverage.clone(),
             gc_interval: options.gc_interval,
         };

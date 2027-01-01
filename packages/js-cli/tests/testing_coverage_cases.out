@@ -369,11 +369,11 @@ a.js 3 1 2 1 1 0 33.33333333333333 100 0
 [0]
 ### mark
 $ --test --experimental-test-coverage --test-reporter=./rep.mjs
-a.js 8 1 2 3 1 0 37.5 100 0
-  a@2:0 b@7:0
+a.js 7 1 2 3 1 0 42.857142857142854 100 0
+  a@1:0 b@6:0
   1:1
-  1:1 2:0 3:0 4:0 5:1 6:1 7:0 8:0
-{"totals":{"totalLineCount":8,"totalBranchCount":1,"totalFunctionCount":2,"coveredLineCount":3,"coveredBranchCount":1,"coveredFunctionCount":0,"coveredLinePercent":37.5,"coveredBranchPercent":100,"coveredFunctionPercent":0},"thresholds":{"line":0,"branch":0,"function":0}}
+  1:1 2:0 3:0 4:1 5:1 6:0 7:0
+{"totals":{"totalLineCount":7,"totalBranchCount":1,"totalFunctionCount":2,"coveredLineCount":3,"coveredBranchCount":1,"coveredFunctionCount":0,"coveredLinePercent":42.857142857142854,"coveredBranchPercent":100,"coveredFunctionPercent":0},"thresholds":{"line":0,"branch":0,"function":0}}
 [0]
 ### wide
 $ --test --experimental-test-coverage --test-reporter=./rep.mjs
@@ -837,4 +837,57 @@ B.js 1 1 0 1 1 0 100 100 100
   1:1
   1:1
 {"totals":{"totalLineCount":4,"totalBranchCount":4,"totalFunctionCount":0,"coveredLineCount":4,"coveredBranchCount":4,"coveredFunctionCount":0,"coveredLinePercent":100,"coveredBranchPercent":100,"coveredFunctionPercent":100},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+### source maps
+$ --test --enable-source-maps --experimental-test-coverage --test-reporter=./rep.mjs
+b.ts 14 3 2 8 2 1 57.14285714285714 66.66666666666666 50
+  used@3:1 unused@10:0
+  3:1 3:1 4:0
+  1:0 2:1 3:1 4:1 5:0 6:0 7:1 8:1 9:1 10:0 11:0 12:0 13:1 14:1
+plain.js 1 1 1 1 1 0 100 100 0
+  module.exports@1:0
+  1:1
+  1:1
+src/a.ts 14 3 2 8 2 1 57.14285714285714 66.66666666666666 50
+  used@3:1 unused@10:0
+  3:1 3:1 4:0
+  1:0 2:1 3:1 4:1 5:0 6:0 7:1 8:1 9:1 10:0 11:0 12:0 13:1 14:1
+{"totals":{"totalLineCount":29,"totalBranchCount":7,"totalFunctionCount":5,"coveredLineCount":17,"coveredBranchCount":5,"coveredFunctionCount":2,"coveredLinePercent":58.620689655172406,"coveredBranchPercent":71.42857142857143,"coveredFunctionPercent":40},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+$ --test --experimental-test-coverage --test-reporter=./rep.mjs
+a.js 11 3 2 6 2 1 54.54545454545454 66.66666666666666 50
+  used@1:1 unused@7:0
+  1:1 1:1 2:0
+  1:1 2:1 3:0 4:0 5:1 6:1 7:0 8:0 9:0 10:1 11:1
+b.js 11 3 2 6 2 1 54.54545454545454 66.66666666666666 50
+  used@1:1 unused@7:0
+  1:1 1:1 2:0
+  1:1 2:1 3:0 4:0 5:1 6:1 7:0 8:0 9:0 10:1 11:1
+plain.js 1 1 1 1 1 0 100 100 0
+  module.exports@1:0
+  1:1
+  1:1
+{"totals":{"totalLineCount":23,"totalBranchCount":7,"totalFunctionCount":5,"coveredLineCount":13,"coveredBranchCount":5,"coveredFunctionCount":2,"coveredLinePercent":56.52173913043478,"coveredBranchPercent":71.42857142857143,"coveredFunctionPercent":40},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+$ --test --enable-source-maps --experimental-test-coverage --test-coverage-exclude=src/a.ts --test-coverage-exclude=*.test.js --test-reporter=./rep.mjs
+b.ts 14 3 2 8 2 1 57.14285714285714 66.66666666666666 50
+  used@3:1 unused@10:0
+  3:1 3:1 4:0
+  1:0 2:1 3:1 4:1 5:0 6:0 7:1 8:1 9:1 10:0 11:0 12:0 13:1 14:1
+plain.js 1 1 1 1 1 0 100 100 0
+  module.exports@1:0
+  1:1
+  1:1
+{"totals":{"totalLineCount":15,"totalBranchCount":4,"totalFunctionCount":3,"coveredLineCount":9,"coveredBranchCount":3,"coveredFunctionCount":1,"coveredLinePercent":60,"coveredBranchPercent":75,"coveredFunctionPercent":33.33333333333333},"thresholds":{"line":0,"branch":0,"function":0}}
+[0]
+$ --test --enable-source-maps --experimental-test-coverage --test-coverage-exclude=a.js --test-coverage-exclude=*.test.js --test-reporter=./rep.mjs
+b.ts 14 3 2 8 2 1 57.14285714285714 66.66666666666666 50
+  used@3:1 unused@10:0
+  3:1 3:1 4:0
+  1:0 2:1 3:1 4:1 5:0 6:0 7:1 8:1 9:1 10:0 11:0 12:0 13:1 14:1
+plain.js 1 1 1 1 1 0 100 100 0
+  module.exports@1:0
+  1:1
+  1:1
+{"totals":{"totalLineCount":15,"totalBranchCount":4,"totalFunctionCount":3,"coveredLineCount":9,"coveredBranchCount":3,"coveredFunctionCount":1,"coveredLinePercent":60,"coveredBranchPercent":75,"coveredFunctionPercent":33.33333333333333},"thresholds":{"line":0,"branch":0,"function":0}}
 [0]

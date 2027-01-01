@@ -13,7 +13,7 @@ use std::sync::Arc;
 use crate::atoms::names;
 use crate::object::{NativeFnPtr, NativeImpl, ObjectKind, Slot};
 use crate::runtime::Runtime;
-use crate::runtime::diagnostics::{CapturedFrame, CodeOrigin, SourceIndex};
+use crate::runtime::diagnostics::{CapturedFrame, CodeOrigin, SourceIndex, SourceMaps};
 use crate::shape::{CONFIGURABLE, ShapeId, WRITABLE};
 use crate::string::JsStr;
 use crate::value::{Gc, JsResult, PropertyKey, Value};
@@ -63,6 +63,8 @@ pub struct StackTraces {
     pub(crate) sources: Vec<SourceIndex>,
     /// Where code comes from that is not source itself.
     pub(crate) origin: CodeOrigin,
+    /// See [`Runtime::set_source_maps`].
+    pub(crate) maps: SourceMaps,
     /// The scripts whose functions stacks leave out ([`Runtime::hide_in_stacks`]).
     pub(crate) hidden: BTreeSet<Arc<str>>,
     slots: Cell<ErrorSlots>,

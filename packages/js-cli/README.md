@@ -120,7 +120,7 @@ This `node` takes Node's options and `NODE_OPTIONS`:
 - `-e`, `-p`, `-r`, `--import`, `--env-file`, `--no-warnings` and `--permission`
   work. `--max-old-space-size` raises the bound for memory above 1024 MB.
 - `--experimental-vm-modules` gives `vm` its classes for modules, also in threads.
-- Those that change nothing here are accepted, as `--enable-source-maps`.
+- Those that change nothing here are accepted, as `--pending-deprecation`.
 - Those that ask for something that is not there end it with exit code 9:
   `--inspect`, `--check`, `--loader`, `--conditions`,
   `--expose-gc` and profiles.
@@ -167,8 +167,11 @@ functions ran, also with `--test-coverage-include`, `--test-coverage-exclude`,
 `--test-coverage-lines`, `--test-coverage-branches` and `--test-coverage-functions`. The counts
 of `NODE_V8_COVERAGE=DIRECTORY` are for `c8` and other tools.
 
-- Coverage does not follow source maps (Node does with `--enable-source-maps`); that of TypeScript
-  and JSX is about the source by itself. A file that was loaded under several names (`a.js?1`) counts
+- With `--enable-source-maps` coverage is about the sources of files that have a source map, as in
+  Node, and each source of a file made of several counts (Node misses some). Where there is no
+  source or the map cannot be read, it is about the file itself; Node gives no coverage at all then,
+  or leaves the file out. Node takes some places at the start of a line for the line before. That of
+  TypeScript and JSX is about the source by itself. A file that was loaded under several names (`a.js?1`) counts
   as one, where Node takes the first. `run({ coverage: true })` leaves out what ran before it. A
   restricted run has to be allowed to read and write the directory of `NODE_V8_COVERAGE`, or, without
   that, the temporary one; if not, it does not begin.

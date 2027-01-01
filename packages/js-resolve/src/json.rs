@@ -1,22 +1,31 @@
 //! Reads JSON, keeping the order of keys: in `exports` it decides.
 
 use std::collections::BTreeMap;
+use std::fmt::{self, Display, Write as _};
 
 /// How deeply arrays and objects may nest.
 const MAX_DEPTH: usize = 128;
 
+/// A value of JSON.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Json {
+    /// `null`.
     Null,
+    /// `true` or `false`.
     Bool(bool),
-    Number,
+    /// As it is written.
+    Number(String),
+    /// Without what escapes.
     String(String),
+    /// A list.
     Array(Vec<Self>),
     /// Every key is there once, where it was first, with its last value.
     Object(Vec<(String, Self)>),
 }
 
 impl Json {
+    /// The value of `key`, if this is an object that has it.
+    #[must_use]
     pub fn get(&self, key: &str) -> Option<&Self> {
         let Self::Object(entries) = self else {
             return None;
@@ -24,9 +33,65 @@ impl Json {
         let (_, value) = entries.iter().find(|(name, _)| name == key)?;
         Some(value)
     }
+
+    /// Like [`Self::get`], to change it.
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Self> {
+        let Self::Object(entries) = self else {
+            return None;
+        };
+        let (_, value) = entries.iter_mut().find(|(name, _)| name == key)?;
+        Some(value)
+    }
+}
+
+impl Display for Json {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let comma =
+            |f: &mut fmt::Formatter<'_>, at| if at > 0 { f.write_char(',') } else { Ok(()) };
+        match self {
+            Self::Null => f.write_str("null"),
+            Self::Bool(value) => write!(f, "{value}"),
+            Self::Number(text) => f.write_str(text),
+            Self::String(text) => write_string(f, text),
+            Self::Array(items) => {
+                f.write_char('[')?;
+                for (at, item) in items.iter().enumerate() {
+                    comma(f, at)?;
+                    item.fmt(f)?;
+                }
+                f.write_char(']')
+            }
+            Self::Object(entries) => {
+                f.write_char('{')?;
+                for (at, (key, value)) in entries.iter().enumerate() {
+                    comma(f, at)?;
+                    write_string(f, key)?;
+                    f.write_char(':')?;
+                    value.fmt(f)?;
+                }
+                f.write_char('}')
+            }
+        }
+    }
+}
+
+fn write_string(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
+    f.write_char('"')?;
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => write!(f, "\\{c}")?,
+            c if c < ' ' => write!(f, "\\u{:04x}", u32::from(c))?,
+            c => f.write_char(c)?,
+        }
+    }
+    f.write_char('"')
 }
 
 /// The value `text` holds, or what is wrong and where.
+///
+/// # Errors
+///
+/// * It is no JSON, or nests too deeply.
 pub fn parse(text: &str) -> Result<Json, String> {
     read(text, false)
 }
@@ -217,6 +282,7 @@ impl Reader<'_> {
     }
 
     fn number(&mut self) -> Read<Json> {
+        let start = self.at;
         self.eat(b'-');
         if !self.eat(b'0') {
             self.digits()?;
@@ -230,7 +296,7 @@ impl Reader<'_> {
             }
             self.digits()?;
         }
-        Ok(Json::Number)
+        Ok(Json::Number(self.text[start..self.at].to_string()))
     }
 
     fn string(&mut self) -> Read<String> {
@@ -320,13 +386,23 @@ mod tests {
             Ok(Json::Array(vec![Json::Bool(true), Json::Bool(false)]))
         );
         for number in ["0", "-0", "12", "1.5", "1e5", "1.5E-07", "-3e+1"] {
-            assert_eq!(parse(number), Ok(Json::Number), "{number}");
+            assert_eq!(
+                parse(number),
+                Ok(Json::Number(number.to_string())),
+                "{number}"
+            );
         }
         assert_eq!(
             parse(r#""a\n\"\\\/\u00e9\ud83d\ude00\ud83dx""#),
             Ok(string("a\n\"\\/\u{e9}\u{1f600}\u{fffd}x"))
         );
         assert_eq!(parse(r#""\ud83d\u0041""#), Ok(string("\u{fffd}A")));
+    }
+
+    #[test]
+    fn a_value_is_written_as_it_was() {
+        let text = r#"{"b":[1.50,-2e9,null,true],"a\"\\":"\u000aé","c":{},"d":[]}"#;
+        assert_eq!(parse(text).unwrap().to_string(), text);
     }
 
     #[test]

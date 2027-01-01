@@ -32,6 +32,7 @@ mod process;
 mod program;
 mod prompt;
 mod schedule;
+mod source_maps;
 mod startup;
 mod system;
 mod testing;

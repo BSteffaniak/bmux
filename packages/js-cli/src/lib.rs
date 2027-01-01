@@ -122,6 +122,7 @@ pub fn run_with(
             program: &Program::Watch(script),
             input: None,
             options: Vec::new(),
+            features: node::Features::default(),
             limits: Limits::default(),
             access: Access::Open,
             data: settings.data.clone(),
@@ -133,6 +134,10 @@ pub fn run_with(
         eprintln!("error: {option} needs a script of package.json: `run NAME`");
         return USAGE;
     }
+    let features = node::Features {
+        source_maps: cli.enable_source_maps,
+        ..node::Features::default()
+    };
     let watch_wanted = cli.watching(&options);
     let outer = restrictions_from_outside().and_then(|access| cli.restrict(access));
     let access = outer.and_then(|()| cli.access(settings, &around));
@@ -164,6 +169,7 @@ pub fn run_with(
         program: &program,
         input,
         options,
+        features,
         limits,
         access,
         data: settings.data.clone(),
@@ -245,6 +251,7 @@ fn as_node(
         program: &program,
         input: None,
         options: call.options,
+        features: call.features,
         limits,
         access,
         data: data_directory(settings),
@@ -252,7 +259,6 @@ fn as_node(
             preload: call.preload,
             flags: call.flags,
             tests: call.tests,
-            vm_modules: call.vm_modules,
         }),
     };
     on_script_thread(|| run(start, watch))
@@ -300,6 +306,7 @@ struct Start<'a> {
     input: Option<String>,
     /// The options that said so.
     options: Vec<String>,
+    features: node::Features,
     limits: Limits,
     access: Access,
     /// The directory for links to this program, if scripts start it by one.
@@ -313,8 +320,6 @@ struct AsNode {
     flags: Vec<&'static str>,
     /// Options for tests: names and values in turn.
     tests: Vec<String>,
-    /// `vm` has its classes for modules.
-    vm_modules: bool,
 }
 
 fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
@@ -322,6 +327,7 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
         program,
         input,
         options,
+        features,
         limits,
         access,
         data,
@@ -351,7 +357,8 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
         directory,
         limits,
         access,
-        vm_modules: node.as_ref().is_some_and(|node| node.vm_modules),
+        vm_modules: features.vm_modules,
+        source_maps: features.source_maps,
         coverage,
         gc_interval: gc_interval(),
     };
@@ -365,11 +372,10 @@ fn run(start: Start<'_>, watch: impl FnOnce(Arc<AtomicBool>, Signals)) -> u8 {
         host.tell_files_in(Appended(file));
     }
     let is_node = node.is_some();
-    let node = node.unwrap_or(AsNode {
+    let node = node.unwrap_or_else(|| AsNode {
         preload: Vec::new(),
         flags: Vec::new(),
         tests: Vec::new(),
-        vm_modules: false,
     });
     tests.extend(node.tests);
     host.set_test_options(tests);

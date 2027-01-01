@@ -37,6 +37,8 @@ pub struct Cli {
     pub allow_child_process: bool [.long()],
     /// Let a restricted script run others on threads, which may do what it may.
     pub allow_worker: bool [.long()],
+    /// Show in the stacks of errors where code comes from that has a source map.
+    pub enable_source_maps: bool [.long()],
     /// Run FILE again whenever a file changes that it loads, or `run NAME` for those that `bmux js` loads in it.
     pub watch: bool [.long()],
     /// Run it again whenever PATH changes, or what is in it. Can be repeated.
@@ -518,13 +520,13 @@ mod tests {
     #[test]
     fn unknown_options_are_errors() {
         assert!(parse(&["--nope", "a.js"]).is_err());
-        assert!(parse(&["--", "--enable-source-maps", "a.js"]).is_err());
+        assert!(parse(&["--", "--pending-deprecation", "a.js"]).is_err());
     }
 
     #[test]
     fn options_of_node_that_change_nothing_are_taken() {
         let given = [
-            "--enable-source-maps",
+            "--pending-deprecation",
             "--max-heap",
             "64",
             "--no-warnings-x",
@@ -532,7 +534,7 @@ mod tests {
         ];
         assert!(parse(&given).is_err());
         let given = [
-            "--enable-source-maps",
+            "--pending-deprecation",
             "--max-heap",
             "64",
             "--trace-warnings",

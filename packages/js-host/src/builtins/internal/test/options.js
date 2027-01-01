@@ -45,6 +45,7 @@
     toPatterns,
     // What is to be told of which parts of the scripts ran, if it is.
     coverage: () => (last("--experimental-test-coverage") === undefined ? undefined : {
+      maps: natives.sourceMapsSupport()[0],
       cwd: process.cwd(), include: orNone(all("--test-coverage-include")), exclude: orNone(all("--test-coverage-exclude")),
       thresholds: { line: limit("--test-coverage-lines"), branch: limit("--test-coverage-branches"), function: limit("--test-coverage-functions") },
     }),

@@ -22,6 +22,8 @@ pub struct Code {
     erased: Option<JavaScript>,
     /// The host wrote it: it is not what is in the file of its name.
     is_ours: bool,
+    /// Its file starts with a byte order mark, which is not in `source`.
+    has_mark: bool,
 }
 
 impl Default for Code {
@@ -43,6 +45,7 @@ impl Code {
             source: source.into(),
             erased: None,
             is_ours: false,
+            has_mark: false,
         }
     }
 
@@ -52,6 +55,19 @@ impl Code {
             is_ours: true,
             ..Self::plain(source)
         }
+    }
+
+    pub fn marked(self, has_mark: bool) -> Self {
+        Self { has_mark, ..self }
+    }
+
+    pub const fn has_mark(&self) -> bool {
+        self.has_mark
+    }
+
+    /// Its JavaScript was made here.
+    pub const fn is_typescript(&self) -> bool {
+        self.erased.is_some()
     }
 
     pub const fn is_ours(&self) -> bool {
@@ -75,6 +91,7 @@ impl Code {
             source,
             erased,
             is_ours: false,
+            has_mark: false,
         })
     }
 

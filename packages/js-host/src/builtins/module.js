@@ -64,9 +64,21 @@
   Module.enableCompileCache = function enableCompileCache() { return { status: 3 }; };
   Module.getCompileCacheDir = function getCompileCacheDir() { return undefined; };
   Module.flushCompileCache = function flushCompileCache() {};
-  Module.findSourceMap = function findSourceMap() { return undefined; };
-  Module.getSourceMapsSupport = function getSourceMapsSupport() { return { __proto__: null, enabled: false, nodeModules: false, generatedCode: false }; };
-  Module.setSourceMapsSupport = function setSourceMapsSupport() {};
+  const { SourceMap, findSourceMap } = require("internal/source-maps");
+  Module.SourceMap = SourceMap;
+  Module.findSourceMap = findSourceMap;
+  Module.getSourceMapsSupport = function getSourceMapsSupport() {
+    const [enabled, nodeModules, generatedCode] = natives.sourceMapsSupport();
+    return Object.freeze({ __proto__: null, enabled, nodeModules, generatedCode });
+  };
+  Module.setSourceMapsSupport = function setSourceMapsSupport(enabled, options = { __proto__: null }) {
+    wantBoolean(enabled, "enabled");
+    if (options === null || typeof options !== "object") throw invalidType("options", "object", options);
+    const { nodeModules = false, generatedCode = false } = options;
+    wantBoolean(nodeModules, "options.nodeModules");
+    wantBoolean(generatedCode, "options.generatedCode");
+    natives.supportSourceMaps(enabled, nodeModules, generatedCode);
+  };
 
   const wrapper = ["(function (exports, require, module, __filename, __dirname) { ", "\n});"];
   Module.wrapper = wrapper;

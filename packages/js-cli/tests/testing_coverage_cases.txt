@@ -1161,8 +1161,7 @@ export default async function* (source) {
 ### mark
 --test --experimental-test-coverage --test-reporter=./rep.mjs
 === a.js
-﻿
-function a() {
+﻿function a() {
   return 1;
 }
 
@@ -1384,6 +1383,70 @@ for (const wrong of [{ coverageIncludeGlobs: 5 }, { coverageExcludeGlobs: [5] },
 1
 === c.test.js
 for (const x of ["A", "a", "b", "B"]) require("./" + x);
+=== rep.mjs
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+export default async function* (source) {
+  for await (const { type, data } of source) {
+    if (type !== "test:coverage") continue;
+    const { files, workingDirectory, ...rest } = data.summary;
+    const near = (file) => require("path").relative(workingDirectory, file);
+    for (const { path, functions, branches, lines, ...counts } of files) yield `${near(path)} ${Object.values(counts).join(" ")}\n  ${functions.map((f) => `${f.name}@${f.line}:${f.count}`).join(" ")}\n  ${branches.map((b) => `${b.line}:${b.count}`).join(" ")}\n  ${lines.map((l) => `${l.line}:${l.count}`).join(" ")}\n`;
+    yield `${JSON.stringify(rest)}\n`;
+  }
+}
+### source maps
+--test --enable-source-maps --experimental-test-coverage --test-reporter=./rep.mjs
+--test --experimental-test-coverage --test-reporter=./rep.mjs
+--test --enable-source-maps --experimental-test-coverage --test-coverage-exclude=src/a.ts --test-coverage-exclude=*.test.js --test-reporter=./rep.mjs
+--test --enable-source-maps --experimental-test-coverage --test-coverage-exclude=a.js --test-coverage-exclude=*.test.js --test-reporter=./rep.mjs
+=== a.js
+function used(a) {
+    if (a > 1) {
+        return 2;
+    }
+    return a;
+}
+function unused() {
+    console.log("never");
+}
+used(1);
+//# sourceMappingURL=a.js.map
+
+=== a.js.map
+{"version":3,"sources":["src/a.ts"],"names":[],"mappings":"AAEA,SAAS,KAAK;IACZ,IAAI;QACF;IACF;IACA;AACF;AAEA,SAAS;IACP;AACF;AAEA","file":"a.js"}
+=== src/a.ts
+interface A { a: number }
+
+function used(a: number): number {
+  if (a > 1) {
+    return 2;
+  }
+  return a;
+}
+
+function unused(): void {
+  console.log("never");
+}
+enum E { x }
+used(1);
+=== b.js
+function used(a) {
+    if (a > 1) {
+        return 2;
+    }
+    return a;
+}
+function unused() {
+    console.log("never");
+}
+used(1);
+//# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozLCJzb3VyY2VzIjpbImIudHMiXSwibmFtZXMiOltdLCJtYXBwaW5ncyI6IkFBRUEsU0FBUyxLQUFLO0lBQ1osSUFBSTtRQUNGO0lBQ0Y7SUFDQTtBQUNGO0FBRUEsU0FBUztJQUNQO0FBQ0Y7QUFFQSIsInNvdXJjZXNDb250ZW50IjpbImludGVyZmFjZSBBIHsgYTogbnVtYmVyIH1cblxuZnVuY3Rpb24gdXNlZChhOiBudW1iZXIpOiBudW1iZXIge1xuICBpZiAoYSA+IDEpIHtcbiAgICByZXR1cm4gMjtcbiAgfVxuICByZXR1cm4gYTtcbn1cblxuZnVuY3Rpb24gdW51c2VkKCk6IHZvaWQge1xuICBjb25zb2xlLmxvZyhcIm5ldmVyXCIpO1xufVxuZW51bSBFIHsgeCB9XG51c2VkKDEpO1xuIl19
+
+=== plain.js
+module.exports = () => 1;
+=== a.test.js
+require("./a.js"); require("./b.js"); require("./plain.js");
 === rep.mjs
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);

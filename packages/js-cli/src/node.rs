@@ -29,10 +29,18 @@ pub struct Call {
     pub heap_mb: u32,
     /// Options for tests, whichever file runs: names and values in turn.
     pub tests: Vec<String>,
-    /// `vm` has its classes for modules.
-    pub vm_modules: bool,
+    pub features: Features,
     /// `--permission` and what belongs to it, which `bmux js` understands as they are.
     pub access: Vec<OsString>,
+}
+
+/// What is only there if an option says so.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Features {
+    /// `vm` has its classes for modules.
+    pub vm_modules: bool,
+    /// Stacks show the source of code that has a source map.
+    pub source_maps: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -83,6 +91,7 @@ enum Flag {
     Test,
     /// `vm` has modules.
     Modules,
+    SourceMaps,
     Watch,
     /// `--watch` clears no terminal.
     KeepOutput,
@@ -158,6 +167,7 @@ fn kind(name: &str) -> Kind {
         | "--test-coverage-functions"
         | "--test-shard" => Kind::Value(Valued::Test),
         "--experimental-vm-modules" => Kind::Flag(Flag::Modules),
+        "--enable-source-maps" => Kind::Flag(Flag::SourceMaps),
         "--watch" => Kind::Flag(Flag::Watch),
         "--watch-preserve-output" => Kind::Flag(Flag::KeepOutput),
         "--watch-path" => Kind::Value(Valued::WatchPath),
@@ -222,8 +232,7 @@ const WITH_VALUES: [&str; 19] = [
 ];
 
 /// Others that change nothing here.
-const WITHOUT_EFFECT: [&str; 44] = [
-    "--enable-source-maps",
+const WITHOUT_EFFECT: [&str; 43] = [
     "--pending-deprecation",
     "--abort-on-uncaught-exception",
     "--insecure-http-parser",
@@ -330,7 +339,7 @@ struct Reader {
     heap_mb: u32,
     is_tests: bool,
     tests: Vec<String>,
-    vm_modules: bool,
+    features: Features,
     access: Vec<OsString>,
     watches: bool,
     /// Its arguments come last.
@@ -452,7 +461,8 @@ impl Reader {
                 Flag::Access => self.access.push(name.into()),
                 Flag::Tests => self.is_tests = true,
                 Flag::Test => self.tests.extend([name, String::new()]),
-                Flag::Modules => self.vm_modules = true,
+                Flag::Modules => self.features.vm_modules = true,
+                Flag::SourceMaps => self.features.source_maps = true,
                 Flag::Watch => self.watches = true,
                 Flag::KeepOutput => self.watch.keeps_output = true,
             },
@@ -621,7 +631,7 @@ pub fn parse(arguments: &[OsString], variable: Option<&str>) -> Result<Call, Str
         flags: reader.flags,
         heap_mb: reader.heap_mb,
         tests: reader.tests,
-        vm_modules: reader.vm_modules,
+        features: reader.features,
         access: reader.access,
     })
 }
@@ -856,7 +866,6 @@ mod tests {
     #[test]
     fn what_changes_nothing_is_accepted() {
         let given = [
-            "--enable-source-maps",
             "--trace-uncaught",
             "--experimental-strip-types",
             "--no-experimental-require-module",

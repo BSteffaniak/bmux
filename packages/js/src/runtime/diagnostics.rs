@@ -196,6 +196,33 @@ impl std::fmt::Debug for CodeOrigin {
     }
 }
 
+/// Where code comes from that a tool made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourcePlace {
+    /// The file, as stacks show it.
+    pub file: std::sync::Arc<str>,
+    /// Counted from 1.
+    pub line: u32,
+    /// Counted from 1, in UTF-16 code units.
+    pub column: u32,
+    /// What the code there is called in that file, if it has another name now.
+    pub name: Option<std::sync::Arc<str>>,
+}
+
+type Mapped = dyn Fn(&str, u32, u32) -> Option<SourcePlace>;
+
+/// What [`Runtime::set_source_maps`] was given.
+#[derive(Clone, Default)]
+pub(crate) struct SourceMaps(Option<Rc<Mapped>>);
+
+impl std::fmt::Debug for SourceMaps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SourceMaps")
+            .field(&self.0.is_some())
+            .finish()
+    }
+}
+
 /// Line starts (and checkpoints within long lines) of one source text.
 #[derive(Debug)]
 pub struct SourceIndex {
@@ -392,14 +419,19 @@ impl Runtime {
             return self.prepared_stack(&prepare, o, stack.sites());
         }
         let mut text = self.error_header(o)?;
-        let mut add = |frame: &CapturedFrame| {
-            text.push_str("\n    at ");
-            self.format_frame(frame, &mut text);
+        let frames: Vec<&CapturedFrame> = match &stack {
+            ErrorStack::Frames(frames) => frames.iter().collect(),
+            ErrorStack::Sites(sites) => sites.iter().map(|site| &site.frame).collect(),
+            ErrorStack::Text(_) | ErrorStack::Made(_) => Vec::new(),
         };
-        match &stack {
-            ErrorStack::Frames(frames) => frames.iter().for_each(add),
-            ErrorStack::Sites(sites) => sites.iter().for_each(|site| add(&site.frame)),
-            ErrorStack::Text(_) | ErrorStack::Made(_) => {}
+        let places = self.source_places(&frames);
+        for (i, frame) in frames.into_iter().enumerate() {
+            text.push_str("\n    at ");
+            // What a function is called in the source is known where it is called.
+            let caller = places.get(i + 1).and_then(Option::as_ref);
+            let place = places.get(i).and_then(Option::as_ref);
+            let place = place.map(|place| (place, caller.and_then(|one| one.name.as_deref())));
+            self.format_frame(frame, place, &mut text);
         }
         Ok(Value::String(JsStr::from_text(text, &mut self.heap)))
     }
@@ -425,12 +457,41 @@ impl Runtime {
         })
     }
 
-    fn format_frame(&mut self, frame: &CapturedFrame, out: &mut String) {
-        let mut name = frame.code.name.to_rust_string();
+    /// Where the source maps say that `frames` come from, if there are any.
+    fn source_places(&mut self, frames: &[&CapturedFrame]) -> Vec<Option<SourcePlace>> {
+        let Some(map) = self.traces.maps.0.clone() else {
+            return Vec::new();
+        };
+        let mut place = |frame: &CapturedFrame| {
+            let name = frame.code.script_name();
+            if frame.is_eval() || name.is_empty() {
+                return None;
+            }
+            let (line, column) = self.code_position(&frame.code, frame.pc)?;
+            map(name, line, column)
+        };
+        frames.iter().map(|frame| place(frame)).collect()
+    }
+
+    /// Adds a line of a stack. `source` is where the frame comes from and what its function is
+    /// called there, if a source map says so.
+    fn format_frame(
+        &mut self,
+        frame: &CapturedFrame,
+        source: Option<(&SourcePlace, Option<&str>)>,
+        out: &mut String,
+    ) {
+        let own = || frame.code.name.to_rust_string();
+        let mut name = source
+            .and_then(|(_, name)| name)
+            .map_or_else(own, str::to_string);
         if name.is_empty() && frame.is_eval() {
             name = "eval".into();
         }
-        let place = self.frame_place(frame);
+        let place = match source {
+            Some((place, _)) => format!("{}:{}:{}", place.file, place.line, place.column),
+            None => self.frame_place(frame),
+        };
         if frame.construct {
             if name.is_empty() {
                 name = "<anonymous>".into();
@@ -483,6 +544,16 @@ impl Runtime {
         origin: impl Fn(&str, u32) -> Option<(std::sync::Arc<str>, u32)> + 'static,
     ) {
         self.traces.origin = CodeOrigin(Some(Rc::new(origin)));
+    }
+
+    /// Lets the stacks of errors show where code comes from that a tool made: `map` gets the name
+    /// of a script, and a line and column in it, both counted from 1. It is asked when `stack` is
+    /// read first. What `Error.prepareStackTrace` gets is about the code that runs.
+    pub fn set_source_maps(
+        &mut self,
+        map: impl Fn(&str, u32, u32) -> Option<SourcePlace> + 'static,
+    ) {
+        self.traces.maps = SourceMaps(Some(Rc::new(map)));
     }
 
     fn source_position(&mut self, code: &FunctionCode, offset: u32) -> Option<(u32, u32)> {

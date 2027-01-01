@@ -198,6 +198,10 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("internal/web-streams.js"),
     ),
     (
+        "internal/source-maps",
+        include_str!("internal/source-maps.js"),
+    ),
+    (
         "internal/test/contexts",
         include_str!("internal/test/contexts.js"),
     ),

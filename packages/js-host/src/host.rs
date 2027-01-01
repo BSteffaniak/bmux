@@ -30,6 +30,7 @@ use crate::process;
 use crate::program::{Program, Runner};
 use crate::prompt::PromptState;
 use crate::schedule::Shapes;
+use crate::source_maps::SourceMaps;
 use crate::system::{Stream, System};
 use crate::timers::{Callback, Timer, Timers, delay};
 use crate::typescript::{self, Code, Unread};
@@ -118,6 +119,8 @@ pub struct HostOptions {
     pub access: Access,
     /// `vm` has its classes for modules (Node's `--experimental-vm-modules`).
     pub vm_modules: bool,
+    /// Stacks show where code comes from that has a source map (Node's `--enable-source-maps`).
+    pub source_maps: bool,
     /// The directory for files that tell which parts of the scripts ran, from
     /// [`crate::coverage_directory`]. [`Host::check_coverage`] says whether it can be used.
     pub coverage: Option<PathBuf>,
@@ -222,6 +225,7 @@ pub struct State {
     pub compiling: RefCell<(String, Rc<Code>)>,
     /// The scripts whose JavaScript has other columns than their source, by name.
     pub origins: RefCell<BTreeMap<String, Rc<Code>>>,
+    pub source_maps: SourceMaps,
     /// What the error of the last TypeScript module that cannot be read says to scripts, and
     /// its report.
     pub unreadable: RefCell<(String, String)>,
@@ -353,9 +357,24 @@ impl State {
     }
 }
 
+/// Has stacks show places in the source of scripts that were made from it, by the host or by a
+/// tool.
+fn show_sources(rt: &mut Runtime, state: &Rc<State>) {
+    let scripts = Rc::clone(state);
+    rt.set_code_origin(move |name, offset| {
+        let origins = scripts.origins.borrow();
+        origins.get(name).map(|code| code.origin(offset))
+    });
+    let scripts = Rc::clone(state);
+    rt.set_source_maps(move |name, line, column| scripts.place_in_source(name, line, column));
+}
+
+/// The byte order mark.
+pub const MARK: char = '\u{feff}';
+
 /// `source` without a byte order mark.
 pub fn without_mark(source: &str) -> &str {
-    source.strip_prefix('\u{feff}').unwrap_or(source)
+    source.strip_prefix(MARK).unwrap_or(source)
 }
 
 /// How the main program is run if it is no ES module.
@@ -465,6 +484,7 @@ impl Host {
             show: RefCell::default(),
             compiling: RefCell::default(),
             origins: RefCell::default(),
+            source_maps: SourceMaps::new(options.source_maps),
             unreadable: RefCell::default(),
             json: RefCell::default(),
             module_hooks: RefCell::default(),
@@ -497,11 +517,7 @@ impl Host {
         install_timers(&mut rt, &state);
         rt.offer_prepare_stack_trace();
         rt.set_module_host(Box::new(Modules(Rc::clone(&state))));
-        let scripts = Rc::clone(&state);
-        rt.set_code_origin(move |name, offset| {
-            let origins = scripts.origins.borrow();
-            origins.get(name).map(|code| code.origin(offset))
-        });
+        show_sources(&mut rt, &state);
         let meta = Rc::clone(&state);
         rt.set_import_meta_hook(Some(Rc::new(move |rt, object, name| {
             modules::import_meta(&meta, rt, object, name)
@@ -592,6 +608,7 @@ impl Host {
             return Ok(());
         }
         let script = real.to_string_lossy();
+        let has_mark = source.starts_with(MARK);
         let source = without_mark(&source).to_string();
         let unread = |why| match why {
             Unread::Settings(message) => refused(&message),
@@ -614,7 +631,7 @@ impl Host {
                 let module = code.is_typescript_module().then_some(Kind::Module);
                 (code, kind.or(module))
             }
-            Format::JavaScript(kind) => (Code::plain(source), kind),
+            Format::JavaScript(kind) => (Code::plain(source).marked(has_mark), kind),
             Format::Addon | Format::WebAssembly => {
                 return Err(refused("files with this extension cannot be run"));
             }
@@ -740,6 +757,7 @@ impl Host {
     /// Runs the main file as a `CommonJS` module, unless it cannot be one.
     fn run_commonjs(&mut self, code: &Rc<Code>, path: &str) -> Result<Option<SyntaxError>, Stop> {
         self.state.compile_next(path, code);
+        self.state.counting.marks(path, code.has_mark());
         self.guarded(|rt, state| {
             let function = match commonjs::compile(rt, code, path) {
                 Err(JsError::Syntax(error)) => return Ok(Some(error)),

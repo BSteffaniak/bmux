@@ -15,7 +15,7 @@ use bmux_js_resolve::{
     Format, Kind, Resolved, commonjs_exports, is_in_node_modules, path_to_url, shown,
 };
 
-use crate::host::{State, position, syntax_report, without_mark};
+use crate::host::{MARK, State, position, syntax_report, without_mark};
 use crate::modules::{exception, failure, unread};
 use crate::typescript::{self, Code};
 use switchy_url::Url;
@@ -102,6 +102,7 @@ impl State {
         let source = self
             .read_module(path)
             .map_err(|why| unread(&why, &file()))?;
+        let has_mark = source.starts_with(MARK);
         let source = without_mark(&source);
         let (code, said) = match format {
             Format::TypeScript(kind) | Format::JavaScript(kind)
@@ -112,7 +113,7 @@ impl State {
                 (code, Some(kind))
             }
             Format::TypeScript(kind) => (self.typescript_module(path, source)?, kind),
-            Format::JavaScript(kind) => (Code::plain(source.to_string()), kind),
+            Format::JavaScript(kind) => (Code::plain(source.to_string()).marked(has_mark), kind),
             _ => (Code::plain(source.to_string()), None),
         };
         Ok(Program {
@@ -287,6 +288,7 @@ impl State {
             origins.remove(name);
         }
         self.counting.compiles(name, code.is_ours());
+        self.find_source_map(name, code);
         *self.compiling.borrow_mut() = (name.to_string(), Rc::clone(code));
     }
 
@@ -481,7 +483,13 @@ fn define_code(rt: &mut Runtime, state: &Rc<State>, natives: &Rooted) {
         let path = PathBuf::from(&name);
         let read = programs.read.borrow_mut().remove(&path);
         let program = read.map_or_else(
-            || programs.program(&path, &name),
+            || {
+                let program = programs.program(&path, &name);
+                if let Ok(program) = &program {
+                    programs.counting.marks(&name, program.code.has_mark());
+                }
+                program
+            },
             |code| {
                 Ok(Program {
                     code,

@@ -9,7 +9,7 @@
   const isFile = /^coverage-\d+-\d+-\d+\.json$/;
 
   // The functions of each script, by its path, in every run that a file of `directory` tells of
-  // and that is not among `known`.
+  // and that is not among `known`, and the map of it.
   function read(directory, known, wants) {
     const scripts = new Map();
     const names = existsSync(directory) ? readdirSync(directory) : [];
@@ -21,8 +21,10 @@
       for (const { url, functions } of told.result) {
         if (!url.startsWith("file:")) continue;
         const file = fileURLToPath(url);
-        if (!scripts.has(file)) scripts.set(file, wants(file) ? [] : undefined);
-        scripts.get(file)?.push(functions);
+        if (!scripts.has(file)) scripts.set(file, wants(file) ? { runs: [], map: undefined } : undefined);
+        const script = scripts.get(file);
+        script?.runs.push(functions);
+        if (script) script.map ??= told["source-map-cache"]?.[url];
       }
     }
     return scripts;
@@ -79,13 +81,13 @@
   }
 
   // The lines of a text, and which of them comments leave out.
-  function linesOf(text) {
+  function linesOf(text, ofEmpty) {
     const lines = [];
     let start = 0, isOff = false, left = 0;
     for (const { 0: end, index } of [...text.matchAll(/\r?\n/g), { 0: "", index: text.length }]) {
       if (end === "" && start === index && start > 0) break;
       const line = text.slice(start, index);
-      const one = { line: lines.length + 1, start, end: index, count: 0, isIgnored: isOff || left > 0 };
+      const one = { line: lines.length + 1, start, end: index, count: start === index ? ofEmpty : 0, isIgnored: isOff || left > 0 };
       lines.push(one);
       start = index + end.length;
       const next = left > 0 || isOff ? null : /\/\* node:coverage ignore next(?: (\d+))? \*\//.exec(line);
@@ -102,8 +104,10 @@
     return sums;
   };
 
-  function toFile(file, text, all) {
-    const lines = linesOf(text), functions = [], branches = [];
+  // `ofEmpty` is the count of empty lines that are in no range: as in Node, those of a source that
+  // a map tells of count as covered.
+  function toFile(file, text, all, ofEmpty = 0) {
+    const lines = linesOf(text, ofEmpty), functions = [], branches = [];
     let coveredFunctionCount = 0, coveredBranchCount = 0;
     all.forEach(({ functionName, ranges, isBlockCoverage }, i) => {
       ranges.forEach((range, j) => {
@@ -137,7 +141,7 @@
   }
 
   // `summary` of the event `test:coverage`. Lists of patterns that are `undefined` were not given.
-  function summary({ directory, known = new Set(), cwd, include, exclude, thresholds }) {
+  function summary({ directory, known = new Set(), cwd, include, exclude, thresholds, maps }) {
     const matches = (file, patterns) => patterns.some((one) => path.matchesGlob(path.relative(cwd, file), one) || path.matchesGlob(file, one));
     const wants = (file) => {
       if (include !== undefined && !matches(file, include)) return false;
@@ -145,15 +149,40 @@
       else if (matches(file, require("internal/test/files").PATTERNS)) return false;
       return include !== undefined || !file.split(path.sep).includes("node_modules");
     };
-    const files = [];
-    for (const [file, runs] of read(directory, known, wants)) {
-      if (runs === undefined) continue;
-      let text;
-      // (The engine counts from behind a byte order mark.)
-      try { text = readFileSync(file, "utf8").replace(/^\ufeff/, ""); } catch { continue; }
-      const functions = merged(runs);
-      if (functions.length > 0) files.push(toFile(file, text, functions));
+    const textOf = (file) => { try { return readFileSync(file, "utf8"); } catch { return undefined; } };
+    const files = [], sources = new Map();
+    for (const [file, script] of read(directory, known, wants)) {
+      const functions = script === undefined ? [] : merged(script.runs);
+      if (functions.length === 0) continue;
+      if (maps && script.map !== undefined) {
+        const { inSources } = require("internal/source-maps");
+        const pathOf = (url) => (url.startsWith("file:") ? fileURLToPath(url) : undefined);
+        let isMissing = false;
+        const wanted = (url) => {
+          const source = pathOf(url);
+          if (source !== undefined && !wants(source)) return undefined;
+          const text = source === undefined ? undefined : textOf(source);
+          isMissing ||= text === undefined;
+          return text;
+        };
+        const found = inSources(functions, script.map, wanted);
+        for (const { url, text, functions: own } of found) {
+          const source = pathOf(url) ?? url;
+          if (!wants(source)) continue;
+          // (Several files may come from one.)
+          if (!sources.has(source)) sources.set(source, { text, runs: [] });
+          sources.get(source).runs.push(own);
+        }
+        // (Where there is no source to show, the file itself is.)
+        if (found.length > 0 || !isMissing) continue;
+      }
+      const text = textOf(file);
+      if (text === undefined) continue;
+      // (A byte order mark counts only in what `require` ran.)
+      const isCounted = functions[0].ranges[0].endOffset >= text.length;
+      files.push(toFile(file, isCounted ? text : text.replace(/^\ufeff/, ""), functions));
     }
+    for (const [source, { text, runs }] of sources) files.push(toFile(source, text, merged(runs), 1));
     files.sort((a, b) => a.path.localeCompare(b.path));
     const totals = { totalLineCount: 0, totalBranchCount: 0, totalFunctionCount: 0, coveredLineCount: 0, coveredBranchCount: 0, coveredFunctionCount: 0 };
     for (const one of files) for (const key of Object.keys(totals)) totals[key] += one[key];

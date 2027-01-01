@@ -1,0 +1,26 @@
+[0,0,{}]
+[0,2,{"generatedLine":0,"generatedColumn":2,"originalSource":"a.ts","originalLine":0,"originalColumn":0}]
+[0,4,{"generatedLine":0,"generatedColumn":2,"originalSource":"a.ts","originalLine":0,"originalColumn":0}]
+[0,5,{"generatedLine":0,"generatedColumn":5,"originalSource":"b.ts","originalLine":3,"originalColumn":4}]
+[0,9,{"generatedLine":0,"generatedColumn":9}]
+[1,0,{"generatedLine":0,"generatedColumn":9}]
+[2,0,{"generatedLine":2,"generatedColumn":0,"originalSource":"a.ts","originalLine":7,"originalColumn":0,"name":"y"}]
+[9,9,{"generatedLine":2,"generatedColumn":0,"originalSource":"a.ts","originalLine":7,"originalColumn":0,"name":"y"}]
+[-1,0,{}]
+["a",1,{"generatedLine":2,"generatedColumn":0,"originalSource":"a.ts","originalLine":7,"originalColumn":0,"name":"y"}]
+[null,null,{"generatedLine":2,"generatedColumn":0,"originalSource":"a.ts","originalLine":7,"originalColumn":0,"name":"y"}]
+[1,1,{}]
+[1,3,{"fileName":"a.ts","lineNumber":1,"columnNumber":1}]
+[1,7,{"fileName":"b.ts","lineNumber":4,"columnNumber":6}]
+[1,10,{}]
+[3,1,{"name":"y","fileName":"a.ts","lineNumber":8,"columnNumber":1}]
+[9,9,{"name":"y","fileName":"a.ts","lineNumber":14,"columnNumber":9}]
+[{"version":3,"sources":["a.ts","b.ts"],"names":["x","y"],"sourceRoot":"root","mappings":"EAAA,GCGI,I;;ADIJC","sourcesContent":["x",null]},false,false,[9,8]]
+[true,[],1,["constructor","payload","lineLengths","findEntry","findOrigin"]]
+TypeError ERR_INVALID_ARG_TYPE The "payload" argument must be of type object. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "payload" argument must be of type object. Received type number (1)
+{}
+{"generatedLine":1,"generatedColumn":3,"originalSource":"s.ts","originalLine":0,"originalColumn":0,"name":"q"}
+{"generatedLine":2,"generatedColumn":1,"originalSource":"s.ts","originalLine":1,"originalColumn":0}
+{"generatedLine":5,"generatedColumn":1,"originalSource":"r.ts","originalLine":2,"originalColumn":2}
+{"generatedLine":5,"generatedColumn":2,"originalSource":"r.ts","originalLine":2,"originalColumn":2,"name":"q"}

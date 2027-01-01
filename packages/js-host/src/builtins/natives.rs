@@ -6,7 +6,7 @@ use std::rc::Rc;
 use bmux_js::host::Rooted;
 use bmux_js::module::ModuleFailure;
 use bmux_js::{Gc, JsResult, Runtime, Value};
-use bmux_js_resolve::{FileKind, NAMES, Resolved, WITH_SCHEME, shown, url_to_path};
+use bmux_js_resolve::{FileKind, NAMES, Resolved, WITH_SCHEME, parse_json, shown, url_to_path};
 use switchy_url::Url;
 
 use super::text;
@@ -15,6 +15,7 @@ use crate::commonjs::quoted;
 use crate::host::State;
 use crate::machine::{self, Failure};
 use crate::modules::{denied, exception};
+use crate::source_maps::{Map, Support};
 use crate::typescript::Code;
 
 fn list(rt: &mut Runtime, values: Vec<Value>) -> Value {
@@ -316,6 +317,7 @@ fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         Ok(Value::Number(f64::from(error)))
     });
     define_coverage(rt, state, natives);
+    define_source_maps(rt, state, natives);
     define_permissions(rt, state, natives);
     define_measures(rt, state, natives);
     let clock = Rc::clone(state);
@@ -355,6 +357,68 @@ fn define_process(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
                 Err(bmux_js::value::Throw::Value(error))
             }
         }
+    });
+}
+
+/// What `internal/source-maps.js` needs (see [`crate::source_maps`]).
+fn define_source_maps(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
+    // `(json)`: of each entry its line and column, and the number of its source, the line and
+    // column there and the number of its name, -1 for none; the sources; the names.
+    rt.define_function(natives, "readSourceMap", 1, |rt, _, args| {
+        const NONE: Value = Value::Number(-1.0);
+        let json = text(rt, args, 0)?;
+        let map = parse_json(&json).map_or_else(|_| Map::default(), |json| Map::read(&json));
+        let index = |n: Option<usize>| n.map_or(NONE, |n| number(n as u64));
+        let mut entries = Vec::with_capacity(map.entries.len() * 6);
+        for entry in &map.entries {
+            let from = entry.from.as_ref();
+            entries.extend([
+                Value::from(entry.line),
+                Value::from(entry.column),
+                index(from.map(|from| from.source)),
+                from.map_or(NONE, |from| Value::from(from.line)),
+                from.map_or(NONE, |from| Value::from(from.column)),
+                index(from.and_then(|from| from.name)),
+            ]);
+        }
+        let entries = list(rt, entries);
+        let sources = map.sources.iter().map(Option::as_ref);
+        let sources = sources
+            .map(|source| source.map_or(Value::Null, |source| rt.string_value(source)))
+            .collect();
+        let sources = list(rt, sources);
+        let names = map.names.iter().map(|name| rt.string_value(name)).collect();
+        let names = list(rt, names);
+        Ok(list(rt, vec![entries, sources, names]))
+    });
+    // `(name)`: the map of the script as JSON, and the lengths of the lines of that.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "foundSourceMap", 1, move |rt, _, args| {
+        let name = text(rt, args, 0)?;
+        let Some(found) = own.known_source_map(&name) else {
+            return Ok(Value::Undefined);
+        };
+        let json = rt.string_value(&found.json.to_string());
+        let lengths = found.lengths.iter().map(|length| number(*length as u64));
+        let lengths = list(rt, lengths.collect());
+        Ok(list(rt, vec![json, lengths]))
+    });
+    // `(isOn, nodeModules, generatedCode)`, for what is loaded from now on.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "supportSourceMaps", 3, move |_, _, args| {
+        let is = |at| matches!(args.get(at), Some(Value::Bool(true)));
+        own.source_maps.support.set(Support {
+            is_on: is(0),
+            node_modules: is(1),
+            generated_code: is(2),
+        });
+        Ok(Value::Undefined)
+    });
+    let own = Rc::clone(state);
+    rt.define_function(natives, "sourceMapsSupport", 0, move |rt, _, _| {
+        let support = own.source_maps.support.get();
+        let all = [support.is_on, support.node_modules, support.generated_code];
+        Ok(list(rt, all.map(Value::Bool).to_vec()))
     });
 }
 

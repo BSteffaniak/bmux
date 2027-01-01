@@ -2,6 +2,7 @@
 //! form of V8, for tools as `c8`.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -12,6 +13,7 @@ use bmux_js::coverage::ScriptCoverage;
 use bmux_js_resolve::path_to_url;
 
 use crate::host::{Host, State, Stop};
+use crate::source_maps::Found;
 use crate::system::Stream;
 use crate::watching::quoted;
 
@@ -49,6 +51,9 @@ pub struct Counting {
     ours: Rc<RefCell<Option<String>>>,
     /// Nothing is counted that is compiled now.
     is_paused: Rc<Cell<bool>>,
+    /// The scripts whose files start with a byte order mark that counts, as it does in Node for
+    /// those that `require` runs.
+    marked: RefCell<BTreeSet<String>>,
 }
 
 impl Counting {
@@ -91,6 +96,18 @@ impl Counting {
         *self.ours.borrow_mut() = is_ours.then(|| name.to_string());
     }
 
+    /// Notes whether the byte order mark of the script `name` counts.
+    pub fn marks(&self, name: &str, has_mark: bool) {
+        if has_mark {
+            self.marked.borrow_mut().insert(name.to_string());
+        }
+    }
+
+    /// What is compiled now is counted for a file.
+    pub fn is_on(&self) -> bool {
+        self.counts.get() && !self.is_paused.get() && self.directory().is_some()
+    }
+
     /// Writes no more.
     pub fn stop(&self) {
         self.directory.take();
@@ -98,7 +115,7 @@ impl Counting {
 }
 
 /// The URL of a script that is in a file.
-fn url_of(name: &str) -> Option<String> {
+pub fn url_of(name: &str) -> Option<String> {
     if name.starts_with("file:") {
         return Some(name.to_string());
     }
@@ -113,7 +130,14 @@ impl State {
         let Some(directory) = self.counting.directory.take() else {
             return;
         };
-        let scripts = rt.coverage();
+        let mut scripts = rt.coverage();
+        let marked = self.counting.marked.borrow();
+        for script in &mut scripts {
+            if marked.contains(&*script.name) {
+                add_mark(script);
+            }
+        }
+        drop(marked);
         rt.reset_coverage();
         // Files are not to replace each other.
         let time = Duration::try_from_secs_f64(self.machine.wall_ms() / 1000.0);
@@ -126,7 +150,8 @@ impl State {
             std::process::id(),
             worker.map_or(0, |worker| worker.id)
         );
-        let text = report(&scripts, self.machine.elapsed().as_secs_f64());
+        let maps = self.source_maps_by_url();
+        let text = report(&scripts, &maps, self.machine.elapsed().as_secs_f64());
         let written = self
             .machine
             .write_whole(&directory.join(name), text.as_bytes());
@@ -138,8 +163,18 @@ impl State {
     }
 }
 
+/// Counts the byte order mark of a script, which is before all but itself.
+fn add_mark(script: &mut ScriptCoverage) {
+    for (number, function) in script.functions.iter_mut().enumerate() {
+        for (at, range) in function.ranges.iter_mut().enumerate() {
+            range.start += u32::from((number, at) != (0, 0));
+            range.end += 1;
+        }
+    }
+}
+
 /// What a file says.
-fn report(scripts: &[ScriptCoverage], time: f64) -> String {
+fn report(scripts: &[ScriptCoverage], maps: &[(String, Rc<Found>)], time: f64) -> String {
     let mut out = String::from("{\"result\":[");
     let mut is_first = true;
     for (number, script) in scripts.iter().enumerate() {
@@ -182,7 +217,22 @@ fn report(scripts: &[ScriptCoverage], time: f64) -> String {
         }
         out.push_str("]}");
     }
-    let _ = write!(out, "],\"timestamp\":{time}}}");
+    let _ = write!(out, "],\"timestamp\":{time}");
+    for (at, (url, found)) in maps.iter().enumerate() {
+        out.push_str(if at == 0 {
+            ",\"source-map-cache\":{"
+        } else {
+            ","
+        });
+        let _ = write!(
+            out,
+            "{}:{{\"lineLengths\":{:?},\"data\":{},\"url\":null}}",
+            quoted(url),
+            found.lengths,
+            found.json
+        );
+    }
+    out.push_str(if maps.is_empty() { "}" } else { "}}" });
     out
 }
 
@@ -253,6 +303,7 @@ mod tests {
         };
         let text = report(
             &[script("node:x"), script(name), script("file:///b.mjs?q")],
+            &[],
             1.5,
         );
         let functions = r#"[{"functionName":"\"a\"\u000a","ranges":[{"startOffset":0,"endOffset":9,"count":1},{"startOffset":3,"endOffset":4,"count":0}],"isBlockCoverage":true},{"functionName":"","ranges":[{"startOffset":5,"endOffset":6,"count":0}],"isBlockCoverage":false}]"#;

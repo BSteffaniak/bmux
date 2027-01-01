@@ -1,0 +1,40 @@
+off: threw  D/made.js:1:7
+not found: undefined
+not found later: undefined
+on: threw  D/src/t.ts:5:7
+behind the start of a part: threw  D/src/t.ts:5:7
+found: [
+  true,
+  true,
+  [ 24 ],
+  '{"version":3,"sources":["file://D/src/t.ts"],"names":["first","Second"],"mappings":"AAIM;AAIM;AAIM","sourceRoot":""}',
+  SourceMap {},
+  undefined
+]
+a script of vm: threw  D/v.js:1:7
+a function of vm: threw  D/f.js:1:7
+a root: threw  D/src/src/t.ts:5:7
+a root without an end: threw  D/srcsrc/t.ts:5:7
+another scheme: threw  webpack://x/t.ts:5:7
+http: threw  http://x.invalid/t.ts:5:7
+before the first part: threw  D/made.js:1:7
+names: threw  Second D/src/t.ts:5:7, D/src/t.ts:9:13
+the name of a class: threw  new Second D/src/t.ts:5:7, D/src/t.ts:9:13
+no map: threw  D/made.js:1:7
+no file: threw  D/made.js:1:7
+no address: threw  D/made.js:1:7
+other calls: D/made.js 1 7
+the cause: true
+support: {"enabled":true,"nodeModules":true,"generatedCode":true}
+support: {"enabled":true,"nodeModules":false,"generatedCode":false}
+in a package: threw  D/node_modules/p/made.js:1:7
+support: {"enabled":true,"nodeModules":true,"generatedCode":false}
+in a package: threw  D/node_modules/p/src/t.ts:5:7
+later: threw  D/src/t.ts:5:7
+read when off: D/later.js:1:32
+still found: true
+enabled: [ false, true ]
+ERR_INVALID_ARG_TYPE The "enabled" argument must be of type boolean. Received type number (1)
+ERR_INVALID_ARG_TYPE The "enabled" argument must be of type boolean. Received undefined
+ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+ERR_INVALID_ARG_TYPE The "options.nodeModules" property must be of type boolean. Received type number (1)
