@@ -74,9 +74,7 @@ if [ -n "$packaged" ]; then
   while read -r tag; do
     [ -n "$tag" ] || continue
     commit="$(git rev-list -n1 "$tag")"
-    version="$(git show "$tag:Cargo.toml" | python3 -c \
-      'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["workspace"]["package"]["version"])')"
-    arguments+=(--keep "$version+$commit")
+    arguments+=(--keep "${tag#v}+$commit")
   done < <(gh release list --repo "$repo" --exclude-drafts --limit 50 --json tagName \
     --jq '.[].tagName | select(startswith("v"))' | head -n "$((older_builds + 1))")
   # Without any, everything published before would go off offer.

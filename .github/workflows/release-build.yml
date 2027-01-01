@@ -1,0 +1,217 @@
+name: Build a release
+
+# Builds and packages everything a release consists of, and publishes none of it:
+# the run's artifacts are the release that release.yml offers for approval.
+on:
+  workflow_call:
+    inputs:
+      channel:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      tag:
+        type: string
+        required: true
+    secrets:
+      BMUX_ANDROID_KEYSTORE_BASE64:
+        required: true
+      BMUX_ANDROID_KEYSTORE_PASSWORD:
+        required: true
+      GPG_PRIVATE_KEY:
+        required: false
+      GPG_KEY_ID:
+        required: false
+      GPG_PASSPHRASE:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  rust-version:
+    uses: ./.github/workflows/rust-version.yml
+
+  # The everyday bmux: every target built once, as archives, deb/rpm packages and
+  # npm packages (see the [dist] section of clippier.toml). `dry-run` keeps the
+  # shared workflow from publishing them; release.yml does that once approved.
+  dist:
+    needs: [rust-version]
+    # Pinned: this workflow receives the release secrets. Keep clippier-ref equal to
+    # the commit in `uses:` when bumping either (Dependabot updates only `uses:`).
+    uses: MoosicBox/MoosicBox/.github/workflows/clippier-dist.yml@4459d2d7f91ce5af2dc15de06c01ca3ad0081554 # master as of 2026-12-25
+    with:
+      clippier-ref: 4459d2d7f91ce5af2dc15de06c01ca3ad0081554
+      product: bmux
+      tag: ${{ inputs.tag }}
+      channel: ${{ inputs.channel }}
+      version: ${{ inputs.version }}
+      publish: github
+      dry-run: true
+      rust-toolchain: ${{ needs.rust-version.outputs.version }}
+      extra-rust-targets: wasm32-unknown-unknown
+      # Expanded by the build step's shell; `pre-build` sets it.
+      build-args: --no-default-features --features "$BMUX_RELEASE_FEATURES"
+      # Published plugins are loaded only by the build they were made for.
+      build-env: |
+        BMUX_WEB_RELEASE_TAG=${{ inputs.tag }}
+        BMUX_BUILD_ID=${{ github.sha }}
+      # Published builds are the `speed` flavour (profile-guided; scripts/build-flavour.sh):
+      # each runner trains a profile with the same cargo arguments as the build, and the
+      # release fails if it cannot be trained or the build did not apply it (checked on
+      # x86-64 Linux; other linkers do not keep the hot text apart). Windows and musl
+      # builds stay plain.
+      rust-components: llvm-tools
+      pre-build: |
+        "$(command -v python3 || command -v python)" scripts/stamp-version.py '${{ inputs.version }}'
+        # musl builds cannot load plugin libraries, so they contain every plugin.
+        case "$TARGET" in
+          *-musl) echo "BMUX_RELEASE_FEATURES=default" >> "$GITHUB_ENV" ;;
+          *) echo "BMUX_RELEASE_FEATURES=release" >> "$GITHUB_ENV" ;;
+        esac
+        case "$TARGET" in
+          x86_64-unknown-linux-gnu | aarch64-unknown-linux-gnu | *-apple-darwin)
+            scripts/build-flavour.sh --profile-only --strict --target "$TARGET" bmux >> "$GITHUB_ENV" ;;
+          *) echo "BMUX_BUILD_FLAVOUR=plain" >> "$GITHUB_ENV" ;;
+        esac
+      post-build: |
+        case "$TARGET" in
+          x86_64-unknown-linux-gnu) target/debug/bmux-flavour check speed "target/$TARGET/release/bmux" ;;
+        esac
+        case "$TARGET" in
+          *-linux-gnu) scripts/check-linux-libraries.sh "target/$TARGET/release/bmux" "target/$TARGET/release/bmux-gpu-probe" ;;
+        esac
+    secrets:
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+      GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+    # What the shared workflow's publishing jobs ask for, although they only print here.
+    permissions:
+      contents: write
+      id-token: write
+      packages: write
+      attestations: write
+
+  build-web-assets:
+    runs-on: ubuntu-latest
+    env:
+      BMUX_WEB_RELEASE_TAG: ${{ inputs.tag }}
+      BMUX_WEB_ASSET_OUTPUT: ${{ github.workspace }}/target/release-web-assets
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Build browser WASM once with locked Nix and matching bindgen
+        run: nix develop --command bash scripts/build-web-renderer.sh
+      - name: Package exact renderer inputs and checksums
+        run: nix develop --command python3 scripts/package-web-assets.py --assets "$BMUX_WEB_ASSET_OUTPUT" --output web-release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-assets
+          path: web-release/*
+          if-no-files-found: error
+
+  build-android:
+    name: Build the Android app
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The version code counts commits, so later releases always update earlier ones.
+          fetch-depth: 0
+
+      - name: Free disk space
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Add swap for the phone build's link
+        run: scripts/ci-phone-build-swap.sh
+
+      - name: Write the signing key
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.BMUX_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE_BASE64" || { echo "BMUX_ANDROID_KEYSTORE_BASE64 is not set" >&2; exit 1; }
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+
+      - name: Build the signed APK
+        shell: bash
+        env:
+          BMUX_ANDROID_KEYSTORE: ${{ runner.temp }}/release.jks
+          BMUX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.BMUX_ANDROID_KEYSTORE_PASSWORD }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          python3 scripts/stamp-version.py "$RELEASE_VERSION"
+          scripts/android.sh release-apk --version "$RELEASE_VERSION" dist
+
+      - name: Remove the signing key
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-apk
+          path: dist/bmux-android-*.apk
+          if-no-files-found: error
+
+  # The plugins that the everyday bmux does not contain, for the official plugin
+  # repository.
+  package-plugins:
+    name: Package plugins (${{ matrix.target }})
+    needs: [rust-version]
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          # Built on Arm: GitHub's Intel Macs are few and slow.
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    env:
+      BMUX_BUILD_ID: ${{ github.sha }}
+      # The decoration plugin's script engine (Luau) is C++. Its library is linked into the
+      # plugin, because minimal servers and containers do not have it; the linker finds
+      # the compiler's copy, so rustc must not look for it (`-bundle`).
+      CXXSTDLIB_x86_64_unknown_linux_gnu: static:-bundle=stdc++
+      CXXSTDLIB_aarch64_unknown_linux_gnu: static:-bundle=stdc++
+    steps:
+      - name: Preserve line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the Rust toolchain
+        shell: bash
+        env:
+          TOOLCHAIN: ${{ needs.rust-version.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install "$TOOLCHAIN" --profile minimal
+          rustup default "$TOOLCHAIN"
+          rustup target add wasm32-unknown-unknown "$TARGET"
+      - name: Package
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          python3 scripts/stamp-version.py "$RELEASE_VERSION"
+          python3 -B scripts/package-marketplace-plugins.py --install-root "packaged/${{ matrix.target }}" --target "${{ matrix.target }}"
+      - name: Check the libraries the plugins need
+        if: endsWith(matrix.target, '-linux-gnu')
+        run: scripts/check-linux-libraries.sh "packaged/${{ matrix.target }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugins-${{ matrix.target }}
+          path: packaged
+          if-no-files-found: error

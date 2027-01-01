@@ -1,9 +1,19 @@
-name: Release Distribution
+name: Release
 
+# Every push to master builds the whole release: bmux for every system, the plugins
+# outside it, the web assets and the Android app. Then the run waits for approval
+# (environment `production-approval`), and approving it publishes the files that are
+# already there. Nothing is built after the approval. See docs/distribution.md.
 on:
   push:
-    tags:
-      - "v*"
+    branches: [master]
+    # What no released file contains.
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "fuzz/**"
+      - "infra/**"
+      - "simulation/**"
   workflow_dispatch:
     inputs:
       channel:
@@ -12,7 +22,7 @@ on:
         options: [stable, nightly]
         default: stable
       version:
-        description: "Base version override"
+        description: "Exact version, instead of the next one"
         type: string
         required: false
 
@@ -21,15 +31,7 @@ on:
 permissions:
   contents: read
 
-# Serialize publication so the existing-release gate cannot race another run.
-concurrency:
-  group: release-distribution
-  cancel-in-progress: false
-
 jobs:
-  rust-version:
-    uses: ./.github/workflows/rust-version.yml
-
   release-metadata:
     runs-on: ubuntu-latest
     outputs:
@@ -58,252 +60,189 @@ jobs:
             "https://api.github.com/repos/BSteffaniak/bmux/releases/tags/$RELEASE_TAG")"
           test "$STATUS" = 404 || { echo "Refusing release publication: HTTP $STATUS" >&2; exit 1; }
 
-  # Builds every target once and publishes the archives, deb/rpm packages,
-  # npm packages, install scripts and the apt/rpm repositories on
-  # packages.bmux.dev (see the [dist] section of clippier.toml).
-  dist:
-    needs: [rust-version, release-metadata]
-    # Pinned: this workflow receives the release secrets. Keep clippier-ref equal to
-    # the commit in `uses:` when bumping either (Dependabot updates only `uses:`).
-    uses: MoosicBox/MoosicBox/.github/workflows/clippier-dist.yml@4459d2d7f91ce5af2dc15de06c01ca3ad0081554 # master as of 2026-12-25
+  # One build at a time. Of the pushes that come meanwhile, only the newest is built
+  # next: GitHub cancels the run that was waiting before it. A run that waits for
+  # approval holds nothing up.
+  build:
+    name: Build
+    needs: [release-metadata]
+    concurrency:
+      group: release-build
+      cancel-in-progress: false
+    uses: ./.github/workflows/release-build.yml
     with:
-      clippier-ref: 4459d2d7f91ce5af2dc15de06c01ca3ad0081554
-      product: bmux
-      tag: ${{ needs.release-metadata.outputs.tag }}
       channel: ${{ needs.release-metadata.outputs.channel }}
       version: ${{ needs.release-metadata.outputs.version }}
-      # Also `npm` and `repos` (apt, rpm and the install scripts), once their secrets
-      # are set: a channel that fails also keeps the plugins from being published.
-      publish: github
-      rust-toolchain: ${{ needs.rust-version.outputs.version }}
-      extra-rust-targets: wasm32-unknown-unknown
-      # Expanded by the build step's shell; `pre-build` sets it.
-      build-args: --no-default-features --features "$BMUX_RELEASE_FEATURES"
-      # Published plugins are loaded only by the build they were made for.
-      build-env: |
-        BMUX_WEB_RELEASE_TAG=${{ needs.release-metadata.outputs.tag }}
-        BMUX_BUILD_ID=${{ github.sha }}
-      # Published builds are the `speed` flavour (profile-guided; scripts/build-flavour.sh):
-      # each runner trains a profile with the same cargo arguments as the build, and the
-      # release fails if it cannot be trained or the build did not apply it (checked on
-      # x86-64 Linux; other linkers do not keep the hot text apart). Windows and musl
-      # builds stay plain.
-      rust-components: llvm-tools
-      pre-build: |
-        # musl builds cannot load plugin libraries, so they contain every plugin.
-        case "$TARGET" in
-          *-musl) echo "BMUX_RELEASE_FEATURES=default" >> "$GITHUB_ENV" ;;
-          *) echo "BMUX_RELEASE_FEATURES=release" >> "$GITHUB_ENV" ;;
-        esac
-        case "$TARGET" in
-          x86_64-unknown-linux-gnu | aarch64-unknown-linux-gnu | *-apple-darwin)
-            scripts/build-flavour.sh --profile-only --strict --target "$TARGET" bmux >> "$GITHUB_ENV" ;;
-          *) echo "BMUX_BUILD_FLAVOUR=plain" >> "$GITHUB_ENV" ;;
-        esac
-      post-build: |
-        case "$TARGET" in
-          x86_64-unknown-linux-gnu) target/debug/bmux-flavour check speed "target/$TARGET/release/bmux" ;;
-        esac
-        case "$TARGET" in
-          *-linux-gnu) scripts/check-linux-libraries.sh "target/$TARGET/release/bmux" "target/$TARGET/release/bmux-gpu-probe" ;;
-        esac
-      packages-prefix: /
+      tag: ${{ needs.release-metadata.outputs.tag }}
     secrets:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      BMUX_ANDROID_KEYSTORE_BASE64: ${{ secrets.BMUX_ANDROID_KEYSTORE_BASE64 }}
+      BMUX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.BMUX_ANDROID_KEYSTORE_PASSWORD }}
       GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
       GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
       GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-      R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
-      R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
-      R2_ENDPOINT: ${{ secrets.CLOUDFLARE_R2_ENDPOINT }}
-      R2_BUCKET: ${{ secrets.CLOUDFLARE_R2_BUCKET }}
     permissions:
       contents: write
       id-token: write
       packages: write
       attestations: write
 
-  build-web-assets:
-    needs: [release-metadata]
+  # Everything the release will have, in one artifact, and what the person who
+  # approves it wants to know, in the run's summary.
+  candidate:
+    name: Put the release together
+    needs: [release-metadata, build]
     runs-on: ubuntu-latest
-    env:
-      BMUX_WEB_RELEASE_TAG: ${{ needs.release-metadata.outputs.tag }}
-      BMUX_WEB_ASSET_OUTPUT: ${{ github.workspace }}/target/release-web-assets
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - name: Build browser WASM once with locked Nix and matching bindgen
-        run: nix develop --command bash scripts/build-web-renderer.sh
-      - name: Package exact renderer inputs and checksums
-        run: nix develop --command python3 scripts/package-web-assets.py --assets "$BMUX_WEB_ASSET_OUTPUT" --output web-release
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: web-assets
-          path: web-release/*
-          if-no-files-found: error
-
-  build-android:
-    name: Build the Android app
-    needs: [release-metadata]
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The version code counts commits, so later releases always update earlier ones.
-          fetch-depth: 0
-
-      - name: Free disk space
-        shell: bash
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-        with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-
-      - name: Add swap for the phone build's link
-        run: scripts/ci-phone-build-swap.sh
-
-      - name: Write the signing key
-        shell: bash
-        env:
-          KEYSTORE_BASE64: ${{ secrets.BMUX_ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          test -n "$KEYSTORE_BASE64" || { echo "BMUX_ANDROID_KEYSTORE_BASE64 is not set" >&2; exit 1; }
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-
-      - name: Build the signed APK
-        shell: bash
-        env:
-          BMUX_ANDROID_KEYSTORE: ${{ runner.temp }}/release.jks
-          BMUX_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.BMUX_ANDROID_KEYSTORE_PASSWORD }}
-          RELEASE_VERSION: ${{ needs.release-metadata.outputs.version }}
-        run: scripts/android.sh release-apk --version "$RELEASE_VERSION" dist
-
-      - name: Remove the signing key
-        if: always()
-        shell: bash
-        run: rm -f "$RUNNER_TEMP/release.jks"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: android-apk
-          path: dist/bmux-android-*.apk
-          if-no-files-found: error
-
-  # The web renderer assets and the Android app join the release the dist
-  # workflow created. This job writes to the release, so it holds no secret
-  # but the job's own GITHUB_TOKEN.
-  release-extras:
-    name: Add the web assets and Android app to the release
-    runs-on: ubuntu-latest
-    needs: [dist, build-web-assets, build-android, release-metadata, sign-checksums]
     permissions:
-      contents: write
+      actions: read
+      contents: read
+    env:
+      TAG: ${{ needs.release-metadata.outputs.tag }}
+      VERSION: ${{ needs.release-metadata.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: built
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: "{web-assets,android-apk}"
           path: extras
           merge-multiple: true
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.sign-checksums.outputs.signed == 'true'
-        with:
-          name: checksums-signature
-          path: extras
-
-      - name: Upload to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.release-metadata.outputs.tag }}
+      - name: Collect the files
         shell: bash
-        run: gh release upload "$TAG" extras/* --repo "$GITHUB_REPOSITORY"
-
-      - name: Install qrencode
-        run: sudo apt-get update && sudo apt-get install -y qrencode
-
-      # A QR code at the top of the release notes that downloads the APK on a phone.
-      - name: Add the install QR code
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.release-metadata.outputs.tag }}
-        run: scripts/android-release-qr.sh "$TAG"
-
-  # The plugins that published builds do not contain, for the official plugin
-  # repository. Nothing happens until its key is configured (secret
-  # BMUX_PLUGIN_SIGNING_KEY; see docs/distribution.md).
-  plugin-repository:
-    runs-on: ubuntu-latest
-    outputs:
-      configured: ${{ steps.check.outputs.configured }}
-    steps:
-      - id: check
-        env:
-          CONFIGURED: ${{ secrets.BMUX_PLUGIN_SIGNING_KEY != '' }}
-        run: echo "configured=$CONFIGURED" >> "$GITHUB_OUTPUT"
-
-  package-plugins:
-    name: Package plugins (${{ matrix.target }})
-    needs: [rust-version, plugin-repository]
-    if: needs.plugin-repository.outputs.configured == 'true'
-    strategy:
-      matrix:
-        include:
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          # Built on Arm: GitHub's Intel Macs are few and slow.
-          - { target: x86_64-apple-darwin, os: macos-latest }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
-          - { target: x86_64-pc-windows-msvc, os: windows-latest }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
-    env:
-      BMUX_BUILD_ID: ${{ github.sha }}
-      # The decoration plugin's script engine (Luau) is C++. Its library is linked into the
-      # plugin, because minimal servers and containers do not have it; the linker finds
-      # the compiler's copy, so rustc must not look for it (`-bundle`).
-      CXXSTDLIB_x86_64_unknown_linux_gnu: static:-bundle=stdc++
-      CXXSTDLIB_aarch64_unknown_linux_gnu: static:-bundle=stdc++
-    steps:
-      - name: Preserve line endings
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install the Rust toolchain
-        shell: bash
-        env:
-          TOOLCHAIN: ${{ needs.rust-version.outputs.version }}
-          TARGET: ${{ matrix.target }}
         run: |
-          rustup toolchain install "$TOOLCHAIN" --profile minimal
-          rustup default "$TOOLCHAIN"
-          rustup target add wasm32-unknown-unknown "$TARGET"
-      - name: Package
+          mkdir dist files
+          tar -xf built/release.tar -C dist
+          mv dist/artifacts/* files/
+          (cd extras && sha256sum -- *) >> files/SHA256SUMS
+          mv extras/* files/
+          cd files
+          sha256sum --check --strict SHA256SUMS
+      - name: Run the built bmux
         shell: bash
-        run: python3 -B scripts/package-marketplace-plugins.py --install-root "packaged/${{ matrix.target }}" --target "${{ matrix.target }}"
-      - name: Check the libraries the plugins need
-        if: endsWith(matrix.target, '-linux-gnu')
-        run: scripts/check-linux-libraries.sh "packaged/${{ matrix.target }}"
+        run: |
+          mkdir bmux
+          tar -xzf "files/bmux-$VERSION-x86_64-unknown-linux-gnu.tar.gz" -C bmux
+          bmux="$(find "$PWD/bmux" -type f -name bmux)"
+          reported="$("$bmux" --version)"
+          echo "$reported"
+          grep -qwF -- "$VERSION" <<<"$reported" || { echo "the built bmux does not say it is $VERSION" >&2; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: plugins-${{ matrix.target }}
-          path: packaged
+          name: release-files
+          path: files
           if-no-files-found: error
+      - name: Describe the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/describe-release.sh files >> "$GITHUB_STEP_SUMMARY"
 
-  # Signs and uploads the repository with the bmux this release published. The
-  # signing key is only in the step that publishes.
-  publish-plugins:
-    name: Publish the plugin repository
-    needs: [dist, package-plugins, release-metadata]
+  # Older builds that still wait for approval would release less than this one.
+  supersede:
+    name: Retire older candidates
+    needs: [candidate]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --event push \
+            --status waiting --limit 100 --json databaseId,number \
+            --jq ".[] | select(.number < $GITHUB_RUN_NUMBER) | .databaseId" |
+            while read -r run; do
+              gh run cancel "$run" --repo "$GITHUB_REPOSITORY"
+            done
+
+  approve:
+    name: Approve ${{ needs.release-metadata.outputs.version }}
+    needs: [release-metadata, candidate, supersede]
+    if: >-
+      !cancelled() && needs.candidate.result == 'success' && needs.supersede.result != 'failure' &&
+      github.ref == 'refs/heads/master' && github.repository == 'BSteffaniak/bmux'
+    runs-on: ubuntu-latest
+    environment: production-approval
+    permissions:
+      contents: write
+    steps:
+      # GitHub lets no workflow's own token tag a commit once master's workflow files
+      # differ from that commit's. The deploy key, a secret of this environment, may;
+      # without it the token is used. See docs/distribution.md.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ssh-key: ${{ secrets.BMUX_RELEASE_TAG_KEY }}
+      - name: Tag the built commit
+        shell: bash
+        env:
+          TAG: ${{ needs.release-metadata.outputs.tag }}
+        run: |
+          git push origin "HEAD:refs/tags/$TAG" || {
+            echo "::error::Push the tag yourself (git push origin $GITHUB_SHA:refs/tags/$TAG), then run the failed jobs again. Nothing is rebuilt. docs/distribution.md says how to avoid this."
+            exit 1
+          }
+
+  # This job writes to the release, so it holds no secret but its own GITHUB_TOKEN.
+  publish:
+    name: Publish the release
+    needs: [release-metadata, approve]
+    if: "!cancelled() && needs.approve.result == 'success'"
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.release-metadata.outputs.tag }}
+      VERSION: ${{ needs.release-metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: files
+      - name: Check the files
+        run: cd files && sha256sum --check --strict SHA256SUMS
+      - name: Attest where the files were built
+        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with:
+          subject-path: files/*
+      - name: Create the release
+        shell: bash
+        run: |
+          arguments=(--title "bmux $VERSION" --generate-notes)
+          case "$VERSION" in *-*) arguments+=(--prerelease) ;; esac
+          gh release create "$TAG" files/* "${arguments[@]}" --verify-tag --repo "$GITHUB_REPOSITORY"
+      # A QR code at the top of the release notes that downloads the APK on a phone.
+      - name: Add the install QR code
+        shell: bash
+        run: |
+          sudo apt-get update && sudo apt-get install -y qrencode
+          scripts/android-release-qr.sh "$TAG"
+
+  # Signs and uploads the official plugin repository with the bmux of this release.
+  # Nothing happens until its key is configured (see docs/distribution.md). The
+  # signing key is only in the step that publishes.
+  publish-plugins:
+    name: Publish the plugin repository
+    needs: [release-metadata, publish]
+    if: "!cancelled() && needs.publish.result == 'success'"
+    runs-on: ubuntu-latest
+    # Shared with plugin-repository-refresh.yml, which signs the same index.
+    concurrency:
+      group: release-distribution
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      CONFIGURED: ${{ secrets.BMUX_PLUGIN_SIGNING_KEY != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -313,22 +252,21 @@ jobs:
           pattern: "plugins-*"
           path: packaged
           merge-multiple: true
-      - name: Get the published bmux
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.release-metadata.outputs.tag }}
-        run: |
-          mkdir bmux
-          gh release download "$TAG" --pattern "bmux-*-x86_64-unknown-linux-gnu.tar.gz" --output bmux.tar.gz
-          tar -xzf bmux.tar.gz -C bmux
-          test -x "$(find bmux -type f -name bmux)"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: files
       - name: Publish
+        if: env.CONFIGURED == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           BMUX_PLUGIN_SIGNING_KEY: ${{ secrets.BMUX_PLUGIN_SIGNING_KEY }}
-        run: scripts/publish-plugin-release.sh "$(find "$PWD/bmux" -type f -name bmux)" "$PWD/packaged"
+          VERSION: ${{ needs.release-metadata.outputs.version }}
+        run: |
+          mkdir bmux
+          tar -xzf "files/bmux-$VERSION-x86_64-unknown-linux-gnu.tar.gz" -C bmux
+          scripts/publish-plugin-release.sh "$(find "$PWD/bmux" -type f -name bmux)" "$PWD/packaged"
 
   # Signs the release's SHA256SUMS with minisign, once a key is configured
   # (secret BMUX_MINISIGN_SECRET_KEY, optionally BMUX_MINISIGN_PASSWORD; see
@@ -338,7 +276,8 @@ jobs:
   sign-checksums:
     name: Sign SHA256SUMS
     runs-on: ubuntu-latest
-    needs: [dist, release-metadata]
+    needs: [publish, release-metadata]
+    if: "!cancelled() && needs.publish.result == 'success'"
     permissions:
       contents: read
     outputs:
@@ -380,6 +319,23 @@ jobs:
           path: signature/SHA256SUMS.minisig
           if-no-files-found: error
 
+  add-checksums-signature:
+    name: Add the signature to the release
+    needs: [release-metadata, sign-checksums]
+    if: "!cancelled() && needs.sign-checksums.outputs.signed == 'true'"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checksums-signature
+          path: signature
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-metadata.outputs.tag }}
+        run: gh release upload "$TAG" signature/* --repo "$GITHUB_REPOSITORY"
+
   # Publishes the apt/rpm repository's public key. The private key and the R2
   # credentials live only in this job, which runs no third-party action and no
   # repository code: only the runner's gpg and a version-pinned AWS CLI, called
@@ -387,7 +343,8 @@ jobs:
   publish-signing-key:
     name: Publish the repository signing key
     runs-on: ubuntu-latest
-    needs: [dist]
+    needs: [publish]
+    if: "!cancelled() && needs.publish.result == 'success'"
     permissions: {}
     env:
       GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}

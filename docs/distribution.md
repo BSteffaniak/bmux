@@ -55,15 +55,15 @@ package and nothing else; it never falls back to a `bmux` on `PATH`.
 
 ## Releases
 
-Releases are built and published by `clippier dist`, configured by the
-`[dist]` section of `clippier.toml` and run by the reusable MoosicBox
-workflow `clippier-dist.yml`, which `.github/workflows/release.yml` calls.
+Releases are built by `clippier dist`, configured by the `[dist]` section of
+`clippier.toml` and run by the reusable MoosicBox workflow
+`clippier-dist.yml`, which `.github/workflows/release-build.yml` calls.
 Each target is built once; the archives, deb/rpm packages and npm packages
 are all made from those binaries:
 
 - `bmux-VERSION-TARGET.tar.gz` (`.zip` on Windows): `bmux`, `bmux-gpu-probe`
   (which `bmux render backends` runs), `LICENSE` and an `artifacts.json` inventory of their sizes and SHA-256 digests,
-  listed in `SHA256SUMS` with GitHub build provenance attestations
+  listed in `SHA256SUMS`, with GitHub build provenance attestations
 - `bmux_VERSION_ARCH.deb` and `bmux-VERSION-1.ARCH.rpm`, installing
   `/usr/bin/bmux`, `/usr/bin/bmux-gpu-probe` and the inventory at `/usr/share/bmux/artifacts.json`,
   added to the signed apt and rpm repositories of the channel
@@ -71,33 +71,64 @@ are all made from those binaries:
 - `install.sh` and `install.ps1`, and the channel's `latest.json`, at
   `https://packages.bmux.dev/CHANNEL/bmux/`
 
-The web renderer assets and the Android app are added to the same GitHub
-release by `release.yml`.
+The web renderer assets and the Android app are in the same GitHub release and
+`SHA256SUMS`.
 
-**Channels:** releases go only to GitHub until the secrets of the others are
-set:
-`NPM_TOKEN` (or npm trusted publishing) for `npm`; `GPG_PRIVATE_KEY`,
-`GPG_KEY_ID`, `GPG_PASSPHRASE` (if the key has one) and the four
-`CLOUDFLARE_R2_*` ones for `repos`, which is apt, rpm and the install scripts.
-Then add the channel to `publish` in `release.yml`.
+**Every push to master builds a release.** `release.yml` builds all of it
+(the everyday bmux for every system, the plugins outside it, the web assets
+and the Android app; `release-build.yml`), puts the files together, and
+waits. Nothing is published until someone approves the run (environment
+`production-approval`), and then the files that are already there are
+published; nothing is built again. The run's summary lists the files, the
+commits since the last release and how the commit's tests went.
 
-**Starting a release:** push its tag, `git push origin
-COMMIT:refs/tags/vVERSION`,
-where `VERSION` is the one in `Cargo.toml`. The workflow can also be started by
-hand, and then creates the tag itself at the end, but GitHub refuses that if
-master's workflow files changed while the release was building.
+- Pushes that change only documentation, fuzzing, infrastructure or
+  simulations build nothing.
+- One build runs at a time. Of the pushes that come meanwhile, the newest is
+  next.
+- A finished build retires the older ones that still wait for approval.
+- Rejecting a build, or leaving it, releases nothing. GitHub drops a run
+  that waited 30 days.
 
-**If `Publish` fails with `HTTP 403: Resource not accessible by integration`:**
-that is what happened. Push the tag on the commit that was built, cancel the
-release run that starts, then run the failed jobs of the first one again;
-nothing is rebuilt.
+**Versions:** while `Cargo.toml` names a numbered prerelease such as
+`0.0.1-alpha.5`, each build is one of its own, numbered by its run
+(`0.0.1-alpha.445`), and `scripts/stamp-version.py` gives the checkout that
+version before it is built. Another version, such as `0.1.0`, is released as
+it is, once; builds stop at the start until `Cargo.toml` names the next. To
+release an exact version without that, start the workflow by hand with
+`version`. The bcode crates bmux links ask for bmux crates of a version too,
+so a new base version has to be allowed there first.
+
+**Channels:** releases go only to GitHub. npm, and the apt, rpm and install
+script repositories, need their secrets (`NPM_TOKEN` or npm trusted
+publishing; `GPG_PRIVATE_KEY`, `GPG_KEY_ID`, `GPG_PASSPHRASE` if the key has
+one, and the four `CLOUDFLARE_R2_*` ones) and a job after `approve` in
+`release.yml` that publishes the run's `release` artifact with
+`clippier dist publish` or `clippier dist repo`.
+
+**The tag** is created when a build is approved. GitHub lets no workflow's
+own token tag a commit once master's workflow files differ from that
+commit's, so this needs a deploy key that may write, kept as a secret that
+only the approved job can read:
+
+```sh
+ssh-keygen -t ed25519 -N "" -C "bmux release tags" -f bmux-release-tag
+gh repo deploy-key add bmux-release-tag.pub --allow-write --title "bmux release tags"
+gh secret set BMUX_RELEASE_TAG_KEY --env production-approval < bmux-release-tag
+rm bmux-release-tag bmux-release-tag.pub
+```
+
+Without the key, a release whose workflow files are outdated stops at its
+tag. Push the tag by hand, then run the failed jobs again; nothing is
+rebuilt:
 
 ```sh
 git push origin COMMIT:refs/tags/vVERSION
 gh run rerun RUN --failed
 ```
 
-**Curl installation:** `curl -fsSL https://packages.bmux.dev/install | sh`
+**Curl installation:** `curl -fsSL https://packages.bmux.dev/install |
+sh`
 (`?channel=nightly` for nightly builds). `/install` serves the script the
 channel's latest release published; it needs curl (or wget), tar and a
 SHA-256 tool. It downloads the archive for the detected target from the
@@ -141,7 +172,9 @@ public key once one is published.
 
 Plugins that published builds do not contain are offered by a plugin
 repository, the assets of this project's GitHub release `plugins`
-(`github:BSteffaniak/bmux` for `bmux plugin repository add`). `release.yml` packages them with every release, for each target except musl, and signs and uploads the
+(`github:BSteffaniak/bmux` for `bmux plugin repository add`). `release.yml`
+packages them with every release, for each target except musl, and signs and
+uploads the
 index with the bmux it just published. Plugins for the four releases before
 stay on offer. `plugin-repository-refresh.yml` signs the index again every
 month, because hosts refuse one older than 90 days.
@@ -171,17 +204,20 @@ releases of any GitHub project or in a folder, and people add it with
 Someone who distributes a bmux of their own can list their repositories in
 `repositories.toml`, or none.
 
-Next to the libraries, a repository can have archives of files that are for every
+Next to the libraries, a repository can have archives of files that are for
+every
 system, such as shaders: `DIGEST.tar`, listed with their size and digest in the
 signed index like any library. They are plain `ustar` archives with one allowed
 spelling, so an installed copy can be checked against the digest of its archive.
 Releases with such files are in a list of their own in the index
-(`resource_releases`), which a bmux from before skips; the format stays 1. The Rust
+(`resource_releases`), which a bmux from before skips; the format stays 1. The
+Rust
 interface is described in `packages/plugin-repository/src/lib.rs`, and the
 installed layout in `packages/plugin/src/installed.rs`.
 
 Earlier versions of packages that are only such files stay on offer for ever for
-now, also when older builds' libraries are dropped. There are no official ones yet,
+now, also when older builds' libraries are dropped. There are no official ones
+yet,
 so `release.yml` does not give `scripts/publish-plugin-release.sh` the folder of
 them that it can take (`RESOURCES`).
 
