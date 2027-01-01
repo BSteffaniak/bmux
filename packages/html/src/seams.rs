@@ -558,6 +558,22 @@ pub trait LayoutEngine {
         false
     }
 
+    /// Bring script geometry ([`Self::node_rect_px`] and the like) up to date for
+    /// `viewport`, and return whether that laid the page out as [`Self::layout`] does.
+    /// Backends with a layout of their own for scripts make only that one: the page then
+    /// still needs its layout ([`Self::needs_layout`]). The default lays out.
+    ///
+    /// # Errors
+    ///
+    /// If the document cannot be laid out.
+    fn prepare_geometry(&mut self, viewport: Viewport) -> Result<bool, HtmlError> {
+        let is_needed = self.needs_layout();
+        if is_needed {
+            self.layout(viewport)?;
+        }
+        Ok(is_needed)
+    }
+
     /// Whether the document changed since the latest layout, so geometry
     /// queries need a new one.
     fn needs_layout(&self) -> bool {

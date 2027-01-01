@@ -509,6 +509,20 @@ fn node_of(id: f64) -> Option<NodeId> {
 }
 
 impl PageHost {
+    /// Bring what scripts are told of sizes and positions up to date (`None` for a node
+    /// that is not connected). The page may still need the layout that is shown.
+    fn prepare_geometry(&self, node: NodeId) -> Option<()> {
+        let viewport = self.viewport.get();
+        let mut page = self.page.borrow_mut();
+        if !page.is_connected(node) {
+            return None;
+        }
+        if page.prepare_geometry(viewport).ok()? {
+            self.relaid.set(true);
+        }
+        Some(())
+    }
+
     /// Lay the document out when it changed so geometry queries see it (`None` for a node
     /// that is not connected).
     fn lay_out_for_geometry(&self, node: NodeId) -> Option<()> {
@@ -915,18 +929,16 @@ impl WebHost for PageHost {
     }
 
     fn node_rect(&self, node: NodeId) -> Option<[f64; 4]> {
+        self.prepare_geometry(node)?;
         let viewport = self.viewport.get();
-        let mut page = self.page.borrow_mut();
-        if !page.is_connected(node) {
-            return None;
-        }
-        if page.needs_layout() {
-            page.layout(viewport).ok()?;
-            self.relaid.set(true);
-        }
+        let page = self.page.borrow();
         // Backends laying out in CSS px report unsnapped geometry.
         if let Some(rect) = page.node_rect_px(node) {
             return Some(rect);
+        }
+        if page.needs_layout() {
+            // It has no box now; the cells are from before the change.
+            return None;
         }
         let rect = page.node_rect(node)?;
         let (cw, ch) = (
@@ -942,16 +954,22 @@ impl WebHost for PageHost {
     }
 
     fn hit_test(&self, col: u32, row: u32) -> Option<NodeId> {
-        self.page.borrow().hit_test(CellPoint::new(col, row))
+        // What is there now, also right after a change.
+        let mut page = self.page.borrow_mut();
+        if page.needs_layout() {
+            page.layout(self.viewport.get()).ok()?;
+            self.relaid.set(true);
+        }
+        page.hit_test(CellPoint::new(col, row))
     }
 
     fn scroll_metrics(&self, node: NodeId) -> Option<[f64; 4]> {
-        self.lay_out_for_geometry(node)?;
+        self.prepare_geometry(node)?;
         self.page.borrow().scroll_metrics_px(node)
     }
 
     fn client_metrics(&self, node: NodeId) -> Option<[f64; 4]> {
-        self.lay_out_for_geometry(node)?;
+        self.prepare_geometry(node)?;
         self.page.borrow().client_metrics_px(node)
     }
 

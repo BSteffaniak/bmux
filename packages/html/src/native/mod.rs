@@ -223,6 +223,9 @@ pub struct NativePage {
     most_awaited: usize,
     /// What the latest layout showed: DOM version, style generation, image loads, viewport.
     laid_key: Option<(u64, u64, u64, Viewport)>,
+    /// What the boxes show that script geometry is laid out from: newer than `laid_key` when
+    /// a script asked since the latest layout ([`LayoutEngine::prepare_geometry`]).
+    geometry_key: Option<(u64, u64, u64, Viewport)>,
     /// The latest print's pages kept for drawing them in pixels (until the next print or
     /// [`DocumentPage::release_print`]).
     printed: Vec<print::PrintedPaint>,
@@ -358,6 +361,7 @@ impl NativePage {
             laid: None,
             most_awaited: 0,
             laid_key: None,
+            geometry_key: None,
             printed: Vec::new(),
             viewport: Viewport::new(80, 24),
             geometry: std::cell::RefCell::new(None),
@@ -1671,6 +1675,7 @@ impl NativePage {
         self.built = None;
         self.laid = None;
         self.laid_key = None;
+        self.geometry_key = None;
         printed
     }
 
@@ -1726,19 +1731,21 @@ impl NativePage {
             .is_some_and(|boxes| boxes.skipped_contents().skipped != next.skipped)
     }
 
-    /// One layout pass of [`Self::relayout`].
-    fn relayout_once(&mut self, viewport: Viewport) -> Result<LayoutSnapshot, HtmlError> {
-        self.viewport = viewport;
-        self.restyle(viewport);
-        let cell = CellSize {
-            width: f32::from(viewport.cell_px.width.max(1)),
-            height: f32::from(viewport.cell_px.height.max(1)),
-        };
+    /// Bring the boxes up to date with the document and its styles, if they are not.
+    fn build(&mut self, cell: CellSize) {
         let key = (self.version(), self.styles.generation);
         if self.built != Some(key) || self.boxes.is_none() {
             self.update_boxes(cell);
             self.built = Some(key);
         }
+    }
+
+    /// One layout pass of [`Self::relayout`].
+    fn relayout_once(&mut self, viewport: Viewport) -> Result<LayoutSnapshot, HtmlError> {
+        self.viewport = viewport;
+        self.restyle(viewport);
+        let cell = cell_size(viewport);
+        self.build(cell);
         let laid_key = self.layout_key(viewport);
         // The revealed target stays relevant until the window moves on after showing it.
         if let Some(revealed) = self.revealed.as_mut() {
@@ -1827,6 +1834,7 @@ impl NativePage {
             texts: std::cell::OnceCell::new(),
         });
         self.laid_key = Some(laid_key);
+        self.geometry_key = Some(laid_key);
         self.scroll_dirty = false;
         Ok(snapshot)
     }
@@ -1965,6 +1973,14 @@ impl NativePage {
             .filter(|title| !title.is_empty())
     }
 
+    /// Whether anything came in, or changed, that the styles do not show yet.
+    fn has_news(&self) -> bool {
+        (!self.is_held && self.parser.as_ref().is_some_and(PausingParser::has_news))
+            || self.styles.has_arrivals(&self.assets)
+            || self.images.has_arrivals(&self.assets)
+            || self.native.dom.has_pending_invalidations()
+    }
+
     /// Lay out again if the document changed since the latest layout.
     fn ensure_layout(&mut self) {
         // Skipped contents are relevant to whole-document queries (find in page, focus
@@ -1987,8 +2003,8 @@ impl NativePage {
     /// Run `query` on the script geometry layout of the latest layout's state, laying it
     /// out first when the document changed.
     fn with_geometry<R>(&self, query: impl FnOnce(&FragmentTree) -> R) -> Option<R> {
-        let (version, generation, images, viewport) = self.laid_key?;
-        let key = (version, generation, images, viewport);
+        let key = self.geometry_key?;
+        let viewport = key.3;
         let mut geometry = self.geometry.borrow_mut();
         if let Some(g) = geometry.as_mut()
             && g.key == key
@@ -2800,7 +2816,9 @@ impl NativePage {
             let length = |tree: &FragmentTree| used_length(tree, id, &lower, border_box);
             match layout {
                 Layout::ForScripts => {
-                    self.ensure_layout();
+                    if self.prepare_geometry(self.viewport).is_err() {
+                        return None;
+                    }
                     self.with_geometry(length).flatten()
                 }
                 Layout::Shown => self.laid.as_ref().and_then(|laid| length(&laid.tree)),
@@ -2809,6 +2827,14 @@ impl NativePage {
             None
         };
         self.styles.property(&style, property, used)
+    }
+}
+
+/// The size of a cell of `viewport` in CSS px.
+fn cell_size(viewport: Viewport) -> CellSize {
+    CellSize {
+        width: f32::from(viewport.cell_px.width.max(1)),
+        height: f32::from(viewport.cell_px.height.max(1)),
     }
 }
 
@@ -2849,6 +2875,29 @@ fn used_length(
 impl LayoutEngine for NativePage {
     fn layout(&mut self, viewport: Viewport) -> Result<LayoutSnapshot, HtmlError> {
         self.relayout(viewport)
+    }
+
+    fn prepare_geometry(&mut self, viewport: Viewport) -> Result<bool, HtmlError> {
+        if !self.needs_layout() {
+            return Ok(false);
+        }
+        // Frames get their sizes from the layout that is shown, and offsets of scroll
+        // containers their bounds.
+        if !self.frames.is_empty() || !self.scroll.containers.is_empty() {
+            self.relayout(viewport)?;
+            return Ok(true);
+        }
+        if self.has_news() || self.geometry_key != Some(self.layout_key(viewport)) {
+            self.viewport = viewport;
+            self.restyle(viewport);
+            self.build(cell_size(viewport));
+            let document = self.native.dom.document();
+            self.native.dom.clear_layout_dirty(document);
+            self.geometry_key = Some(self.layout_key(viewport));
+            // The layout that is shown is made when the page is next shown.
+            self.progress.stale = true;
+        }
+        Ok(false)
     }
 
     fn node_rect(&self, node: NodeId) -> Option<CellRect> {
@@ -3170,10 +3219,7 @@ impl LayoutEngine for NativePage {
     fn needs_layout(&self) -> bool {
         self.progress.pending
             || self.progress.stale
-            || (!self.is_held && self.parser.as_ref().is_some_and(PausingParser::has_news))
-            || self.styles.has_arrivals(&self.assets)
-            || self.images.has_arrivals(&self.assets)
-            || self.native.dom.has_pending_invalidations()
+            || self.has_news()
             || self.frames_need(|page| page.needs_layout())
             || self
                 .laid_key
@@ -4930,5 +4976,80 @@ mod tests {
             "best of 12: parse {:?} restyle {:?} boxes+layout+paint {:?}; {stats:?}",
             best[0], best[1], best[2]
         );
+    }
+
+    /// Scripts are told the same sizes, and the page shows the same afterwards, whether
+    /// the whole page is laid out for each question or only what scripts ask about.
+    #[test]
+    fn geometry_for_scripts_needs_no_layout_of_the_page() {
+        const SOURCE: &str = "<style>.a{width:50%;float:left}.b{display:none}\
+            .c{display:flex;gap:4px}.d::before{content:'made '}.e{overflow:auto;height:20px}\
+            </style><div id=root><p>one</p><div><span>two</span> and more</div></div>";
+        let mut seed = 7_u32;
+        let mut random = |below: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) as usize % below
+        };
+        let viewport = Viewport::new(80, 24);
+        let mut pages: Vec<NativePage> = (0..2).map(|_| page(SOURCE)).collect();
+        let root = pages[0].element_by_id("root").expect("root");
+        let mut nodes = vec![root];
+        for step in 0..400 {
+            let at = nodes[random(nodes.len())];
+            let (kind, value) = (random(7), random(6));
+            let class = ["a", "b", "c", "d", "e", "a c"][value];
+            let mut made = None;
+            for page in &mut pages {
+                match kind {
+                    0 => page.set_attribute(at, "class", class).expect("class"),
+                    1 => {
+                        let style = format!("width:{}px;font-size:{}px", value * 30, 10 + value);
+                        page.set_attribute(at, "style", &style).expect("style");
+                    }
+                    2 if at != root && nodes.len() > 8 => {
+                        page.remove(at).expect("removed");
+                    }
+                    3 => {
+                        let style = page.create_element("style");
+                        let rule = format!("div{{padding:{value}px}}");
+                        page.set_text_content(style, &rule).expect("rule");
+                        page.insert_before(root, style, None).expect("inserted");
+                    }
+                    _ => {
+                        let new = page.create_element(["div", "p", "span"][value % 3]);
+                        let text = page.create_text("some words that wrap");
+                        page.insert_before(new, text, None).expect("text");
+                        page.insert_before(at, new, None).expect("inserted");
+                        made = Some(new);
+                    }
+                }
+            }
+            nodes.extend(made);
+            nodes.retain(|&node| pages[0].is_connected(node));
+            let [only_asked, laid_out] = pages.as_mut_slice() else {
+                panic!("two pages");
+            };
+            assert!(!only_asked.prepare_geometry(viewport).expect("prepared"));
+            laid_out.layout(viewport).expect("laid out");
+            for &node in &nodes {
+                let what = |page: &NativePage| {
+                    (
+                        page.node_rect_px(node),
+                        page.scroll_metrics_px(node),
+                        page.client_metrics_px(node),
+                    )
+                };
+                assert_eq!(what(only_asked), what(laid_out), "step {step}, {node:?}");
+            }
+            if random(5) == 0 {
+                assert!(only_asked.needs_layout(), "step {step}");
+                let show = |page: &mut NativePage| {
+                    let shown = page.layout(viewport).expect("laid out");
+                    assert!(!page.needs_layout());
+                    format!("{shown:?}")
+                };
+                assert!(show(only_asked) == show(laid_out), "step {step}");
+            }
+        }
     }
 }

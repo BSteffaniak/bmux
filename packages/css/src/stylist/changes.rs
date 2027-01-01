@@ -259,11 +259,14 @@ impl Stylist {
             if is_reached {
                 out.push((element.opaque_id(), list));
             }
-            push_hashes(&mut bloom, &element, true);
             let mut children = Vec::new();
             element.style_children(&mut children);
-            stack.push(Frame::Exit(element));
-            stack.extend(children.into_iter().map(Frame::Enter));
+            // (Nobody asks for the ancestors of what is in an element without children.)
+            if !children.is_empty() {
+                push_hashes(&mut bloom, &element, true);
+                stack.push(Frame::Exit(element));
+                stack.extend(children.into_iter().map(Frame::Enter));
+            }
         }
         out
     }
