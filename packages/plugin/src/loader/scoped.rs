@@ -888,6 +888,23 @@ struct ExecutionState {
     destroyed: bool,
     retained: Option<Arc<LoadedExecution>>,
 }
+/// What `operation` calls, in the words of a log line.
+fn operation_label(operation: &NativeOperation) -> String {
+    match operation {
+        NativeOperation::Activate(_) => "activation".into(),
+        NativeOperation::Deactivate(_) => "deactivation".into(),
+        NativeOperation::Registrations => "registrations".into(),
+        NativeOperation::Command { context, .. } => format!("command '{}'", context.command),
+        NativeOperation::Invoke { context, .. } | NativeOperation::Streaming { context, .. } => {
+            format!(
+                "service '{}/{}'",
+                context.request.service.interface_id, context.request.operation
+            )
+        }
+        NativeOperation::Event(event) => format!("event '{}'", event.kind),
+        NativeOperation::Extension { contract, .. } => format!("extension '{contract}'"),
+    }
+}
 struct CallStart {
     future: Option<PluginFuture<'static, NativeOutcome>>,
     cancellation: ServiceCancellation,
@@ -900,6 +917,8 @@ struct CallStart {
     table: Option<ports::InvocationTable>,
 }
 struct Call {
+    /// What was called, for the reports that name it.
+    label: String,
     state: Mutex<CallState>,
     cancellation: ServiceCancellation,
     invocation: Option<InvocationScope>,
@@ -2424,18 +2443,24 @@ impl LoadedExecution {
                 .cloned()
                 .collect::<Vec<_>>();
             let mut outstanding = false;
+            let mut lost = false;
             for call in calls {
-                if !matches!(&*call.state.lock().map_err(|_| failure("operation state poisoned"))?,
-                    CallState::Ready(outcome) if call.lifecycle.is_some() && !matches!(outcome, NativeOutcome::Unit))
+                match &*call
+                    .state
+                    .lock()
+                    .map_err(|_| failure("operation state poisoned"))?
                 {
-                    outstanding = true;
-                    break;
+                    CallState::Ready(outcome)
+                        if call.lifecycle.is_some() && !matches!(outcome, NativeOutcome::Unit) => {}
+                    // Nobody can collect it (see `settled`): waiting is in vain.
+                    CallState::Failed(_) => lost = true,
+                    _ => outstanding = true,
                 }
             }
-            if !outstanding {
+            if !outstanding && !lost {
                 break;
             }
-            if switchy_async::time::Instant::now() >= deadline {
+            if lost || switchy_async::time::Instant::now() >= deadline {
                 return Err(failure(format!(
                     "acknowledge outstanding outcomes before deactivation: {}",
                     self.outstanding_calls()?
@@ -2475,7 +2500,8 @@ impl LoadedExecution {
                 Some(false) => "deactivation",
             };
             described.push(format!(
-                "call {id} {kind} {outcome}{}{}",
+                "call {id} ({}) {kind} {outcome}{}{}",
+                call.label,
                 if call.acknowledging.load(Ordering::Acquire) {
                     ", acknowledging"
                 } else {
@@ -2970,6 +2996,27 @@ impl LoadedExecution {
         Ok(id)
     }
 
+    /// Forget `call`, whose start failed, if the activation closed since it
+    /// was admitted and the host refused the guest its ports for that: nothing
+    /// began, and it is a call that came too late, as one refused on admission.
+    /// Kept as a failed operation, which nobody can acknowledge, it would hold
+    /// deactivation back.
+    fn withdraw_overtaken(&self, id: u64, call: &Call) -> Result<bool> {
+        let Some(table) = call.ports.as_ref().filter(|_| call.lifecycle.is_none()) else {
+            return Ok(false);
+        };
+        if !ports::HostPorts::refused(table)? {
+            return Ok(false);
+        }
+        ports::HostPorts::retire(table)?;
+        self.state
+            .lock()
+            .map_err(|_| failure("execution state poisoned"))?
+            .calls
+            .remove(&id);
+        Ok(true)
+    }
+
     fn insert_call(&self, start: CallStart) -> Result<u64> {
         let CallStart {
             future,
@@ -2995,6 +3042,7 @@ impl LoadedExecution {
             ports::HostPorts::bind_registration(table, registration)?;
         }
         let call = Arc::new(Call {
+            label: operation.as_ref().map_or_else(String::new, operation_label),
             state: Mutex::new(CallState::Pending { future, admission }),
             cancellation,
             invocation,
@@ -3055,6 +3103,9 @@ impl LoadedExecution {
                     })
                 });
             if let Err(error) = result {
+                if self.withdraw_overtaken(id, &call)? {
+                    return Err(scope_error(bmux_plugin_runtime::ScopeError::Closed));
+                }
                 // Never retry a possibly admitted mutation with a fresh identity.
                 *call
                     .state

@@ -1030,6 +1030,9 @@ async fn run_server_start_inner(
     let loaded_plugins = live_plugins.snapshot();
     dispatch_stopping_event(&loaded_plugins).await;
     switchy_log::info!("shutdown plugin teardown started");
+    // The run ended with what the lifecycle participants saved, or failed.
+    let saved = run_result.is_ok();
+    bmux_plugin_runtime::begin_shutdown();
     let shutdown_result = Box::pin(deactivate_loaded_plugins(
         &loaded_plugins,
         &loaded_plugins,
@@ -1039,6 +1042,10 @@ async fn run_server_start_inner(
         &server.shutdown_progress(),
     ))
     .await;
+    if shutdown_result.is_err() {
+        // Reported here; the runtime's release need not wait for it again.
+        bmux_plugin_runtime::give_up_shutdown();
+    }
     let result = match (run_result, shutdown_result) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
@@ -1050,6 +1057,7 @@ async fn run_server_start_inner(
         "pid": server_identity.pid,
         "started_at_epoch_ms": server_identity.started_at_epoch_ms,
         "error": result.as_ref().err().map(|error| format!("{error:#}")),
+        "saved": saved,
     });
     let receipt_path = paths.runtime_dir.join("shutdown-result.json");
     bmux_plugin::filesystem::replace(&receipt_path, &serde_json::to_vec(&receipt)?)?;
@@ -1063,9 +1071,20 @@ async fn run_server_start_inner(
     {
         switchy_log::warn!(%error, "shutdown progress publication failed");
     }
-    switchy_log::info!(error = ?result.as_ref().err(), "shutdown completed");
-    result?;
-    Ok(0)
+    match result {
+        Err(error) if saved => {
+            // Nothing is lost and the server is gone, so this is a stop that
+            // worked: a service manager told otherwise would start it again.
+            switchy_log::error!(
+                "shutdown completed with everything saved, but a plugin could not be cleaned up: {error:#}"
+            );
+            Ok(0)
+        }
+        result => {
+            switchy_log::info!(error = ?result.as_ref().err(), "shutdown completed");
+            result.map(|()| 0)
+        }
+    }
 }
 
 fn build_daemon_process_command(

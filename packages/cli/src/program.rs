@@ -65,7 +65,10 @@ pub fn main() -> u8 {
     // No simulated program loads a library.
     #[cfg(not(feature = "simulator"))]
     bmux_plugin::remove_private_plugin_images();
-    if let Err(error) = stopped {
+    // A plugin the stop already reported as left behind is not told twice.
+    if let Err(error) = stopped
+        && !bmux_plugin_runtime::shutdown_given_up()
+    {
         // Bounded: retained owners are named and abandoned (never unloaded);
         // the process exits non-zero instead of hanging.
         switchy_process::eprintln!("bmux primary runtime shutdown failed: {error}");

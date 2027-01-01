@@ -16,9 +16,12 @@ and waiting diagnostics do not extend the wait. The last known step is included
 on inactivity timeout. Older servers without progress retain a bounded wait.
 Graceful completion requires an instance-matching cleanup record; an older
 server
-without that record is reported as stopped with cleanup unverified. Cleanup
-errors
-are failures, not successful stops. An unavailable endpoint never authorizes
+without that record is reported as stopped with cleanup unverified. A
+stop that could not save everything fails, and so does the server's exit: a
+service manager that restarts a failed service then starts the server again. One
+that saved everything but left a plugin behind is a stop that worked; it names
+the plugin. After the save the server gives its plugins 10 seconds in all to
+clean up (`BMUX_TEARDOWN_TIMEOUT_SECS` sets another limit). An unavailable endpoint never authorizes
 killing
 a numeric PID: a timed-out stop leaves cleanup ownership intact and directs you
 to

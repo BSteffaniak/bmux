@@ -276,7 +276,10 @@ async fn a_killed_server_finds_each_change_the_debounce_saved() {
 /// nothing, so only the shutdown's final save can hold it.
 async fn signals_save(label: &str, before: &[i32], last: i32) {
     let mut env = server(label, "debounce-ms = 60000");
-    env.start();
+    // These tests may run as a script's background job, which ignores `SIGINT`
+    // and hands that on; the server would rightly go on ignoring it (see
+    // `an_ignored_sigint_does_not_stop_the_server`).
+    env.start_with(|command| on_sigint(command, libc::SIG_DFL));
     let mut client = connect(&env).await;
     let (_, tab) = create_tab(&mut client).await;
     rename(&mut client, tab, "renamed").await;
@@ -320,15 +323,7 @@ async fn sigterm_followed_by_sighup_saves_a_rename() {
 #[switchy_async::test]
 async fn an_ignored_sigint_does_not_stop_the_server() {
     let mut env = server("saved-no-sigint", "debounce-ms = 60000");
-    env.start_with(|command| {
-        // SAFETY: `signal` is async-signal-safe.
-        unsafe {
-            command.pre_exec(|| {
-                libc::signal(libc::SIGINT, libc::SIG_IGN);
-                Ok(())
-            });
-        }
-    });
+    env.start_with(|command| on_sigint(command, libc::SIG_IGN));
     signal(env.server_pid().expect("a started server"), libc::SIGINT);
     // Were this the second signal, it would end the server at once.
     let status = env.end_with(libc::SIGTERM);
@@ -339,6 +334,17 @@ async fn an_ignored_sigint_does_not_stop_the_server() {
     );
     env.start();
     env.finish();
+}
+
+/// What `command` starts with for `SIGINT`: `libc::SIG_DFL` or `libc::SIG_IGN`.
+fn on_sigint(command: &mut std::process::Command, disposition: libc::sighandler_t) {
+    // SAFETY: `signal` is async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            libc::signal(libc::SIGINT, disposition);
+            Ok(())
+        });
+    }
 }
 
 fn signal(pid: u32, signal: i32) {

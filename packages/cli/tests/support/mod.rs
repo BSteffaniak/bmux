@@ -560,6 +560,17 @@ impl ServerEnv {
         let deadline = Instant::now() + SERVER_STOP_TIMEOUT;
         loop {
             if child.try_wait().expect("inspect stopping server").is_some() {
+                // A plugin left behind fails no stop, but it is a fault here.
+                let receipt: serde_json::Value = serde_json::from_slice(
+                    &std::fs::read(self.runtime_dir.join("shutdown-result.json"))
+                        .expect("read the shutdown record"),
+                )
+                .expect("a shutdown record");
+                assert!(
+                    receipt["error"].is_null(),
+                    "the server left something behind: {receipt}; root={}",
+                    self.root().display()
+                );
                 return;
             }
             if Instant::now() >= deadline {

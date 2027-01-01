@@ -15,7 +15,7 @@ use std::{any::Any, collections::BTreeMap, future::Future, panic::Location, time
 use switchy_async::sync::watch;
 use switchy_thread::sync::{
     Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 mod holders;
@@ -77,15 +77,74 @@ pub const TEARDOWN_TIMEOUT_ENV: &str = "BMUX_TEARDOWN_TIMEOUT_SECS";
 /// Grace after aborting remaining tasks at a teardown deadline.
 const ABORT_GRACE: Duration = Duration::from_millis(250);
 
+/// How long a process that saved everything still waits for its plugins to end
+/// cleanly, in all: their teardown and the runtime's release share it.
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(10);
+/// What is left to a wait that starts with [`SHUTDOWN_LIMIT`] used up, such as
+/// the teardown of the plugins behind the one that used it.
+const SHUTDOWN_REST: Duration = Duration::from_secs(1);
+
 /// Host teardown bound: [`TEARDOWN_TIMEOUT_ENV`] seconds when set to a positive
-/// integer, otherwise [`DEFAULT_TEARDOWN_TIMEOUT`].
+/// integer, otherwise [`DEFAULT_TEARDOWN_TIMEOUT`]. A process that ends keeps
+/// one bound for all its waits instead (see [`begin_shutdown`]).
 #[must_use]
 pub fn teardown_timeout() -> Duration {
+    let ends = *shutdown_ends()
+        .lock()
+        .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner);
+    ends.map_or_else(
+        || configured_teardown_timeout().unwrap_or(DEFAULT_TEARDOWN_TIMEOUT),
+        |ends| {
+            ends.saturating_duration_since(switchy_time::instant_now())
+                .max(SHUTDOWN_REST)
+        },
+    )
+}
+
+fn configured_teardown_timeout() -> Option<Duration> {
     switchy_env::var(TEARDOWN_TIMEOUT_ENV)
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|secs| *secs > 0)
-        .map_or(DEFAULT_TEARDOWN_TIMEOUT, Duration::from_secs)
+        .map(Duration::from_secs)
+}
+
+/// When this process stops waiting for its plugins, once it ends.
+// simulation-safe: the type only: switchy_time tells the time
+fn shutdown_ends() -> Shared<Mutex<Option<std::time::Instant>>> {
+    // simulation-safe: one per run
+    static ENDS: RunShared<Mutex<Option<std::time::Instant>>> = RunShared::new(Mutex::default);
+    ENDS.get()
+}
+
+/// This process ends, and everything there was to save is saved: from now on
+/// every teardown wait shares one bound, [`TEARDOWN_TIMEOUT_ENV`] or ten
+/// seconds, instead of each taking its own.
+pub fn begin_shutdown() {
+    set_shutdown_ends(configured_teardown_timeout().unwrap_or(SHUTDOWN_LIMIT));
+}
+
+/// The teardown ended with a plugin that cannot be cleaned up any more, and
+/// that was reported: what is left does not wait for it again.
+pub fn give_up_shutdown() {
+    set_shutdown_ends(Duration::ZERO);
+    GIVEN_UP.get().store(true, Ordering::Release);
+}
+
+/// Whether the shutdown gave up on a plugin (see [`give_up_shutdown`]).
+#[must_use]
+pub fn shutdown_given_up() -> bool {
+    GIVEN_UP.get().load(Ordering::Acquire)
+}
+
+// simulation-safe: one per run
+static GIVEN_UP: RunShared<AtomicBool> = RunShared::new(AtomicBool::default);
+
+fn set_shutdown_ends(within: Duration) {
+    *shutdown_ends()
+        .lock()
+        .unwrap_or_else(switchy_thread::sync::PoisonError::into_inner) =
+        Some(switchy_time::instant_now() + within);
 }
 
 /// Deadline `teardown_timeout()` from now on the tokio clock.

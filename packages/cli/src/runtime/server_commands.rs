@@ -380,11 +380,17 @@ struct ShutdownReceipt {
     pid: u32,
     started_at_epoch_ms: u64,
     error: Option<String>,
+    /// Whether everything was saved, whatever `error` says. Servers from
+    /// before this was recorded do not tell.
+    #[serde(default)]
+    saved: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum CleanupProof {
     Complete,
+    /// Everything was saved; a plugin's own cleanup failed.
+    Saved(String),
     Failed(String),
     Unavailable,
 }
@@ -402,7 +408,11 @@ fn cleanup_proof(
                 .error
                 .as_ref()
                 .map_or(CleanupProof::Complete, |error| {
-                    CleanupProof::Failed(error.clone())
+                    if receipt.saved {
+                        CleanupProof::Saved(error.clone())
+                    } else {
+                        CleanupProof::Failed(error.clone())
+                    }
                 })
         }
         _ => CleanupProof::Unavailable,
@@ -432,7 +442,7 @@ fn report_previous_shutdown(receipt: &ShutdownReceipt) -> Result<u8> {
         receipt.pid,
         receipt.started_at_epoch_ms
     );
-    if let Some(error) = &receipt.error {
+    if let Some(error) = receipt.error.as_ref().filter(|_| !receipt.saved) {
         bmux_error::bail!("last recorded shutdown cleanup failed: {error}");
     }
     switchy_process::println!(
@@ -445,6 +455,12 @@ fn report_local_stop(proof: CleanupProof) -> Result<u8> {
     match proof {
         CleanupProof::Complete => {
             switchy_process::println!("bmux server stopped; cleanup completed");
+        }
+        CleanupProof::Saved(error) => {
+            switchy_process::println!("bmux server stopped; everything was saved");
+            switchy_process::eprintln!(
+                "A plugin did not clean up after itself, which loses nothing: {error}"
+            );
         }
         CleanupProof::Failed(error) => {
             bmux_error::bail!("bmux server exited, but cleanup failed: {error}")

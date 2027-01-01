@@ -26,6 +26,7 @@ fn completion_requires_both_identity_fields() {
             pid,
             started_at_epoch_ms,
             error: None,
+            saved: false,
         };
         assert_eq!(cleanup_proof(Some(&metadata), Some(&receipt)), expected);
     }
@@ -37,6 +38,7 @@ fn missing_legacy_record_or_metadata_never_proves_cleanup() {
         pid: 42,
         started_at_epoch_ms: 100,
         error: None,
+        saved: false,
     };
     assert_eq!(
         cleanup_proof(Some(&metadata()), None),
@@ -56,6 +58,7 @@ fn cleanup_failure_is_not_reported_as_success() {
         pid: 42,
         started_at_epoch_ms: 100,
         error: Some("owned cleanup failed".into()),
+        saved: false,
     };
     let proof = cleanup_proof(Some(&metadata()), Some(&receipt));
     assert_eq!(proof, CleanupProof::Failed("owned cleanup failed".into()));
@@ -67,12 +70,27 @@ fn cleanup_failure_is_not_reported_as_success() {
     );
 }
 
+/// Everything was saved and the server is gone: the stop did what was asked,
+/// and what a plugin left behind is only told.
+#[test]
+fn a_plugin_left_behind_after_everything_was_saved_is_no_failed_stop() {
+    let receipt: ShutdownReceipt = serde_json::from_slice(
+        br#"{"pid":42,"started_at_epoch_ms":100,"error":"plugin left behind","saved":true}"#,
+    )
+    .unwrap();
+    let proof = cleanup_proof(Some(&metadata()), Some(&receipt));
+    assert_eq!(proof, CleanupProof::Saved("plugin left behind".into()));
+    assert_eq!(report_local_stop(proof).unwrap(), 0);
+    assert_eq!(report_previous_shutdown(&receipt).unwrap(), 0);
+}
+
 #[test]
 fn stale_failure_does_not_contaminate_another_generation() {
     let receipt = ShutdownReceipt {
         pid: 42,
         started_at_epoch_ms: 99,
         error: Some("previous generation".into()),
+        saved: false,
     };
     assert_eq!(
         cleanup_proof(Some(&metadata()), Some(&receipt)),
@@ -206,6 +224,7 @@ fn historical_shutdown_failures_remain_failures() {
         pid: 42,
         started_at_epoch_ms: 99,
         error: Some("capture failed".into()),
+        saved: false,
     };
     assert!(
         report_previous_shutdown(&receipt)

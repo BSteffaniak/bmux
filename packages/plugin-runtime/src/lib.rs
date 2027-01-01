@@ -16,8 +16,8 @@ pub use identity::{
 pub use scope::{
     ActivationScope, AdmissionGuard, CallbackAdmission, CallbackCapability, HolderKind, HolderSite,
     InstanceScope, InvocationScope, LifecycleInvocationKind, LifecycleState, OutstandingHolder,
-    OutstandingHolders, ScopeChanges, ScopeError, ScopeKey, teardown_deadline, teardown_timeout,
-    unfinished_instances,
+    OutstandingHolders, ScopeChanges, ScopeError, ScopeKey, begin_shutdown, give_up_shutdown,
+    shutdown_given_up, teardown_deadline, teardown_timeout, unfinished_instances,
 };
 pub mod shutdown;
 pub mod shutdown_progress;

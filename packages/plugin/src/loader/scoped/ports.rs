@@ -69,6 +69,9 @@ pub(super) struct HostPorts {
     activation: Option<bmux_plugin_runtime::ActivationScope>,
     activation_host: Option<bmux_plugin_sdk::PluginHostServices>,
     native_v3: switchy_thread::sync::atomic::AtomicBool,
+    /// The guest asked for these ports when their scope had closed: it never
+    /// got them.
+    refused: switchy_thread::sync::atomic::AtomicBool,
     /// The guest declared [`abi::CAP_STREAM_FRAME_BYTES_V1`]: its version 3
     /// tables select it, and their `emit_event` bytes are a frame of this
     /// invocation.
@@ -109,6 +112,7 @@ impl HostPorts {
             activation: None,
             activation_host: None,
             native_v3: switchy_thread::sync::atomic::AtomicBool::new(false),
+            refused: switchy_thread::sync::atomic::AtomicBool::new(false),
             frame_bytes: None,
             stream_credit: false,
             invocation,
@@ -423,6 +427,11 @@ impl HostPorts {
             .map_err(|_| failure("registration port poisoned"))? = registration;
         Ok(())
     }
+    /// Whether the guest was refused these ports because their scope had
+    /// closed. A start that failed then began nothing in the guest.
+    pub(super) fn refused(table: &NativeInvocationPorts) -> Result<bool> {
+        Ok(lookup(table.handle)?.refused.load(Ordering::Acquire))
+    }
     pub(super) fn retire(table: &NativeInvocationPorts) -> Result<()> {
         let port = lookup(table.handle)?;
         let mut state = port
@@ -503,9 +512,19 @@ fn guarded(work: impl FnOnce() -> Result<()>) -> AbiStatus {
     }
 }
 unsafe extern "C" fn retain(handle: u64) -> AbiStatus {
-    guarded(|| {
+    let mut code = abi::OK;
+    let result = guarded(|| {
         let port = lookup(handle)?;
-        let _admission = port.invocation.try_admit().map_err(scope_error)?;
+        let _admission = match port.invocation.try_admit() {
+            Ok(admission) => admission,
+            Err(bmux_plugin_runtime::ScopeError::Closed) => {
+                // The activation closed while the call was starting.
+                port.refused.store(true, Ordering::Release);
+                code = abi::FAILED;
+                return Ok(());
+            }
+            Err(error) => return Err(scope_error(error)),
+        };
         let mut state = port
             .state
             .lock()
@@ -516,7 +535,8 @@ unsafe extern "C" fn retain(handle: u64) -> AbiStatus {
         state.retained = true;
         drop(state);
         Ok(())
-    })
+    });
+    if result == abi::OK { code } else { result }
 }
 unsafe extern "C" fn release(handle: u64) -> AbiStatus {
     guarded(|| {

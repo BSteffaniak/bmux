@@ -162,6 +162,13 @@ mod native {
     unsafe extern "C" fn start(id: u64, op: u64, input: *const u8, len: usize) -> i32 {
         abi::ffi_guard(|| unsafe { adapter().start(id, op, input, len) })
     }
+    type BeforeStart = Box<dyn FnOnce() -> Option<i32>>;
+    thread_local! {
+        /// What happens on this thread just before its next start reaches the
+        /// guest; the start fails with the status it returns, if any.
+        pub(super) static BEFORE_START: std::cell::Cell<Option<BeforeStart>> =
+            const { std::cell::Cell::new(None) };
+    }
     unsafe extern "C" fn start_scoped(
         id: u64,
         op: u64,
@@ -169,6 +176,9 @@ mod native {
         len: usize,
         ports: *const abi::NativeInvocationPorts,
     ) -> i32 {
+        if let Some(status) = BEFORE_START.take().and_then(|before| before()) {
+            return status;
+        }
         abi::ffi_guard(|| unsafe { adapter().start_scoped(id, op, input, len, ports) })
     }
     unsafe extern "C" fn read(id: u64, op: u64, out: *mut u8, cap: usize, len: *mut usize) -> i32 {
@@ -456,6 +466,59 @@ async fn observer_racing_a_poll_is_woken_when_the_slot_is_released() {
     retire_static(execution).await;
 }
 
+/// A call that was admitted just before its plugin began to stop, and reaches
+/// the guest just after, came too late: nothing of it is left behind that
+/// deactivation would wait for.
+///
+/// Before, it stayed as a failed operation that nobody could acknowledge:
+/// deactivation waited its whole limit for it, then failed.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_overtaken_by_the_stop_does_not_hold_it_back() {
+    let artifact = load(&native::WAKE).unwrap();
+    let execution = selected_execution(&artifact, &Arc::new(Recorder::default()));
+    activate(&execution).await;
+    let stopping = Arc::clone(&execution);
+    native::BEFORE_START.set(Some(Box::new(move || {
+        stopping.cancel_background_tasks().unwrap();
+        None
+    })));
+    let refused = start_extension(&execution, "delayed")
+        .1
+        .expect_err("the call came too late");
+    assert!(refused.to_string().contains("scope is closed"), "{refused}");
+    let started = Instant::now();
+    execution.drain_background_tasks().await.unwrap();
+    retire(execution).await;
+    assert!(
+        started.elapsed() < bmux_plugin_runtime::teardown_timeout() / 2,
+        "the stop took {:?}",
+        started.elapsed()
+    );
+}
+
+/// An operation the guest failed to start stays as evidence, which nobody can
+/// acknowledge: deactivation says so, and what was called, without waiting.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_nobody_can_collect_is_named_at_once() {
+    let artifact = load(&native::WAKE).unwrap();
+    let execution = selected_execution(&artifact, &Arc::new(Recorder::default()));
+    activate(&execution).await;
+    native::BEFORE_START.set(Some(Box::new(|| Some(abi::FAILED))));
+    start_extension(&execution, "refused").1.unwrap_err();
+    let started = Instant::now();
+    let error = execution
+        .begin_deactivation(lifecycle_context())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("extension 'refused'"), "{error}");
+    assert!(
+        started.elapsed() < bmux_plugin_runtime::teardown_timeout() / 2,
+        "deactivation took {:?}",
+        started.elapsed()
+    );
+}
+
 /// Start `contract` on a native execution under a root callback binding, so
 /// the guest projects the operation's callback authority.
 fn entered_extension(execution: &Arc<LoadedExecution>, contract: &str) -> u64 {
@@ -467,23 +530,39 @@ fn entered_extension_with_binding(
     execution: &Arc<LoadedExecution>,
     contract: &str,
 ) -> (u64, CallbackBinding) {
+    let (binding, id) = start_extension(execution, contract);
+    (id.unwrap(), binding)
+}
+
+/// [`entered_extension_with_binding`], for a start that may be refused; its
+/// scope is then given up, as every dispatcher does.
+fn start_extension(
+    execution: &Arc<LoadedExecution>,
+    contract: &str,
+) -> (CallbackBinding, Result<u64>) {
     let invocation = execution.begin_invocation_scope().unwrap();
     let binding = execution
-        .bind_root_callback(invocation, bmux_plugin_sdk::ServiceCancellation::new())
-        .unwrap();
-    let id = execution
-        .begin_with_callback_dispatch(
-            NativeOperation::Extension {
-                invocation_id: PluginInvocationId::new(),
-                contract: contract.into(),
-                payload: vec![],
-            },
-            binding.clone(),
-            None,
-            None,
+        .bind_root_callback(
+            invocation.clone(),
+            bmux_plugin_sdk::ServiceCancellation::new(),
         )
         .unwrap();
-    (id, binding)
+    let id = execution.begin_with_callback_dispatch(
+        NativeOperation::Extension {
+            invocation_id: PluginInvocationId::new(),
+            contract: contract.into(),
+            payload: vec![],
+        },
+        binding.clone(),
+        None,
+        None,
+    );
+    if id.is_err() {
+        invocation.close().unwrap();
+        // Fails while a failed operation still owns the scope.
+        let _ = invocation.finish();
+    }
+    (binding, id)
 }
 
 /// Observe one operation through its waker.
