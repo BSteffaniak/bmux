@@ -114,15 +114,26 @@ impl State {
         Ok(write.value())
     }
 
-    /// How values are shown on an output: in colors on a terminal that has some.
+    /// `process.stdout` or `process.stderr`.
+    pub fn output(&self, stream: Stream) -> Value {
+        let outputs = self.outputs.borrow();
+        let output = outputs.get(stream as usize);
+        output.map_or(Value::Undefined, |output| output.object.value())
+    }
+
+    /// How values are shown on an output: in colors on a terminal that has some, and wherever
+    /// `FORCE_COLOR` asks for them.
     pub fn shown_on(&self, rt: &mut Runtime, stream: Stream) -> JsResult<InspectOptions> {
         let mut options = self.shown_as();
-        if !options.colors && self.machine.is_terminal(number_of(stream)) {
+        if !options.colors {
             let process = rt.get_global("process")?;
             let key = rt.key("env");
             let environment = rt.get_v(&process, key)?;
             if matches!(environment, Value::Object(_)) {
-                options.colors = color_depth(rt, &environment)? > 2;
+                let key = rt.key("FORCE_COLOR");
+                let asks = self.machine.is_terminal(number_of(stream))
+                    || !matches!(rt.get_v(&environment, key)?, Value::Undefined);
+                options.colors = asks && color_depth(rt, &environment)? > 2;
             }
         }
         Ok(options)

@@ -22,7 +22,7 @@ whole run, and time for one turn. Every host needs a thread with
 - `console`: `log`, `info`, `debug`, `warn`, `error`, `trace`, `assert`, `dir`,
   `dirxml`, `table`, `group`, `groupCollapsed`, `groupEnd`, `count`,
   `countReset`, `time`, `timeLog`, `timeEnd`, `clear`, with Node's `%`
-  substitutions, and in colors on a terminal that has some.
+  substitutions, and in colors on a terminal that has some or as `FORCE_COLOR` says.
 - `setTimeout`, `setInterval`, `setImmediate` and their `clear` functions,
   `queueMicrotask`.
 - `performance`: `now`, `timeOrigin`, `mark`, `measure` and what asks for them and removes
@@ -193,8 +193,8 @@ What else differs from Node:
 - What a program puts in place of `process.stdout.write` or `stderr.write` gets
   what is printed, but only one argument. `table` has no colors. What is printed
   just after `stdout.end()` is not lost.
-- `Console`, `profile`, `profileEnd`, `timeStamp` and `createTask`, of which the last four only show
-  in a debugger, are there once a program asks for the module `console`.
+- `profile`, `profileEnd`, `timeStamp`, `context` and `createTask` only show something in a debugger,
+  which there is not. `Console`, `context` and `createTask` are accessors until they are first read.
 - A `Console` takes any object with `write` for a stream; Node wants `removeListener`, too.
 
 **`child_process`**

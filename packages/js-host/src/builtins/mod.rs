@@ -50,6 +50,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("buffer", include_str!("buffer.js")),
     ("child_process", include_str!("child_process.js")),
     ("console", include_str!("console.js")),
+    ("internal/consoles", include_str!("internal/consoles.js")),
     ("constants", include_str!("constants.js")),
     (
         "diagnostics_channel",

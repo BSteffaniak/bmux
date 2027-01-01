@@ -51,6 +51,11 @@ pub fn define(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
     rt.define_function(natives, "enterAsyncContext", 1, |rt, _, args| {
         Ok(rt.set_async_context(args.first().unwrap_or(&Value::Undefined)))
     });
+    let own = Rc::clone(state);
+    rt.define_function(natives, "console", 0, move |_, _, _| {
+        let console = own.global_console.borrow();
+        Ok(console.as_ref().map(Rooted::value).unwrap_or_default())
+    });
     for (name, value) in [
         ("version", env!("CARGO_PKG_VERSION")),
         ("unicode", bmux_js::UNICODE_VERSION),

@@ -1,0 +1,25 @@
+log,info,debug,warn,error,dir,time,timeEnd,timeLog,trace,assert,clear,count,countReset,group,groupEnd,table,dirxml,groupCollapsed,Console,profile,profileEnd,timeStamp,context,createTask
+{
+  value: [Function: log],
+  writable: true,
+  enumerable: true,
+  configurable: true
+} 25
+false
+true true false
+Console true false
+[ 'to own { a: 1 }\n' ] true
+5 undefined undefined undefined
+true true
+1 2 true
+{ plain: 1 }
+ { a: [32m'b'[39m } [ [33m1[39m, [1mnull[22m, [90mundefined[39m ]
+1 { a: [32m'b'[39m } [ [33m1[39m, [1mnull[22m, [90mundefined[39m ]
+true { a: [32m'b'[39m } [ [33m1[39m, [1mnull[22m, [90mundefined[39m ]
+2 { a: [32m'b'[39m } [ [33m1[39m, [1mnull[22m, [90mundefined[39m ]
+3 { a: [32m'b'[39m } [ [33m1[39m, [1mnull[22m, [90mundefined[39m ]
+0 { a: 'b' } [ 1, null, undefined ]
+false { a: 'b' } [ 1, null, undefined ]
+x { a: 'b' } [ 1, null, undefined ]
+1 { b: 2 } {"c":3} 4
+{ plain: 2 }

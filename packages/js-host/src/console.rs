@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use bmux_js::host::HostProperty;
 use bmux_js::inspect::ObjectView;
 use bmux_js::value::{PropertyKey, Throw};
 use bmux_js::{Gc, JsResult, Runtime, Value};
@@ -243,6 +244,15 @@ pub fn duration_text(duration: Duration) -> String {
     format!("{}ms", text.trim_end_matches('0').trim_end_matches('.'))
 }
 
+/// Warns about a use of the console that does nothing.
+fn warn(rt: &mut Runtime, message: &str) -> JsResult<()> {
+    let process = rt.get_global("process")?;
+    let key = rt.key("emitWarning");
+    let warn = rt.get_v(&process, key)?;
+    let message = rt.string_value(message);
+    rt.call(&warn, &process, &[message]).map(drop)
+}
+
 impl State {
     /// Prints `text` and a line feed, inside the current groups.
     fn print(&self, rt: &mut Runtime, stream: Stream, text: &str) -> JsResult<()> {
@@ -264,11 +274,6 @@ impl State {
         self.print(rt, stream, &text)
     }
 
-    /// Warns about a use of the console that does nothing.
-    fn warn(&self, rt: &mut Runtime, message: &str) -> JsResult<()> {
-        self.print(rt, Stream::Err, &format!("Warning: {message}"))
-    }
-
     fn timer_line(
         &self,
         rt: &mut Runtime,
@@ -279,7 +284,7 @@ impl State {
         let label = label(rt, args)?;
         let start = self.console.borrow().timers.get(&label).copied();
         let Some(start) = start else {
-            return self.warn(
+            return warn(
                 rt,
                 &format!("No such label '{label}' for console.{method}()"),
             );
@@ -297,17 +302,114 @@ impl State {
     }
 }
 
+/// The methods of the global `console` in the order of Node's.
+const METHODS: &[&str] = &[
+    "log",
+    "info",
+    "debug",
+    "warn",
+    "error",
+    "dir",
+    "time",
+    "timeEnd",
+    "timeLog",
+    "trace",
+    "assert",
+    "clear",
+    "count",
+    "countReset",
+    "group",
+    "groupEnd",
+    "table",
+    "dirxml",
+    "groupCollapsed",
+    "Console",
+    "profile",
+    "profileEnd",
+    "timeStamp",
+    "context",
+    "createTask",
+];
+
+/// Those that `builtins/internal/consoles.js` has for it when a script asks for one.
+const LATE: &[&str] = &["Console", "context", "createTask"];
+
+/// A property that a script sees in `for...in`, as all methods of Node's `console` are.
+fn method(rt: &mut Runtime, console: &Value, name: &str, value: Value) {
+    let property = HostProperty {
+        value: Some(value),
+        writable: true,
+        enumerable: true,
+        configurable: true,
+        ..HostProperty::default()
+    };
+    // A plain object: it cannot fail.
+    let _ = rt.define_host_property(console, name, property);
+}
+
+/// The properties that are made when a script asks for them, and the streams.
+fn install_late(rt: &mut Runtime, state: &Rc<State>, console: &Value) {
+    let accessor = |get: Value, set: Value, enumerable: bool| HostProperty {
+        get: Some(get),
+        set: Some(set),
+        enumerable,
+        configurable: true,
+        ..HostProperty::default()
+    };
+    for &name in LATE {
+        let own = Rc::clone(state);
+        let get = rt.create_function(&format!("get {name}"), 0, move |rt, this, _| {
+            let _this = rt.root_table().root(this.clone());
+            let late = own.builtin(rt, "internal/consoles")?;
+            let key = rt.key(name);
+            let value = rt.get_v(&late, key)?;
+            method(rt, this, name, value.clone());
+            Ok(value)
+        });
+        let set = rt.create_function(&format!("set {name}"), 1, move |rt, this, args| {
+            method(rt, this, name, args.first().cloned().unwrap_or_default());
+            Ok(Value::Undefined)
+        });
+        let _ = rt.define_host_property(console, name, accessor(get, set, true));
+    }
+    for (name, stream) in [("_stdout", Stream::Out), ("_stderr", Stream::Err)] {
+        let own = Rc::clone(state);
+        let get = rt.create_function("get", 0, move |_, _, _| Ok(own.output(stream)));
+        let set = rt.create_function("set", 1, move |rt, this, args| {
+            let value = args.first().cloned().unwrap_or_default();
+            let property = HostProperty {
+                value: Some(value),
+                writable: true,
+                configurable: true,
+                ..HostProperty::default()
+            };
+            rt.define_host_property(this, name, property)?;
+            Ok(Value::Undefined)
+        });
+        let _ = rt.define_host_property(console, name, accessor(get, set, false));
+    }
+}
+
 /// Defines the global `console`.
 #[allow(clippy::too_many_lines)] // One definition per method.
 pub fn install(rt: &mut Runtime, state: &Rc<State>) {
-    let console = rt.new_object();
+    let console = Value::Object(rt.new_object());
+    let _console = rt.root_table().root(console.clone());
+    for name in METHODS {
+        method(rt, &console, name, Value::Undefined);
+    }
     let define =
         |rt: &mut Runtime, name: &str, f: fn(&mut Runtime, &State, &[Value]) -> JsResult<()>| {
             let state = Rc::clone(state);
-            rt.define_function(console, name, 0, move |rt, _, args| {
+            let function = rt.create_function(name, 0, move |rt, _, args| {
                 f(rt, &state, args).map(|()| Value::Undefined)
             });
+            method(rt, &console, name, function);
         };
+    // Only for the debugger of Node.
+    for name in ["profile", "profileEnd", "timeStamp"] {
+        define(rt, name, |_, _, _| Ok(()));
+    }
     for name in ["log", "info", "debug", "dirxml"] {
         define(rt, name, |rt, state, args| state.log(rt, Stream::Out, args));
     }
@@ -371,14 +473,14 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>) {
         if known {
             return Ok(());
         }
-        state.warn(rt, &format!("Count for '{label}' does not exist"))
+        warn(rt, &format!("Count for '{label}' does not exist"))
     });
     define(rt, "time", |rt, state, args| {
         let label = label(rt, args)?;
         let now = state.machine.elapsed();
         let known = state.console.borrow().timers.contains_key(&label);
         if known {
-            return state.warn(
+            return warn(
                 rt,
                 &format!("Label '{label}' already exists for console.time()"),
             );
@@ -427,10 +529,11 @@ pub fn install(rt: &mut Runtime, state: &Rc<State>) {
         };
         state.print(rt, Stream::Out, &text)
     });
-    let console = Value::Object(console);
+    install_late(rt, state, &console);
     let name = rt.string_value("console");
     let tag = Value::Symbol(bmux_js::atoms::symbols::TO_STRING_TAG);
     let _ = rt.define_hidden(&console, &tag, name);
+    *state.global_console.borrow_mut() = Some(rt.root_table().root(console.clone()));
     rt.set_global("console", console);
 }
 

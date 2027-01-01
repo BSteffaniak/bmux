@@ -181,6 +181,8 @@ pub struct State {
     pub current: RefCell<PathBuf>,
     pub resolver: Resolver<ModuleFiles>,
     pub console: RefCell<Console>,
+    /// The object that the global `console` is from the start.
+    pub global_console: RefCell<Option<Rooted>>,
     pub timers: RefCell<Timers>,
     /// What timer objects are made of, once there is one.
     pub timer_shapes: RefCell<Option<Shapes>>,
@@ -484,6 +486,7 @@ impl Host {
             directory: options.directory.clone(),
             current: RefCell::new(options.directory.clone()),
             console: RefCell::default(),
+            global_console: RefCell::default(),
             timers: RefCell::default(),
             timer_shapes: RefCell::default(),
             ticks: RefCell::default(),
