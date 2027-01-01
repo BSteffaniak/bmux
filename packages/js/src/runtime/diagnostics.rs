@@ -658,10 +658,10 @@ mod tests {
             random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             let text = ["\n", "\r", "\r\n", "\u{2029}", "é", "\u{1F600}"];
             source.push_str(&"x".repeat((random >> 16) as usize % 90));
-            if random % 3 == 0 {
+            if random.is_multiple_of(3) {
                 source.push_str(text[(random >> 8) as usize % text.len()]);
             }
-            if random % 97 == 0 {
+            if random.is_multiple_of(97) {
                 source.push_str(&"y".repeat(9_000));
             }
         }
