@@ -631,8 +631,10 @@ impl Screen {
                 let kind = |is, word: &'static str| if is { word } else { "" };
                 let light = Mini::of(entry, &Changes::default()).is_light();
                 let about = format!(
-                    "{} {} {} {} {}",
+                    "{} {} {} {} {} {} {}",
                     title(entry),
+                    entry.name,
+                    kind(entry.name.contains('/'), "installed"),
                     entry.description,
                     if light { "light" } else { "dark" },
                     kind(entry.own, "yours own"),
@@ -1745,14 +1747,18 @@ fn next(section: Section, by: isize) -> Section {
     Section::ALL[at]
 }
 
-/// A theme's name as it is shown: words with capitals.
+/// A theme's name as it is shown: words with capitals, without the package it came in.
 pub fn title(entry: &Entry) -> String {
     if entry.name.is_empty() {
         return "Your configuration".to_owned();
     }
-    let mut shown = String::with_capacity(entry.name.len());
+    let name = entry
+        .name
+        .split_once('/')
+        .map_or(entry.name.as_str(), |(_, name)| name);
+    let mut shown = String::with_capacity(name.len());
     let mut start = true;
-    for letter in entry.name.chars() {
+    for letter in name.chars() {
         let letter = if matches!(letter, '-' | '_') {
             ' '
         } else {

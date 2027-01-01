@@ -16,8 +16,7 @@ use crate::control_contract::theme_control_v1::Snapshot;
 use crate::looks::{self, Overrides};
 use crate::panel::{self, Opened, Section, Shown};
 use crate::{
-    NativeCommandContext, Ports, ThemeHost, ThemeSelection, load_theme_catalog,
-    resolve_live_selection,
+    NativeCommandContext, Ports, ThemeHost, ThemeSelection, packages, resolve_live_selection,
 };
 use bmux_attach_input_protocol::kept::KeptPresentation;
 use bmux_clients_plugin_api::clients_run_v1;
@@ -194,6 +193,13 @@ impl ThemePlugin {
             }
             Err(_) => {}
         }
+        match cx.host().map(|host| panel.follow_installs(&host)) {
+            Ok(Ok(installs)) => cx.spawn("appearance panel installs", installs)?,
+            Ok(Err(error)) => {
+                switchy_log::warn!(%error, "the panel does not notice installed themes");
+            }
+            Err(_) => {}
+        }
         self.panel.set(presentation, panel);
         Ok(())
     }
@@ -290,7 +296,7 @@ fn gallery(
     current: Snapshot,
     window_only: bool,
 ) -> Result<Gallery, String> {
-    let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+    let catalog = packages::catalog(&host.connection);
     let show = |name: &str, description, own, selection: &ThemeSelection| {
         // Without the changes to borders: they are the same for every theme.
         resolve_live_selection(host, &catalog, selection, settings)

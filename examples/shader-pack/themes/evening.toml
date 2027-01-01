@@ -1,0 +1,34 @@
+# Evening theme - the last light on a harbour.
+
+background           = "#1d1420"
+cursor               = "#ffb070"
+description          = "The last light on a harbour"
+foreground           = "#f3e3d3"
+name                 = "evening"
+selection_background = "#4a3244"
+
+[border]
+active   = "#ffb070"
+inactive = "#5a4355"
+
+[status]
+active_window  = "#ffb070"
+background     = "#281b2b"
+foreground     = "#d9c2b8"
+mode_indicator = "#9fb4e8"
+
+[plugins."bmux.decoration".unfocused]
+fg    = "#5a4355"
+style = "rounded"
+
+[plugins."bmux.decoration".focused]
+fg            = "#ffb070"
+gradient_axis = "vertical"
+gradient_from = "#ffb070"
+gradient_to   = "#9a6fb0"
+style         = "rounded"
+
+# `dusk` is the one in this pack.
+[[plugins."bmux.shaders".stack]]
+params = { strength = 0.25 }
+shader = "dusk"

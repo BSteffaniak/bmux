@@ -318,6 +318,13 @@ interface marketplace-resources {
         -> result<list<string>, marketplace-types.marketplace-error>;
 }
 
+/// Changes whenever something was installed, updated, put back or removed on the server's
+/// machine, in whatever way. Attached clients get it, too, so nobody has to look regularly.
+interface marketplace-installed-v1 {
+    record installed { revision: u64 }
+    @state events installed;
+}
+
 /// What `bmux.marketplace` provides to and requires from the host.
 world marketplace {
     provide marketplace-state;
@@ -329,6 +336,7 @@ world marketplace {
     provide capability bmux.marketplace.screen;
     require capability bmux.plugins.read;
     require capability bmux.plugins.manage;
+    publish "bmux.marketplace/marketplace-installed-v1" state forward;
 }
 
 // ── Component and CLI surface (generated manifest settings) ──

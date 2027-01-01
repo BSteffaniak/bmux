@@ -257,7 +257,7 @@ impl Catalog {
     /// Says that there is none of this name, or what is wrong with it.
     pub fn load(&self, name: &str) -> Result<ShaderPackage, ShaderError> {
         self.find(name)
-            .ok_or_else(|| ShaderError::Read(name.to_owned(), "there is no such shader".into()))?
+            .ok_or_else(|| ShaderError::missing(name))?
             .load()
     }
 }

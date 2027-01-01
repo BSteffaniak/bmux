@@ -205,7 +205,8 @@ screen installs the pack on both; see [Installing Plugins](plugin-ops.md#install
 
 To make one, put your shaders in a folder `shaders` with a `plugin.toml` beside it, and publish it in a
 [repository](plugin-ops.md#repositories). `examples/shader-pack` is a small one to copy. Each shader
-is checked before anything is written. You are told when one has the name of a built-in shader, since
+is checked before anything is written. A pack can have [themes](plugin-ops.md#themes-in-packages) that
+use its shaders, too. You are told when one has the name of a built-in shader, since
 people then have to use its full name.
 
 ### A Ghostty or Shadertoy shader

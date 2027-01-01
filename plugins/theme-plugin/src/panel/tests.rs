@@ -335,6 +335,12 @@ fn what_was_typed_before_the_themes_arrived_finds_them() {
 }
 
 #[test]
+fn a_theme_of_a_package_shows_its_own_name() {
+    let evening = theme("example.pack/late-evening", false);
+    assert_eq!(title(&evening), "Late Evening");
+}
+
+#[test]
 fn filters_leave_the_look_alone() {
     let mut test = Test::new();
     test.send(Msg::Filter(Filter::Light));

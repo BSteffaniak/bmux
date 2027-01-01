@@ -185,6 +185,19 @@ fn a_shader_pack_is_published_installed_updated_rolled_back_and_removed() {
     assert!(!home.path("site").exists());
     std::fs::write(&dusk, good).unwrap();
 
+    // So is a theme that asks for a shader nobody has.
+    let evening = home.path("pack/themes/evening.toml");
+    let good = std::fs::read_to_string(&evening).unwrap();
+    std::fs::write(&evening, good.replace("\"dusk\"", "\"noon\"")).unwrap();
+    let refused = home.publish();
+    assert!(
+        !refused.good && refused.errors.contains("evening.toml") && refused.errors.contains("noon"),
+        "{}",
+        refused.errors
+    );
+    assert!(!home.path("site").exists());
+    std::fs::write(&evening, good).unwrap();
+
     let published = home.publish();
     assert!(published.good, "{}", published.errors);
     home.bmux(&["plugin", "repository", "add", "site", "--key", fingerprint]);

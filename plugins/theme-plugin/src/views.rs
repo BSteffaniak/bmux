@@ -3,8 +3,8 @@
 use super::{
     ActiveThemeSource, ConfigScopeTarget, DetachTask, LiveTheme, NativeCommandContext,
     PluginCommandError, ResolvedTheme, ThemeHost, ThemeSelection, ThemeView, active_theme_stack,
-    control_contract, load_theme_catalog, looks::Overrides, picker_selection_name,
-    resolve_live_selection, scoped_theme_settings_for_target, try_parse_settings,
+    control_contract, looks::Overrides, packages, picker_selection_name, resolve_live_selection,
+    scoped_theme_settings_for_target, try_parse_settings,
 };
 use bmux_attach_input_protocol::extension_points::presentation_v1;
 use bmux_attach_input_protocol::kept::{KeptPresentation, KeptSlot, PresentationContributor};
@@ -29,6 +29,7 @@ use std::sync::Arc;
 use switchy_thread::sync::Mutex;
 
 mod appearance;
+mod installs;
 
 /// The plugin settings and connection roots an activation was handed; every
 /// provider body resolves themes with them.
@@ -446,6 +447,7 @@ impl Plugin for ThemePlugin {
             let _ = self.tasks.set(tasks.clone());
         }
         self.mount_panel(cx)?;
+        self.watch_installs(cx)?;
         self.watch_detach();
         Ok(())
     }
@@ -628,7 +630,7 @@ impl ThemeControlV1 for ThemePlugin {
         let result = match view.state.current_settings(&host) {
             Ok(settings) => match host
                 .blocking("theme-reset-view", move |host| {
-                    let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+                    let catalog = packages::catalog(&host.connection);
                     baseline_selection(host, &settings, &catalog)
                 })
                 .await
@@ -763,7 +765,7 @@ fn default_snapshot(
     let mut default = default.lock().map_err(|_| "default requires recovery")?;
     if default.is_none() {
         let settings = try_parse_settings(host.settings.as_ref())?;
-        let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+        let catalog = packages::catalog(&host.connection);
 
         *default = Some(Snapshot {
             revision: 0,
@@ -791,7 +793,7 @@ fn select_default(
         .checked_add(1)
         .ok_or("default revision exhausted")?;
     let settings = try_parse_settings(host.settings.as_ref())?;
-    let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+    let catalog = packages::catalog(&host.connection);
     // Validate without applying extension/provider state to any attachment.
     resolve_live_selection(host, &catalog, &selection, &settings)?;
     let record = super::PersistedThemeSelection {
@@ -1152,7 +1154,7 @@ impl View {
         let settings_value = bmux_toml::to_value(&settings).map_err(|error| error.to_string())?;
         let (selection, resolved) = host
             .blocking("theme-initialize", move |host| {
-                let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+                let catalog = packages::catalog(&host.connection);
                 let selection = match explicit {
                     Some(selection) => selection,
                     None => baseline_selection(host, &settings, &catalog)?,
@@ -1300,8 +1302,16 @@ fn baseline_selection(
     settings: &super::ThemePluginSettings,
     catalog: &[super::ThemeCatalogEntry],
 ) -> Result<ThemeSelection, String> {
-    if let Some(selection) = explicit_default(host)? {
-        return Ok(selection);
+    match explicit_default(host)? {
+        // The package it came with was removed.
+        Some(ThemeSelection::Preset { name })
+            if name.contains('/') && super::theme_by_name(catalog, &name).is_none() =>
+        {
+            switchy_log::warn!(theme = %name, "the chosen theme is not installed; using the configured one");
+            return Ok(ThemeSelection::Configured);
+        }
+        Some(selection) => return Ok(selection),
+        None => {}
     }
     let active = active_theme_stack(host, settings, catalog).ok_or("default theme not found")?;
     if active.source == ActiveThemeSource::Persisted {
@@ -1316,7 +1326,7 @@ fn baseline_selection(
 /// one that is not there, unless the user's own choice comes before it.
 fn check_theme(host: &ThemeHost) -> Result<(), String> {
     let settings = try_parse_settings(host.settings.as_ref())?;
-    let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+    let catalog = packages::catalog(&host.connection);
     let selection = baseline_selection(host, &settings, &catalog)?;
     super::resolve_picker_value(&catalog, &selection.picker_value(), &settings)
         .map(|_| ())
@@ -1337,7 +1347,7 @@ fn resolve_baseline_appearance(
     } else {
         try_parse_settings(host.settings.as_ref())?
     };
-    let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+    let catalog = packages::catalog(&host.connection);
     let selection = baseline_selection(host, &settings, &catalog)?;
     resolve_live_selection(host, &catalog, &selection, &settings).map(|theme| theme.appearance)
 }

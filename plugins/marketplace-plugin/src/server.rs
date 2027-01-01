@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use bmux_marketplace_plugin_api::marketplace_installed_v1::{Installed, STATE_KIND};
 use bmux_marketplace_plugin_api::marketplace_types::{
     Catalog, InstalledPlugin, JobState, Machine, MarketplaceError, Plan, PluginRequest, Repository,
     RepositoryOffer,
@@ -14,6 +15,7 @@ use bmux_plugin_sdk::host_points::{
 };
 use bmux_plugin_sdk::{HostServiceOwnedRequest, PluginHostServices, ServiceKind};
 use switchy_thread::sync::Arc;
+use switchy_thread::sync::atomic::{AtomicU64, Ordering};
 
 use crate::MarketplacePlugin;
 use crate::declaration::provides::{
@@ -30,9 +32,41 @@ const HOST: &str = "bmux.core";
 const CHANGE_TIME: Duration = Duration::from_mins(10);
 
 /// The server this plugin runs in.
-pub struct Server(pub PluginHostServices);
+pub struct Server {
+    host: PluginHostServices,
+    /// How often something was installed or removed.
+    changes: AtomicU64,
+}
 
 impl Server {
+    pub fn new(host: PluginHostServices) -> Self {
+        // A command line has nobody to tell.
+        if host.publishes_events()
+            && let Err(error) = host.register_event_channel(STATE_KIND.as_str(), true)
+        {
+            switchy_log::warn!(%error, "nobody hears of what is installed");
+        }
+        Self {
+            host,
+            changes: AtomicU64::new(0),
+        }
+    }
+
+    /// Tells whoever shows files of plugins, such as themes, that there may be others now.
+    fn tell(&self) {
+        let revision = self.changes.fetch_add(1, Ordering::Relaxed) + 1;
+        let told = serde_json::to_vec(&Installed { revision })
+            .map_err(|error| error.to_string())
+            .and_then(|payload| {
+                self.host
+                    .publish_event(STATE_KIND.as_str(), &payload)
+                    .map_err(|error| error.to_string())
+            });
+        if let Err(error) = told {
+            switchy_log::warn!(%error, "nobody hears of what is installed");
+        }
+    }
+
     async fn call<R: serde::de::DeserializeOwned>(
         &self,
         (capability, kind): (&str, ServiceKind),
@@ -44,7 +78,7 @@ impl Server {
         let payload =
             bmux_plugin_sdk::encode_service_message(request).map_err(|error| error.to_string())?;
         let answer = self
-            .0
+            .host
             .call_service_async(
                 HostServiceOwnedRequest::new(capability, kind, interface, operation, payload)
                     .with_timeout(time),
@@ -77,8 +111,8 @@ impl Server {
 impl Host for Server {
     fn sync<'a>(&'a self, id: &'a str) -> HostFuture<'a, Option<Result<Change, String>>> {
         Box::pin(async move {
-            Some(
-                self.call(
+            let changed = self
+                .call(
                     ("bmux.plugins.manage", ServiceKind::Command),
                     host_plugins_commands::INTERFACE_ID_STR,
                     host_plugins_commands::OP_SYNC.as_str(),
@@ -88,8 +122,9 @@ impl Host for Server {
                     },
                     Some(CHANGE_TIME),
                 )
-                .await,
-            )
+                .await;
+            self.tell();
+            Some(changed)
         })
     }
 

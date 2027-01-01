@@ -213,15 +213,9 @@ impl Worker {
     /// Reads one shader. Returns whether that said anything new.
     fn load(&self, name: &str) -> bool {
         let located = self.catalog.find(name);
-        let loaded = located.as_ref().map_or_else(
-            || {
-                Err(ShaderError::Read(
-                    name.to_owned(),
-                    "there is no such shader".into(),
-                ))
-            },
-            Located::load,
-        );
+        let loaded = located
+            .as_ref()
+            .map_or_else(|| Err(ShaderError::missing(name)), Located::load);
         let mut shelves = lock(&self.shelf);
         let known = shelves.entry(name.to_owned()).or_default();
         let is_new = std::mem::take(&mut known.loading) || known.located != located;

@@ -441,6 +441,9 @@ fn source(host: &ThemeHost, name: &str) -> Result<(String, Option<PathBuf>), Str
             .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
         return Ok((text, Some(path)));
     }
+    if let Some(text) = crate::packages::text(&host.connection, name) {
+        return Ok((text?, None));
+    }
     let text = bundled(name)
         .or_else(|| (name == "default").then_some(""))
         .ok_or_else(|| format!("there is no theme {name}"))?;

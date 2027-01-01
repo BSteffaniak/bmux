@@ -1,5 +1,7 @@
 //! Shaders among the files that plugins bring: in a directory `shaders`, laid out as the user's
 //! own. A plugin that is nothing else is a shader pack.
+//!
+//! Themes beside them are the theme plugin's; both are checked here before they are published.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -32,7 +34,20 @@ pub fn installed(root: &Path) -> Vec<(String, PathBuf)> {
     expect(dead_code, reason = "the marketplace publishes them")
 )]
 pub(crate) fn check(files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<String>, String> {
-    check_shaders(files)
+    let shaders = check_shaders(files);
+    #[cfg(feature = "bundled-plugin-theme")]
+    let shaders = {
+        let is_built_in = |shader: &str| builtin::names().any(|name| name == shader);
+        match (
+            shaders,
+            bmux_theme_plugin::check_package(files, &is_built_in),
+        ) {
+            (Ok(notes), Ok(())) => Ok(notes),
+            (Err(one), Err(other)) => Err(format!("{one}\n{other}")),
+            (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
+        }
+    };
+    shaders
 }
 
 /// Loads every shader as a window will.

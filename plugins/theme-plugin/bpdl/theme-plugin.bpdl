@@ -306,6 +306,9 @@ world theme {
     // Whether the tabs come back when a server older than the window is restarted.
     require optional snapshot.snapshot-state;
 
+    // Says so when the theme in use is removed.
+    require optional capability bmux.tab_bar.notify;
+
     provide feature bmux.theme;
     require plugin bmux.decoration ">=0.0.1-alpha.0";
     publish "bmux.runtime/appearance" state;

@@ -26,11 +26,13 @@ use switchy_log::{info, warn};
 
 mod appearance_wire;
 mod looks;
+mod packages;
 mod panel;
 mod presets;
 mod providers;
 mod shaders;
 mod views;
+pub use packages::check_package;
 pub use views::ThemePlugin;
 
 /// Theme contract bindings and the plugin declaration generated from its
@@ -234,10 +236,8 @@ impl ThemeHost {
 
     /// The theme catalog from this host's configuration directories.
     async fn catalog(&self) -> Result<Vec<ThemeCatalogEntry>, String> {
-        self.blocking("theme-catalog", |host| {
-            load_theme_catalog(&host.connection.config_dir_candidate_paths())
-        })
-        .await
+        self.blocking("theme-catalog", |host| packages::catalog(&host.connection))
+            .await
     }
 
     /// Load the catalog and resolve `selection` against it with `settings`
@@ -248,7 +248,7 @@ impl ThemeHost {
         settings: ThemePluginSettings,
     ) -> Result<(Vec<ThemeCatalogEntry>, ResolvedTheme), String> {
         self.blocking("theme-resolve", move |host| {
-            let mut catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+            let mut catalog = packages::catalog(&host.connection);
             if let Some(draft) = &host.look.draft {
                 looks::apply_draft(host, &mut catalog, draft)?;
             }
@@ -403,7 +403,7 @@ impl ThemeView {
             let settings = try_parse_settings(host.settings.as_ref())?;
             let (value, resolved) = host
                 .blocking("theme-current", move |host| {
-                    let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+                    let catalog = packages::catalog(&host.connection);
                     let active = active_theme_stack(host, &settings, &catalog)
                         .ok_or("theme selection requires recovery")?;
                     let value = ThemeSelection::from_picker_value(&picker_selection_name(&active))
@@ -728,7 +728,7 @@ impl ThemeView {
                     .transpose()
                     .map_err(|error| format!("invalid theme settings: {error}"))?
                     .unwrap_or_default();
-                let catalog = load_theme_catalog(&host.connection.config_dir_candidate_paths());
+                let catalog = packages::catalog(&host.connection);
                 let theme = looks::resolve(host, &catalog, &selection, &settings)?;
                 Ok::<_, String>((settings_value, theme))
             })
@@ -1264,7 +1264,7 @@ async fn apply_configured_theme_extensions(context: &ThemeHost) {
         warn!("no active theme resolved for startup extension apply");
         return;
     };
-    let catalog = load_theme_catalog(&context.connection.config_dir_candidate_paths());
+    let catalog = packages::catalog(&context.connection);
     let all_plugin_ids = theme_catalog_plugin_ids(&catalog);
     info!(
         source = ?active.source,
@@ -1330,7 +1330,7 @@ fn configured_theme_with_settings(
     context: &(impl ThemeHostContext + ?Sized),
     settings: &ThemePluginSettings,
 ) -> Option<ActiveThemeResolution> {
-    let catalog = load_theme_catalog(&context.connection_info().config_dir_candidate_paths());
+    let catalog = packages::catalog(context.connection_info());
     info!(
         data_dir = %context.connection_info().data_dir,
         catalog_count = catalog.len(),
@@ -1425,7 +1425,7 @@ struct PickerInputs {
 impl PickerInputs {
     fn gather(context: &NativeCommandContext) -> Result<Self, String> {
         let settings = try_parse_settings(context.settings.as_ref())?;
-        let catalog = load_theme_catalog(&context.connection.config_dir_candidate_paths());
+        let catalog = packages::catalog(&context.connection);
         let mut persisted = BTreeMap::new();
         let selections =
             std::iter::once(CONFIGURED_SELECTION.to_string()).chain(catalog.iter().map(|entry| {
@@ -3056,6 +3056,16 @@ fn theme_by_name<'a>(catalog: &'a [ThemeCatalogEntry], name: &str) -> Option<&'a
             (name == "pulse-demo")
                 .then(|| catalog.iter().find(|entry| entry.name == "pulse-border"))
                 .flatten()
+        })
+        .or_else(|| {
+            // A package's, where its name alone says which one is meant.
+            let named = |entry: &&ThemeCatalogEntry| {
+                entry
+                    .name
+                    .rsplit_once('/')
+                    .is_some_and(|(_, own)| own == name)
+            };
+            catalog.iter().find(named)
         })
         .map(|entry| &entry.theme)
 }

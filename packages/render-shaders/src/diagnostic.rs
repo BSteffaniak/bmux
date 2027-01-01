@@ -70,6 +70,26 @@ pub enum ShaderError {
 }
 
 impl ShaderError {
+    /// There is no shader `name` here. A theme may name one of a plugin that is only on the
+    /// machine it came from.
+    #[must_use]
+    pub fn missing(name: &str) -> Self {
+        let plugin = name
+            .split_once('/')
+            .map(|(plugin, _)| plugin)
+            .filter(|plugin| plugin.contains('.') && !plugin.starts_with(['.', '~']));
+        let what = plugin.map_or_else(
+            || "there is no such shader".to_owned(),
+            |id| {
+                format!(
+                    "it is not on this machine; it comes with the plugin {id}, which \
+                     `bmux plugin install {id}` installs"
+                )
+            },
+        );
+        Self::Read(name.to_owned(), what)
+    }
+
     /// Every finding, a failure to read included.
     #[must_use]
     pub fn diagnostics(&self) -> Vec<Diagnostic> {

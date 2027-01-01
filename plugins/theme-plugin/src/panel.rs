@@ -22,6 +22,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use bmux_attach_input_protocol::kept::{KeptPresentation, follow_state};
+use bmux_marketplace_plugin_api::marketplace_installed_v1::{Installed, STATE_KIND as INSTALLED};
 use bmux_plugin::action_dispatch::ActionDispatchPort;
 use bmux_plugin::layout::{PluginLayoutId, PluginLayoutRequest};
 use bmux_plugin::prompt::PromptPort;
@@ -84,6 +85,8 @@ enum Event {
     Open(Opened),
     /// The window's colors were announced: also the first thing a new connection does.
     Themed,
+    /// Something was installed or removed, themes maybe.
+    Installed,
     Ask(Ask),
     /// The window said what it draws, or that it draws no shaders.
     Drawn(Result<Drawn, String>),
@@ -117,6 +120,7 @@ pub struct Shown {
     screen: MountedUi<Screen>,
     opened: mpsc::UnboundedSender<Opened>,
     themed: Arc<Notify>,
+    installed: Arc<Notify>,
 }
 
 impl Shown {
@@ -138,12 +142,14 @@ impl Shown {
             Some(PluginLayoutRequest::overlay(layout, 0)),
         );
         let themed = Arc::new(Notify::new());
+        let installed = Arc::new(Notify::new());
         let work = Work {
             screen: screen.handle(),
             opened: None,
             window: None,
             server: Server::default(),
             themed: Arc::clone(&themed),
+            installed: Arc::clone(&installed),
             shown: switchy_time::Instant::now(),
             leased: switchy_time::Instant::now(),
             preview: None,
@@ -159,6 +165,7 @@ impl Shown {
                 screen,
                 opened,
                 themed,
+                installed,
             },
             work.run(openings, asked),
         )
@@ -182,6 +189,21 @@ impl Shown {
             // Fails only once the task ended with its attachment.
             let _ = self.opened.send(opened);
         }
+    }
+
+    /// Show the themes of what is installed from now on, until the activation `host` belongs to
+    /// ends.
+    pub fn follow_installs(
+        &self,
+        host: &PluginHostServices,
+    ) -> Result<impl Future<Output = ()> + Send + 'static + use<>, String> {
+        let mut changes = follow_state(host, INSTALLED.as_str(), None::<Installed>)?;
+        let installed = Arc::clone(&self.installed);
+        Ok(async move {
+            while changes.changed().await.is_ok() {
+                installed.notify_one();
+            }
+        })
     }
 
     /// Take the window's colors, fading from one theme to the next while the panel is open,
@@ -288,6 +310,7 @@ struct Work {
     /// What the server of that window can do.
     server: Server,
     themed: Arc<Notify>,
+    installed: Arc<Notify>,
     /// When the window was last given a look: it is announced right after.
     shown: switchy_time::Instant,
     /// When the server last heard of the preview.
@@ -329,6 +352,7 @@ impl Work {
                     None => return,
                 },
                 () = self.themed.notified(), if self.window.is_some() => Some(Event::Themed),
+                () = self.installed.notified(), if self.opened.is_some() => Some(Event::Installed),
                 () = sleep(left), if waiting.is_some() => None,
                 drawn = answered(&mut self.drawn) => Some(Event::Drawn(drawn)),
                 effects = answered(&mut self.effects) => Some(Event::Effects(effects)),
@@ -349,6 +373,7 @@ impl Work {
                         self.renew().await;
                     }
                 }
+                Some(Event::Installed) => self.read().await,
                 Some(Event::Ask(Ask::Show(look))) => {
                     let now = switchy_time::Instant::now();
                     // Only effects are drawn anew at once: the theme stays.

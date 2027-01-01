@@ -159,7 +159,7 @@ bmux plugin repository key my-plugins.key
 bmux plugin repository publish ./repository --source ./packaged --name "My plugins" --publisher "Me" --key my-plugins.key
 ```
 
-Files that are no library, such as shaders, are published from a folder with
+Files that are no library, such as shaders and themes, are published from a folder with
 `--resources`. The folder has a `plugin.toml` with `id`, `name`, `version` and, if
 you like, `description`, `homepage` and `dependencies`; hidden files are left out:
 
@@ -169,7 +169,8 @@ bmux plugin repository publish ./repository --resources ./my-shaders --name "My 
 
 With the `id` and `version` of a plugin given with `--source` too, the files belong
 to that plugin. On their own they are a package without program code. bmux loads
-every shader in the folder's `shaders` first and writes nothing when one is broken.
+every shader in the folder's `shaders` and every theme in its `themes` first and writes nothing when one
+is broken.
 There can be 1024 files, 32 MB each and 64 MB together, up to 8 folders deep; names
 have only letters, digits, `-`, `_`, `.` and single spaces between them. A bmux from before there were such
 packages still reads the repository and offers the other plugins in it, but none
@@ -179,6 +180,22 @@ published now is on offer.
 
 The rare plugin declared `exact-host` needs a build for each bmux, and a
 repository to say which one each is for; `--keep` keeps those for earlier ones.
+
+#### Themes in packages
+
+A folder `themes` holds theme files like those in `~/.config/bmux/themes`, alone or beside `shaders`. Once
+installed, `themes/evening.toml` of `example.pack` is the theme `example.pack/evening`, in the gallery and in
+the configuration; `evening` alone means it, too, unless you or bmux have a theme of that name, or another
+package that comes first.
+
+- `shader = "dusk"` is the package's own `dusk` if it has one, else bmux's. A theme can use another
+  package's shader by its full name, `other.pack/rain`, if `plugin.toml` lists `other.pack` under
+  `dependencies`.
+- Themes of packages run no program code either: a border script can only be one of bmux's own, named
+  without a path, and such a theme has no `settings` and sets up no other plugin.
+- Removing the package leaves open windows as they are. Windows opened later use the configured theme.
+- Themes are read where bmux runs, shaders where the window is. A window without the shader says which
+  plugin to install.
 
 ## Navigation Map
 

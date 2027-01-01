@@ -66,7 +66,7 @@ pub fn of_theme(plugins: &BTreeMap<String, bmux_toml::Value>) -> ThemeShaders {
     })
 }
 
-fn read(extension: &bmux_toml::Value) -> Result<ThemeShaders, String> {
+pub fn read(extension: &bmux_toml::Value) -> Result<ThemeShaders, String> {
     let extension: Extension =
         bmux_toml::from_value(extension.clone()).map_err(|error| error.to_string())?;
     let stack = extension

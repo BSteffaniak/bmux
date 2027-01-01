@@ -728,6 +728,8 @@ fn name_line(out: &mut Paint, y: u16, w: u16, (kept, entry): (bool, &Entry), loo
         ""
     } else if entry.own {
         "yours"
+    } else if entry.name.contains('/') {
+        "installed"
     } else {
         "built in"
     };

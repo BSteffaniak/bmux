@@ -154,6 +154,7 @@ plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-commands
 plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-files/v1 698084c70442b6c8a9bc48e737b87035201062a03fd1042e549f867fdb45994b
 plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-plans/v1 862841d240e87484a8f95969c37befdc50c69500f1f8c9222040b8a7804038f9
 plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-resources/v1 0002e0937a18bc9b9bbe59b166f035007ddb8853e878c2280110d925ec183aac
+plugins/marketplace-plugin-api/bpdl/marketplace-plugin.bpdl marketplace-installed-v1 e59c4912956ff19e315b7cd7337f107b873bfb1cd718f6b6505dcdb8d2d5d472
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-environment-v1 47fceabf07f7042e3fd7bb393a57fe293fa30b6929c1d41afbb4af7a46ded959
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-pointer-grid-v3 84a7a22b139553bc940ec9057c100a41c8db52ffb89c391a6a43ae67c0f01d70
 plugins/pane-runtime-plugin-api/bpdl/pane-runtime-plugin.bpdl pane-runtime-live-presentation-v1 8a848aa432552b7966713ce9528ee9a11caf9e4436f1e671d4a2c34f4c50f303

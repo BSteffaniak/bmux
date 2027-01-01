@@ -180,7 +180,7 @@ impl Plugin for MarketplacePlugin {
         } else {
             let _ = self
                 .installer
-                .set(installer(Arc::new(server::Server(host))));
+                .set(installer(Arc::new(server::Server::new(host))));
             let _ = self.tasks.set(tasks.clone());
         }
         Ok(())
