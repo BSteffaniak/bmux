@@ -168,6 +168,7 @@ fn an_edge_that_shows_keeps_a_picture() {
 
 /// A sixel is shown as large as it is where the terminal does sixels: another size may leave a
 /// strip of the last cells free.
+#[cfg(feature = "sixel")]
 #[test]
 fn a_sixel_covers_only_its_like() {
     let mut registry = unlimited();
