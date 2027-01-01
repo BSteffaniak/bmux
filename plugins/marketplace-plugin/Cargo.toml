@@ -78,6 +78,7 @@ fail-on-warnings = [
 ]
 # Under a simulation run: its files, clock, environment, streams and threads.
 simulator = [
+    "bmux_ipc/simulator",
     "bmux_plugin/simulator",
     "bmux_plugin_repository/simulator",
     "bmux_plugin_sdk/simulator",
