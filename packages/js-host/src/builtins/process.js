@@ -304,6 +304,8 @@
     }
     process.emit("uncaughtExceptionMonitor", error, origin);
     if (process.emit("uncaughtException", error, origin)) return true;
+    // (Set by internal/report.js.)
+    natives.reportUncaught?.(error);
     if (natives.isWorker()) {
       // As in Node, whoever listens for the end hears of it first.
       if (!process._exiting) {
@@ -335,7 +337,7 @@
     unhandled(reason, promise) {
       if (process.emit("unhandledRejection", reason, promise)) return true;
       if (natives.inDomain?.(reason, false)) return true;
-      if (!natives.isWorker() && process.listenerCount("uncaughtException") === 0 && process.listenerCount("uncaughtExceptionMonitor") === 0 && capture === null) return false;
+      if (!natives.isWorker() && process.listenerCount("uncaughtException") === 0 && process.listenerCount("uncaughtExceptionMonitor") === 0 && capture === null && natives.reportUncaught === undefined) return false;
       let error = reason;
       if (!(reason instanceof Error)) {
         const message = 'This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). '

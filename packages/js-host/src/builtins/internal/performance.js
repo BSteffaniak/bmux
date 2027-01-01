@@ -2,11 +2,11 @@
 // Timing and Performance Timeline specifications and Node's documentation.
 (function (natives, require) {
   "use strict";
-  const { fail, invalidType, invalidValue } = require("internal/errors");
+  const { fail, invalidType, invalidValue, wantFunction, wantObject } = require("internal/errors");
   const { lacking } = require("internal/stand-ins");
   const { now, show } = natives;
   const { defineProperty } = Object;
-  const TYPES = Object.freeze(["mark", "measure"]);
+  const TYPES = Object.freeze(["function", "mark", "measure"]);
   // Marks that Node has itself, whose names programs cannot give to theirs.
   const RESERVED = ["nodeStart", "v8Start", "environment", "loopStart", "loopExit", "bootstrapComplete"];
   // Only this file makes entries and `performance`.
@@ -88,6 +88,41 @@
   }
   finish(PerformanceMeasure, ["detail"]);
 
+  // A call of a function that `timerify` made.
+  class PerformanceNodeEntry extends PerformanceEntry {
+    #detail;
+    constructor(...given) {
+      const [by, name, entryType, startTime, duration, detail] = given;
+      super(by, name, entryType, startTime, duration);
+      this.#detail = detail;
+    }
+    get detail() {
+      if (!(#detail in Object(this))) throw wrongThis("PerformanceNodeEntry");
+      return this.#detail;
+    }
+    toJSON() { return { ...super.toJSON(), detail: this.detail }; }
+  }
+
+  // How the program came to run.
+  class PerformanceNodeTiming extends PerformanceEntry {
+    constructor(by) {
+      super(by, "node", "node", 0, 0);
+      const values = { name: "node", entryType: "node", startTime: 0 };
+      for (const [name, value] of Object.entries(values)) defineProperty(this, name, { value, enumerable: true, configurable: true });
+      // (What comes before the clock starts is not known.)
+      const times = {
+        duration: now, nodeStart: () => 0, v8Start: () => 0, environment: () => 0, loopStart: () => natives.startTimes()[1],
+        loopExit: () => natives.startTimes()[2], bootstrapComplete: () => natives.startTimes()[0], idleTime: () => natives.loopTimes()?.[1] ?? 0,
+      };
+      for (const [name, get] of Object.entries(times)) defineProperty(this, name, { get, enumerable: true, configurable: true });
+    }
+    toJSON() {
+      const all = {};
+      for (const name of ["name", "entryType", "startTime", "duration", "nodeStart", "v8Start", "bootstrapComplete", "environment", "loopStart", "loopExit", "idleTime"]) all[name] = this[name];
+      return all;
+    }
+  }
+
   // What was recorded, by type, in the order of recording.
   const recorded = { __proto__: null, mark: [], measure: [] };
   const inOrder = (entries) => entries.sort((a, b) => a.startTime - b.startTime);
@@ -105,7 +140,7 @@
     });
   }
   function record(entry) {
-    recorded[entry.entryType].push(entry);
+    recorded[entry.entryType]?.push(entry);
     for (const observer of observers) PerformanceObserver.add(observer, entry);
     return entry;
   }
@@ -183,11 +218,40 @@
     setResourceTimingBufferSize() { Performance.#check(this); }
     toJSON() {
       Performance.#check(this);
-      return { timeOrigin: this.timeOrigin };
+      return { nodeTiming: this.nodeTiming, timeOrigin: this.timeOrigin, eventLoopUtilization: this.eventLoopUtilization() };
     }
     [show]() { return ["Performance", { timeOrigin: this.timeOrigin }]; }
   }
-  lacking(Performance, "performance", "markResourceTiming timerify");
+  lacking(Performance, "performance", "markResourceTiming");
+  // A function like `fn`, whose calls observers of the type `function` are told of.
+  function timerify(fn, options = {}) {
+    wantFunction(fn, "fn");
+    wantObject(options, "options");
+    const { histogram } = options;
+    if (histogram !== undefined && !(histogram instanceof require("internal/histogram").RecordableHistogram)) {
+      throw invalidType("options.histogram", "RecordableHistogram", histogram);
+    }
+    function timerified(...args) {
+      const start = now();
+      const result = new.target ? Reflect.construct(fn, args, fn) : Reflect.apply(fn, this, args);
+      const end = () => {
+        const duration = now() - start;
+        histogram?.record(Math.max(Math.ceil(duration * 1e6), 1));
+        record(new PerformanceNodeEntry(secret, fn.name, "function", start, duration, args));
+      };
+      if (!new.target && typeof result?.finally === "function") return result.finally(end);
+      end();
+      return result;
+    }
+    Object.defineProperties(timerified, {
+      length: { value: fn.length, enumerable: true, configurable: false },
+      name: { value: `timerified ${fn.name}`, enumerable: true, configurable: false },
+    });
+    return timerified;
+  }
+  defineProperty(Performance.prototype, "timerify", { value: timerify, writable: true, configurable: true });
+  let nodeTiming;
+  defineProperty(Performance.prototype, "nodeTiming", { get() { return (nodeTiming ??= new PerformanceNodeTiming(secret)); }, set: undefined, enumerable: false, configurable: true });
   // How long the event loop worked and waited since it began, or between two such answers.
   function eventLoopUtilization(util1, util2) {
     const none = { idle: 0, active: 0, utilization: 0 };
@@ -266,7 +330,7 @@
       } else if (TYPES.includes(type)) {
         this.#types.add(type);
         if (buffered) {
-          this.#entries.push(...recorded[type]);
+          this.#entries.push(...recorded[type] ?? []);
           tellSoon();
         }
       }

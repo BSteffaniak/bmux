@@ -13,6 +13,7 @@
     ...recorder,
     constants,
     eventLoopUtilization: recorder.performance.eventLoopUtilization,
+    timerify: recorder.performance.timerify,
     PerformanceResourceTiming: closed("perf_hooks.PerformanceResourceTiming", recorder.PerformanceEntry),
   }, {
     createHistogram: () => require("internal/histogram").createHistogram,

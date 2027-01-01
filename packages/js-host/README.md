@@ -706,10 +706,11 @@ extend. What would really act, also most classes when an object is made, throws
 `ERR_METHOD_NOT_IMPLEMENTED` and names the function. This works:
 
 - **`http2`**: `constants` and `getDefaultSettings`.
-- **`perf_hooks`**: `performance` with marks, measures and `PerformanceObserver`s of the two. Nothing
-  else is recorded, and `supportedEntryTypes` says so. There is no `nodeTiming`, and `timerify`
-  throws. `eventLoopUtilization`, `monitorEventLoopDelay` and `createHistogram` work, but a
-  histogram cannot be sent to another thread.
+- **`perf_hooks`**: `performance` with marks, measures, `timerify` and `PerformanceObserver`s of the
+  three. Nothing else is recorded, and `supportedEntryTypes` says so. `nodeTiming` has no
+  `uvMetricsInfo`, and its `nodeStart`, `v8Start` and `environment` are 0. `eventLoopUtilization`,
+  `monitorEventLoopDelay` and `createHistogram` work, but a histogram cannot be sent to another
+  thread.
 - **`wasi`**: its class. No module can be started.
 - **`node:sqlite`** is the one module that is not there (`ERR_UNKNOWN_BUILTIN_MODULE`): programs that
   can do without it try to load it, and take a package such as `better-sqlite3` if that fails.
@@ -739,11 +740,13 @@ extend. What would really act, also most classes when an object is made, throws
   have no `domain` property, and a domain also gets errors of `queueMicrotask`.
 - **`process.resourceUsage`**, `cpuUsage` and `threadCpuUsage` give what the system counts. On macOS
   the time of a thread in the system is part of `user`.
-- **`process.report`**: `getReport` and `writeReport` tell of the program, the machine, the stack, the
-  heap and what was used. There is no `nativeStack`, `workers`, `userLimits` or
-  `uvthreadResourceUsage`, and `sharedObjects` only on Linux. No report is written by itself: turning
-  on `reportOnSignal` and the like throws. In a restricted run a report has no variables of the
-  environment, addresses only with `network`, and shared libraries only if everything may be read.
+- **`process.report`**: `getReport` and `writeReport` tell of the program, the machine, the stack,
+  the heap and what was used. There is no `nativeStack`, `workers`, `userLimits` or
+  `uvthreadResourceUsage`, and `sharedObjects` only on Linux. Reports are written by themselves with
+  `reportOnSignal` and `reportOnUncaughtException` (that one before the error is told), but not with
+  options as `--report-on-signal`; turning on `reportOnFatalError` throws. In a restricted run a
+  report has no variables of the environment, addresses only with `network`, and shared libraries
+  only if everything may be read.
 
 ## Access
 

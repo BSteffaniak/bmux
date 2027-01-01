@@ -335,13 +335,13 @@ fn what_would_act_says_what_is_missing() {
             () => open(), () => new Session().connect(), () => repl.start(), () => new repl.REPLServer(),
             () => require("trace_events").createTracing({ categories: ["node"] }).enable(),
             () => new WASI({ version: "preview1" }), () => new HTTPParser(), () => freeParser(),
-            () => new (require("_stream_wrap"))(), () => { process.report.reportOnSignal = true; },
+            () => new (require("_stream_wrap"))(), () => { process.report.reportOnFatalError = true; },
         ]) {
             try { act(); console.log("acted", String(act)); } catch ({ code, message }) {
                 console.log(code === "ERR_METHOD_NOT_IMPLEMENTED" ? "" : code, message.replace(" is not available in bmux js", ""));
             }
         }
-        console.log(process.report.reportOnSignal);
+        console.log(process.report.reportOnFatalError);
     "#);
     assert_eq!(run.err, "");
     let refused = [
@@ -354,7 +354,7 @@ fn what_would_act_says_what_is_missing() {
         "_http_common.HTTPParser()",
         "_http_common.freeParser()",
         "tls.JSStreamSocket()",
-        "process.report.reportOnSignal()",
+        "process.report.reportOnFatalError()",
     ];
     let mut expected: Vec<_> = refused.map(|name| format!(" Node's {name}")).into();
     expected.push("false".to_string());
@@ -516,5 +516,44 @@ fn a_url_can_hold_a_module() {
             &unresolved("name"),
             "9 ",
         ]
+    );
+}
+
+/// A report is written when its signal comes, which a listener of the program hears too, and when
+/// nothing took an error.
+#[test]
+#[cfg(unix)]
+fn reports_are_written_by_themselves() {
+    let run = run(r#"
+        const fs = require("fs"), path = require("path"), { report } = process, { kill, pid } = process;
+        const files = [];
+        fs.writeFileSync = (file, text) => { const { header, javascriptStack } = JSON.parse(text); files.push([path.basename(file), header.event, header.trigger, javascriptStack.message]); };
+        report.filename = "own.json";
+        report.reportOnSignal = true;
+        console.log(process.listenerCount("SIGUSR2"));
+        report.signal = "SIGUSR1";
+        console.log(process.listenerCount("SIGUSR2"), process.listenerCount("SIGUSR1"));
+        process.once("SIGUSR1", () => setImmediate(() => {
+            console.log(files);
+            report.reportOnSignal = false;
+            console.log(process.listenerCount("SIGUSR1"), report.signal);
+            report.reportOnUncaughtException = true;
+            process.once("uncaughtException", () => {
+                console.log(files.length);
+                setTimeout(() => { throw new TypeError("mine"); });
+            });
+            process.on("exit", () => console.log(files[1]));
+            throw 1;
+        }));
+        process.kill(pid, "SIGUSR1");
+        setTimeout(() => {}, 1e9).unref();
+        const waits = setInterval(() => { if (files.length > 0) clearInterval(waits); }, 1);
+    "#);
+    let out = "1\n0 1\n[ [ 'own.json', 'SIGUSR1', 'Signal', '' ] ]\n0 SIGUSR1\n1\n[ 'own.json', 'Exception', 'Exception', 'TypeError: mine' ]\n";
+    assert_eq!(run.out, out);
+    assert!(
+        run.err.contains("Writing Node.js report to file: own.json"),
+        "{}",
+        run.err
     );
 }

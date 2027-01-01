@@ -181,8 +181,11 @@ pub struct State {
     pub timer_shapes: RefCell<Option<Shapes>>,
     /// What `process.nextTick` queued.
     ticks: RefCell<VecDeque<Callback>>,
-    /// When the event loop began, and how long it waited since then.
+    /// When all was there for a script.
+    pub ready: Cell<Duration>,
+    /// When the event loop began and ended, and how long it waited.
     pub loop_start: Cell<Option<Duration>>,
+    pub loop_exit: Cell<Option<Duration>>,
     pub loop_idle: Cell<Duration>,
     /// `process.exit` was called.
     exit: Cell<Option<u8>>,
@@ -476,7 +479,9 @@ impl Host {
             timers: RefCell::default(),
             timer_shapes: RefCell::default(),
             ticks: RefCell::default(),
+            ready: Cell::default(),
             loop_start: Cell::default(),
+            loop_exit: Cell::default(),
             loop_idle: Cell::default(),
             exit: Cell::new(None),
             deadline: Cell::default(),
@@ -522,6 +527,7 @@ impl Host {
         rt.set_import_meta_hook(Some(Rc::new(move |rt, object, name| {
             modules::import_meta(&meta, rt, object, name)
         })));
+        state.ready.set(state.machine.elapsed());
         Self {
             rt,
             state,
@@ -1186,6 +1192,7 @@ impl Host {
                 break;
             }
         }
+        self.state.loop_exit.set(Some(self.state.machine.elapsed()));
         let waiting = self.main.as_ref().is_some_and(|main| {
             matches!(
                 self.rt.promise_state_of(&main.value()),

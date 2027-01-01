@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use bmux_js::host::Rooted;
 use bmux_js::module::ModuleFailure;
@@ -253,6 +254,21 @@ fn define_measures(rt: &mut Runtime, state: &Rc<State>, natives: Gc) {
         };
         let files = files.iter().map(|file| rt.string_value(file)).collect();
         Ok(list(rt, files))
+    });
+    // When the program could run, and when its event loop began and ended, in milliseconds; -1
+    // before.
+    let own = Rc::clone(state);
+    rt.define_function(natives, "startTimes", 0, move |rt, _, _| {
+        let times = [
+            Some(own.ready.get()),
+            own.loop_start.get(),
+            own.loop_exit.get(),
+        ];
+        let shown = |time: Option<Duration>| time.map_or(-1.0, |time| time.as_secs_f64() * 1000.0);
+        Ok(list(
+            rt,
+            times.map(|time| Value::Number(shown(time))).into(),
+        ))
     });
     // When the event loop began and how long it waited, in milliseconds; nothing before.
     let own = Rc::clone(state);

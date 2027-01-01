@@ -200,5 +200,5 @@
     return new ELDHistogram(secret, resolution);
   }
 
-  return { createHistogram, monitorEventLoopDelay };
+  return { createHistogram, monitorEventLoopDelay, RecordableHistogram };
 })

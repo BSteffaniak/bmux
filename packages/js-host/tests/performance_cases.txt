@@ -319,3 +319,62 @@ once(emitter, "x").then(console.log, (e) => console.log(e.name));
 listeners.x(1, 2);
 ---
 [ 1, 2 ]
+### functions that are timed
+const { performance: p, PerformanceObserver, PerformanceEntry, createHistogram, timerify } = require("perf_hooks");
+const told = (act) => { try { console.log(act()); } catch (e) { console.log(e.name, e.code, e.message); } };
+for (const wrong of [[1], [() => {}, 1], [() => {}, { histogram: 1 }], [() => {}, { histogram: {} }]]) told(() => p.timerify(...wrong));
+function add(a, b) { return a + b; }
+class Point { constructor(x) { this.x = x; } }
+const timed = p.timerify(add), Timed = p.timerify(Point), histogram = createHistogram();
+told(() => [timed === p.timerify(add), p.timerify(timed) === timed, timerify === p.timerify, timed.name, timed.length, Object.keys(timed)]);
+told(() => timed(0, 0));
+new PerformanceObserver((list) => {
+  for (const e of list.getEntries()) console.log(e.name, e.entryType, e.detail, e.startTime >= 0, e.duration >= 0, e instanceof PerformanceEntry, e.constructor.name, Object.keys(e.toJSON()).join());
+}).observe({ entryTypes: ["function"] });
+told(() => timed(1, 2));
+told(() => [new Timed(5), new Timed(5) instanceof Point]);
+told(() => p.timerify(function fails() { throw new Error("own"); })());
+told(() => p.timerify(function that() { return typeof this; }).call(5));
+told(() => p.timerify(function last() { return { finally(act) { act(); return "finally"; } }; })());
+told(() => p.timerify(function none() { return { finally: 1 }; })());
+const counted = p.timerify(function counted() {}, { histogram });
+counted();
+counted();
+told(() => [histogram.count, histogram.min > 0, p.getEntriesByType("function")]);
+p.timerify(async function later() { await null; return 7; })().then(console.log);
+---
+TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.histogram" property must be an instance of RecordableHistogram. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "options.histogram" property must be an instance of RecordableHistogram. Received an instance of Object
+[ false, false, true, 'timerified add', 2, [ 'length', 'name' ] ]
+0
+3
+[ Point { x: 5 }, true ]
+Error undefined own
+object
+finally
+{ finally: 1 }
+[ 2, true, [] ]
+7
+add function [ 1, 2 ] true true true PerformanceNodeEntry name,entryType,startTime,duration,detail
+Point function [ 5 ] true true true PerformanceNodeEntry name,entryType,startTime,duration,detail
+Point function [ 5 ] true true true PerformanceNodeEntry name,entryType,startTime,duration,detail
+that function [] true true true PerformanceNodeEntry name,entryType,startTime,duration,detail
+last function [] true true true PerformanceNodeEntry name,entryType,startTime,duration,detail
+none function [] true true true PerformanceNodeEntry name,entryType,startTime,duration,detail
+counted function [] true true true PerformanceNodeEntry name,entryType,startTime,duration,detail
+counted function [] true true true PerformanceNodeEntry name,entryType,startTime,duration,detail
+later function [] true true true PerformanceNodeEntry name,entryType,startTime,duration,detail
+### how the program came to run
+const { performance: p, PerformanceEntry } = require("perf_hooks"), { nodeTiming: n } = p;
+const names = ["nodeStart", "v8Start", "environment", "bootstrapComplete"];
+console.log(n.name, n.entryType, n.startTime, n instanceof PerformanceEntry, n.constructor.name, n === p.nodeTiming, Object.keys(n.toJSON()).join(), Object.keys(p.toJSON()).join());
+console.log(names.every((name) => n[name] >= 0 && n[name] <= n.duration), n.nodeStart <= n.bootstrapComplete, n.loopStart <= n.duration, n.loopExit, n.idleTime, p.getEntriesByType("node"));
+setTimeout(() => { console.log(n.loopStart >= n.bootstrapComplete, n.loopExit, n.idleTime >= 0); }, 20);
+process.on("exit", () => { console.log(n.loopExit >= n.loopStart, n.duration >= n.loopExit); });
+---
+node node 0 true PerformanceNodeTiming true name,entryType,startTime,duration,nodeStart,v8Start,bootstrapComplete,environment,loopStart,loopExit,idleTime nodeTiming,timeOrigin,eventLoopUtilization
+true true true -1 0 []
+true -1 true
+true true

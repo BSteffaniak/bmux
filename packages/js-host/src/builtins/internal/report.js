@@ -14,27 +14,31 @@
       if (typeof file === "object" && file !== null) [file, err] = [undefined, file];
       else if (file !== undefined) wantString(file, "file");
       if (err !== undefined) wantObject(err, "err");
-      const now = new Date();
-      const name = file || settings.filename || nameAt(now);
-      const text = JSON.stringify(about(now, "API", name, err), null, settings.compact ? undefined : 2);
-      if (name === "stdout" || name === "stderr") process[name].write(`${text}\n`);
-      else {
-        require("fs").writeFileSync(path.resolve(settings.directory, name), `${text}\n`);
-        process.stderr.write(`\nWriting Node.js report to file: ${name}\nNode.js report completed\n`);
-      }
-      return name;
+      return write("JavaScript API", "API", file, err);
     },
     getReport(err) {
       if (err !== undefined) wantObject(err, "err");
-      return about(new Date(), "GetReport", null, err);
+      return about(new Date(), "JavaScript API", "GetReport", null, err);
     },
   };
-  const setting = (name, check, called = name) => {
+  function write(event, trigger, file, err) {
+    const now = new Date();
+    const name = file || settings.filename || nameAt(now);
+    const text = JSON.stringify(about(now, event, trigger, name, err), null, settings.compact ? undefined : 2);
+    if (name === "stdout" || name === "stderr") process[name].write(`${text}\n`);
+    else {
+      require("fs").writeFileSync(path.resolve(settings.directory, name), `${text}\n`);
+      process.stderr.write(`\nWriting Node.js report to file: ${name}\nNode.js report completed\n`);
+    }
+    return name;
+  }
+  const setting = (name, check, called = name, changed = () => {}) => {
     Object.defineProperty(report, name, {
       get: () => settings[name],
       set(value) {
         check(value, called);
         settings[name] = value;
+        changed(value);
       },
       enumerable: true, configurable: true,
     });
@@ -43,15 +47,28 @@
   for (const name of ["compact", "excludeNetwork", "excludeEnv"]) setting(name, wantBoolean);
   setting("signal", (value) => {
     wantString(value, "signal");
-    if (os.constants.signals[value] === undefined) throw fail(TypeError, "ERR_UNKNOWN_SIGNAL", `Unknown signal: ${value}`);
+    if (os.constants.signals[value] === undefined) {
+      const hint = os.constants.signals[value.toUpperCase()] === undefined ? "" : " (signals must use all capital letters)";
+      throw fail(TypeError, "ERR_UNKNOWN_SIGNAL", `Unknown signal: ${value}${hint}`);
+    }
+  }, "signal", listen);
+  for (const name of ["reportOnFatalError", "reportOnSignal", "reportOnUncaughtException"]) settings[name] = false;
+  // Nobody is left to write one then.
+  setting("reportOnFatalError", (value) => {
+    wantBoolean(value, "trigger");
+    if (value) throw unavailable("process.report.reportOnFatalError");
   });
-  // Nothing writes one by itself.
-  for (const name of ["reportOnFatalError", "reportOnSignal", "reportOnUncaughtException"]) {
-    settings[name] = false;
-    setting(name, (value) => {
-      wantBoolean(value, "trigger");
-      if (value) throw unavailable(`process.report.${name}`);
-    });
+  setting("reportOnSignal", wantBoolean, "trigger", listen);
+  setting("reportOnUncaughtException", wantBoolean, "trigger", (isOn) => {
+    // (See process.js.)
+    natives.reportUncaught = isOn ? (error) => { write("Exception", "Exception", undefined, Object(error) === error ? error : new Error(String(error))); } : undefined;
+  });
+  const onSignal = (name) => { write(name, "Signal", undefined, { stack: "" }); };
+  let heard;
+  function listen() {
+    if (heard !== undefined) process.off(heard, onSignal);
+    heard = settings.reportOnSignal ? settings.signal : undefined;
+    if (heard !== undefined) process.on(heard, onSignal);
   }
 
   const two = (number) => String(number).padStart(2, "0");
@@ -62,10 +79,10 @@
     return `report.${day}.${time}.${process.pid}.${threadId()}.${String(++written).padStart(3, "0")}.json`;
   }
 
-  function about(now, trigger, filename, error) {
+  function about(now, event, trigger, filename, error) {
     const permits = (scope) => natives.permits() || natives.permits(scope);
     const header = {
-      reportVersion: 5, event: "JavaScript API", trigger, filename,
+      reportVersion: 5, event, trigger, filename,
       dumpEventTime: now.toISOString().replace(/\.\d+/, ""), dumpEventTimeStamp: String(now.getTime()),
       processId: process.pid, threadId: threadId(), cwd: process.cwd(), commandLine: [...process.argv], nodejsVersion: process.version,
     };
