@@ -608,6 +608,25 @@ impl Screen {
         if opened && !self.search.is_empty() {
             self.searched();
         }
+        self.leave_removed();
+    }
+
+    /// Go to what the configuration names when the theme on show went with its package. The
+    /// window keeps the colors it has until something is chosen.
+    fn leave_removed(&mut self) {
+        if self.chosen().is_some() {
+            return;
+        }
+        let gone = std::mem::take(&mut self.now.theme);
+        self.editor = None;
+        self.notice = Some((
+            format!(
+                "The theme {} is not installed any more. This window keeps its colors until you \
+                 choose another look.",
+                title_of(&gone)
+            ),
+            false,
+        ));
     }
 
     pub fn tell(&mut self, text: impl Into<String>, bad: bool) {

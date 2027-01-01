@@ -407,6 +407,20 @@ fn themes_of_packages_are_told_apart() {
 }
 
 #[test]
+fn the_theme_in_use_may_be_removed_with_its_package() {
+    let mut test = Test::new();
+    test.screen.take(evenings(), true);
+    test.screen.now.theme = "a.pack/evening".to_owned();
+    test.asked();
+    test.screen.take(offer(some_themes()), false);
+    assert_eq!(test.screen.now.theme, "");
+    assert!(test.screen.mini().is_some(), "cards need its colors");
+    assert!(test.asked().is_empty(), "the window stays as it is");
+    let shown = test.drawn((160, 48));
+    assert!(shown.contains("Evening is not installed"), "{shown}");
+}
+
+#[test]
 fn a_themes_effects_or_ones_own() {
     let mine = Chosen {
         on: true,
