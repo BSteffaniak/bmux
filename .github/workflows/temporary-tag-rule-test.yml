@@ -1,0 +1,29 @@
+name: temporary tag rule test
+on:
+  push:
+    branches: [temporary-tag-rule-test]
+permissions:
+  contents: write
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {fetch-depth: 0}
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLD: 886ca6e70
+        run: |
+          old=$(git rev-parse "$OLD^{commit}")
+          repo="$GITHUB_REPOSITORY"
+          try() { echo "== $1"; shift; "$@" 2>&1 && echo RESULT ok || echo RESULT refused; }
+          try "api ref, old commit" gh api "repos/$repo/git/refs" -f ref=refs/tags/temporary-test-api -f sha="$old" --silent
+          try "git push, old commit" git push origin "$old:refs/tags/temporary-test-push"
+          try "draft release, old commit" gh release create temporary-test-draft --draft --target "$old" --title temporary --notes temporary
+          try "delete draft" gh release delete temporary-test-draft --yes
+          for t in temporary-test-api temporary-test-push; do
+            gh api -X DELETE "repos/$repo/git/refs/tags/$t" --silent 2>&1 || true
+          done
+          echo "left:"; git ls-remote --tags origin 'temporary-test-*'
