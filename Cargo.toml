@@ -718,6 +718,8 @@ rustls-pemfile = { version = "2.2.0", default-features = false, features = [
 rustls-platform-verifier = { version = "0.7.1", default-features = false }
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.157", default-features = false, features = [
+    # A number read and written again is the same number.
+    "float_roundtrip",
     "std",
 ] }
 signal-hook = { version = "0.4.6", default-features = false }
