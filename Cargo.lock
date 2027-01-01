@@ -8145,7 +8145,10 @@ dependencies = [
  "bmux_tab_bar_plugin_api",
  "serde_json",
  "switchy_async",
+ "switchy_env",
  "switchy_log",
+ "switchy_process",
+ "switchy_thread",
  "switchy_time",
  "switchy_uuid",
 ]

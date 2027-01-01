@@ -10,7 +10,7 @@ use sim_support::invariants::checked;
 use switchy_pty::PtySize;
 
 use crate::{
-    Invariant, Violations, clipboard, closing, draw, finder,
+    Invariant, Violations, clipboard, closing, draw, effects, finder,
     machine::{Machine, PROMPT, Ran},
     one_in, sidebar, tabs, themes,
     trouble::{self, Relays, Trouble},
@@ -369,6 +369,9 @@ impl<'a> Person<'a> {
                     themes::Tried::Left(kept) => self.theme = kept,
                     themes::Tried::Trying => return self.closes(window).await,
                 }
+            }
+            if at.name() == self.name() && effects::wanted(&window) {
+                effects::looks(self, &mut window, self.theme).await?;
             }
             if sidebar::wanted(&window) {
                 let mut listed = self.open.clone();

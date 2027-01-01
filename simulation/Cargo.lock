@@ -543,6 +543,7 @@ dependencies = [
  "bmux_session_terminal",
  "bmux_sessions_plugin",
  "bmux_sessions_plugin_api",
+ "bmux_shaders_plugin",
  "bmux_sidebar_plugin",
  "bmux_slots",
  "bmux_snapshot_plugin",
@@ -2062,6 +2063,28 @@ dependencies = [
  "bmux_plugin_schema_macros",
  "bmux_plugin_sdk",
  "serde",
+ "switchy_uuid",
+]
+
+[[package]]
+name = "bmux_shaders_plugin"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_clients_plugin_api",
+ "bmux_codec",
+ "bmux_ipc",
+ "bmux_plugin",
+ "bmux_plugin_schema_macros",
+ "bmux_plugin_sdk",
+ "bmux_shaders_plugin_api",
+ "bmux_tab_bar_plugin_api",
+ "serde_json",
+ "switchy_async",
+ "switchy_env",
+ "switchy_log",
+ "switchy_process",
+ "switchy_thread",
+ "switchy_time",
  "switchy_uuid",
 ]
 

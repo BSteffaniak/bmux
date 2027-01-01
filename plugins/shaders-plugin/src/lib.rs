@@ -23,7 +23,7 @@ mod questions;
 mod registry;
 mod server;
 
-use std::sync::{Arc, OnceLock};
+use switchy_thread::sync::{Arc, OnceLock};
 
 use bmux_plugin::wire_events::WireEventPort;
 use bmux_plugin_sdk::NativeCommandContext;

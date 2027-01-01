@@ -24,7 +24,8 @@ detach or close it. They copy an answer now and then (`src/clipboard.rs`): two i
 machines have a desktop, with a clipboard its programs share; at the others `bmux` copies
 through the terminal. With several tabs they click from one to another on the tab bar
 (`src/tabs.rs`), and in the Appearance panel they try themes, two of them drawn by Lua
-scripts, and keep one or none (`src/themes.rs`). Or they search for a tab in the
+scripts, and keep one or none (`src/themes.rs`). Some look for the effects bterm's windows draw (`bmux shaders`), which
+their terminal cannot (`src/effects.rs`). Or they search for a tab in the
 finder, which they open by its key or from the command palette, or name it in the form
 of an action they configured (`src/finder.rs`). They open and close the sidebar, and click
 tabs there too (`src/sidebar.rs`).

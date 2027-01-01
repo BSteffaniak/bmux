@@ -100,8 +100,7 @@ pub async fn panel(cx: &Call, context: &NativeCommandContext) -> Outcome {
     let pane = context
         .invocation_source
         .is_cli()
-        // simulation-safe: only a command line reads its own shell's environment
-        .then(|| std::env::var("BMUX_PANE_ID").ok()?.parse().ok())
+        .then(|| switchy_env::var("BMUX_PANE_ID").ok()?.parse().ok())
         .flatten();
     let mut host = cx
         .host()
@@ -252,19 +251,19 @@ pub async fn status(cx: &Call, context: &NativeCommandContext) -> Outcome {
     if arguments.flag("--json") {
         let json =
             serde_json::to_string_pretty(&windows).map_err(|error| failed(error.to_string()))?;
-        println!("{json}");
+        switchy_process::println!("{json}");
     } else {
         // A server from before there were questions has none.
         let late = shaders_late_state_v1::v1::Client::remote(cx.require_host("shaders")?.clone());
         let late = late.windows().await.unwrap_or_default();
-        print!("{}", status_text(&windows, &late));
+        switchy_process::print!("{}", status_text(&windows, &late));
     }
     Ok(0)
 }
 
 pub async fn preset_list(cx: &Call, context: &NativeCommandContext) -> Outcome {
     let windows = windows(cx, &Arguments(&context.arguments)).await?;
-    print!("{}", presets_text(&windows));
+    switchy_process::print!("{}", presets_text(&windows));
     Ok(0)
 }
 

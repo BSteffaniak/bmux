@@ -48,6 +48,7 @@
 
 mod clipboard;
 mod closing;
+mod effects;
 mod finder;
 mod gathering;
 mod machine;

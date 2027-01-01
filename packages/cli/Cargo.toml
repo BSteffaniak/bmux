@@ -298,6 +298,7 @@ everyday-plugins = [
 simulator = [
     "bmux_control_catalog_plugin?/simulator",
     "bmux_performance_plugin?/simulator",
+    "bmux_shaders_plugin?/simulator",
     "bmux_decoration_plugin?/simulator",
     "bmux_decoration_plugin_renderer?/simulator",
     "bmux_attach_pipeline/simulator",

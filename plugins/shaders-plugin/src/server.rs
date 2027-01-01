@@ -1,7 +1,7 @@
 //! The service: windows report here, and everybody else changes them through here.
 
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
+use switchy_thread::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use bmux_plugin_sdk::WireEventSink;
 use bmux_plugin_sdk::author::{self, Call};

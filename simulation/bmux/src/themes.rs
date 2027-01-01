@@ -16,7 +16,7 @@ use crate::{
 /// Opens the Appearance panel (Ctrl+Alt+T).
 const APPEARANCE: &str = "\x1b\x14";
 /// What the panel shows as long as it is open.
-const PANEL: &str = "Appearance";
+pub const PANEL: &str = "Appearance";
 /// How long someone takes between two presses of the escape key.
 const MOMENT: Duration = Duration::from_millis(300);
 /// The smallest window the panel is used in, in columns and rows.
@@ -86,7 +86,12 @@ fn below(n: u64) -> u64 {
 
 /// Whether someone tries themes in `window` now.
 pub fn wanted(window: &Window) -> bool {
-    window.width() >= ROOM.0 && window.height() >= ROOM.1 && below(4) == 0
+    room(window) && below(4) == 0
+}
+
+/// Whether the panel is used in a window of this size.
+pub fn room(window: &Window) -> bool {
+    window.width() >= ROOM.0 && window.height() >= ROOM.1
 }
 
 /// `window` has the look `kept`.
@@ -110,8 +115,7 @@ pub async fn look(person: &Person<'_>, window: &Window, kept: Kept) -> Option<()
 
 /// `window` tells how busy its panes are, if the look `kept` does.
 async fn figures(person: &Person<'_>, window: &Window, kept: Kept) -> Option<()> {
-    let room = window.width() >= ROOM.0 && window.height() >= ROOM.1;
-    if !room || !kept.is_some_and(|theme| theme.figures) {
+    if !room(window) || !kept.is_some_and(|theme| theme.figures) {
         return Some(());
     }
     if wait(|| window.lines().iter().any(|line| measured(line))).await {
