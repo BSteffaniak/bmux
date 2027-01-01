@@ -802,6 +802,60 @@ fn hints_are_taken_and_requests_say_how_urgent_they_are() {
     assert_eq!(state.urgencies["a.svg"], "u=3, i");
 }
 
+/// A server with a busy connection sends what the page waits for before the rest.
+#[test]
+fn requests_say_what_can_wait() {
+    let names = [
+        "sync.js",
+        "defer.js",
+        "async.js",
+        "urgent.js",
+        "m.js",
+        "low.js",
+        "dep.js",
+        "high.svg",
+        "added.js",
+    ];
+    let site = Site::new(
+        &[
+            (
+                "sync.js",
+                "const s = document.createElement('script'); s.src = 'added.js'; \
+                 document.head.append(s)",
+            ),
+            ("defer.js", ""),
+            ("async.js", ""),
+            ("urgent.js", ""),
+            ("m.js", ""),
+            ("low.js", "import './dep.js'"),
+            ("dep.js", ""),
+            ("high.svg", ""),
+            ("added.js", ""),
+        ],
+        &[],
+    );
+    let source = "<script src=sync.js></script><script defer src=defer.js></script>\
+        <script async src=async.js></script>\
+        <script async fetchpriority=high src=urgent.js></script>\
+        <script type=module src=m.js></script>\
+        <link rel=modulepreload fetchpriority=low href=low.js>\
+        <img fetchpriority=high src=high.svg>";
+    let page = load(&site, source, true, &[]);
+    let _ = page.layout(VIEW);
+    let started = Instant::now();
+    while site.requests().len() < names.len() && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let state = site.0.lock().unwrap();
+    let said = names.map(|name| state.urgencies.get(name).map_or("none", String::as_str));
+    assert_eq!(
+        said,
+        [
+            "u=1", "u=1", "u=3", "u=1", "u=1", "u=3", "u=3", "u=1, i", "u=3"
+        ]
+    );
+}
+
 /// Scripts that nothing waits for go after the stylesheets, wherever they are in the head.
 #[test]
 fn stylesheets_go_before_scripts_that_can_wait() {

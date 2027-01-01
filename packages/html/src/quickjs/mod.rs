@@ -1268,15 +1268,16 @@ impl WebHost for PageHost {
 
     fn load_script_ahead(&self, node: Option<NodeId>, url: &str, is_module: bool) -> bool {
         let crossorigin = node.and_then(|node| self.crossorigin(node));
-        if is_module {
-            self.assets.load_module_ahead(url, crossorigin.as_deref())
-        } else {
-            self.assets.load_ahead(
-                url,
-                bmux_web_fetch::Destination::Script,
-                crossorigin.as_deref(),
-            )
-        }
+        let wish = node.and_then(|node| self.page.borrow().attribute(node, "fetchpriority"));
+        // (A scan of the source found those that the parser waits for: the others were
+        // inserted by scripts, and nothing waits for them.)
+        let is_async = node.is_some() && !is_module;
+        let how = crate::assets::How {
+            is_module,
+            priority: crate::assets::script_priority(wish.as_deref(), is_async),
+        };
+        self.assets
+            .load_script_ahead(url, crossorigin.as_deref(), how)
     }
 
     fn imports_ahead(&self, node: Option<NodeId>, url: &str) -> Option<std::sync::Arc<[String]>> {

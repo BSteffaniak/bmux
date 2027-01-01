@@ -28,7 +28,7 @@ use bmux_web_fetch::transport::Streaming;
 use bmux_web_fetch::{
     AddressKind, AddressRefusal, BlobEntry, BlockingTransport, Destination, FetchClient,
     FetchConfig, FetchHost, Fetcher, FileData, HttpRequest, HttpResponse, MimeType, NetworkError,
-    NetworkErrorKind, ReferrerPolicy, Request, ResourcePolicy, Response, SocketTransport,
+    NetworkErrorKind, Priority, ReferrerPolicy, Request, ResourcePolicy, Response, SocketTransport,
     StaticHost, StreamingTransport, Url,
 };
 
@@ -1455,11 +1455,11 @@ impl AssetLoader {
         }
         !self
             .ahead_of()
-            .is_some_and(|loads| loads.start(&key, false))
+            .is_some_and(|loads| loads.start(&key, How::default()))
             || ahead.is_here(&key)
     }
 
-    /// Starts to load what a scan of the source found (`is_module`: with what it imports), under
+    /// Starts to load what a scan of the source found (a module: with what it imports), under
     /// what the document says before it, too.
     #[cfg(feature = "native")]
     pub(crate) fn scan_found(
@@ -1468,11 +1468,11 @@ impl AssetLoader {
         url: &str,
         destination: Destination,
         crossorigin: Option<&str>,
-        is_module: bool,
+        how: How,
     ) {
         if let Some(mut loads) = self.ahead_of() {
             loads.before = Arc::clone(before);
-            loads.start(&self.ahead_key(url, destination, crossorigin), is_module);
+            loads.start(&self.ahead_key(url, destination, crossorigin), how);
         }
     }
 
@@ -1506,10 +1506,10 @@ impl AssetLoader {
         }
     }
 
-    /// [`Self::load_ahead`] for a module script, whose static imports follow it.
+    /// [`Self::load_ahead`] for a script, and for the static imports of a module.
     #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
     #[must_use]
-    pub fn load_module_ahead(&self, url: &str, crossorigin: Option<&str>) -> bool {
+    pub(crate) fn load_script_ahead(&self, url: &str, crossorigin: Option<&str>, how: How) -> bool {
         let Some(ahead) = &self.ahead else {
             return true;
         };
@@ -1517,7 +1517,7 @@ impl AssetLoader {
         if ahead.knows(&key) {
             return ahead.is_here(&key);
         }
-        !self.ahead_of().is_some_and(|loads| loads.start(&key, true))
+        !self.ahead_of().is_some_and(|loads| loads.start(&key, how))
     }
 
     /// What a module that went ahead imports statically, as it is written there.
@@ -1802,6 +1802,38 @@ fn loads_beside(hooks: &NetworkHooks) -> Option<Arc<Ahead>> {
     Some(Arc::new(Ahead::new(spawn, hooks.wake.clone())))
 }
 
+/// How something loads beside the page.
+#[derive(Debug, Clone, Copy)]
+pub struct How {
+    /// Whether it is a module script, which what it imports follows.
+    #[cfg_attr(not(any(feature = "bmux_js", feature = "quickjs")), allow(dead_code))]
+    pub is_module: bool,
+    /// How much the page needs it, as far as the element says.
+    pub priority: Priority,
+}
+
+impl Default for How {
+    fn default() -> Self {
+        Self {
+            is_module: false,
+            priority: Priority::Auto,
+        }
+    }
+}
+
+/// The priority of a script whose element says `fetchpriority`. Nothing waits for one that
+/// `is_async`.
+#[cfg(any(feature = "native", feature = "bmux_js", feature = "quickjs"))]
+pub fn script_priority(fetchpriority: Option<&str>, is_async: bool) -> Priority {
+    match fetchpriority.map(|value| value.trim().to_ascii_lowercase()) {
+        Some(value) if value == "low" => Priority::Low,
+        Some(value) if value == "high" && !is_async => Priority::High,
+        Some(value) if value == "high" => Priority::Auto,
+        _ if is_async => Priority::Low,
+        _ => Priority::Auto,
+    }
+}
+
 /// What a load beside the page needs of its document. The document does not live longer for it.
 #[derive(Clone)]
 struct LoadsAhead {
@@ -1814,7 +1846,7 @@ struct LoadsAhead {
 
 impl LoadsAhead {
     /// Starts to load `key` (for a module, then what it imports). Whether it did, or is.
-    fn start(&self, key: &Key, is_module: bool) -> bool {
+    fn start(&self, key: &Key, how: How) -> bool {
         let (Some(ahead), Some(fetchers), Some(document)) = (
             self.ahead.upgrade(),
             self.fetchers.upgrade(),
@@ -1846,13 +1878,19 @@ impl LoadsAhead {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .csp_generation;
-        let load = network.open_asset(&streaming, &key.url, key.destination, key.cors);
+        let load = network.open_asset(
+            &streaming,
+            &key.url,
+            key.destination,
+            key.cors,
+            how.priority,
+        );
         let loads = self.clone();
         ahead.load(key, load, move |key, result| {
             let followed = result
                 .as_ref()
                 .ok()
-                .and_then(|asset| loads.follow(&key, is_module, &asset.bytes));
+                .and_then(|asset| loads.follow(&key, how, &asset.bytes));
             let ahead = loads.ahead.clone();
             #[cfg(feature = "native")]
             let source = result
@@ -1875,7 +1913,7 @@ impl LoadsAhead {
             match source {
                 Some(source) if is_style => return crate::beside::parse(source, finish),
                 #[cfg(feature = "bmux_js")]
-                Some(source) => return crate::beside::compile(source, name, is_module, finish),
+                Some(source) => return crate::beside::compile(source, name, how.is_module, finish),
                 _ => drop(name),
             }
             finish();
@@ -1883,7 +1921,7 @@ impl LoadsAhead {
     }
 
     /// Starts to load what a stylesheet or module needs at once. What a module imports.
-    fn follow(&self, key: &Key, is_module: bool, bytes: &[u8]) -> Option<Vec<String>> {
+    fn follow(&self, key: &Key, how: How, bytes: &[u8]) -> Option<Vec<String>> {
         let join = |href: &str| {
             let base = Url::parse(&key.url).ok()?;
             Some(base.join(href).ok()?.into_string())
@@ -1897,13 +1935,13 @@ impl LoadsAhead {
                             cors: None,
                             ..key.clone()
                         },
-                        false,
+                        how,
                     );
                 }
             }
         }
         #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
-        if is_module {
+        if how.is_module {
             let imports = bmux_web_api::static_imports(&String::from_utf8_lossy(bytes));
             for specifier in &imports {
                 // (The page resolves the others with its import map.)
@@ -1918,13 +1956,12 @@ impl LoadsAhead {
                             cors: None,
                             ..key.clone()
                         },
-                        true,
+                        how,
                     );
                 }
             }
             return Some(imports);
         }
-        let _ = is_module;
         None
     }
 }

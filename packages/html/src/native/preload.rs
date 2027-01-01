@@ -11,9 +11,9 @@ use bmux_html_parser::tokenizer::{
     SinkResult, State, Tag, TagKind, Token, TokenSink, Tokenizer, TokenizerOpts,
 };
 use bmux_html_parser::{Attribute, Position, tokenizer::RunResult};
-use bmux_web_fetch::{Destination, Url};
+use bmux_web_fetch::{Destination, Priority, Url};
 
-use crate::assets::{AssetLoader, MetaPolicies};
+use crate::assets::{AssetLoader, How, MetaPolicies, script_priority};
 
 /// Starts to load the stylesheets, scripts (with `scripting`) and images of `source`.
 pub fn scan(source: &str, assets: &AssetLoader, scripting: bool) {
@@ -151,7 +151,16 @@ struct Later {
     crossorigin: Option<String>,
     /// The policies where it stands.
     before: Arc<MetaPolicies>,
-    is_module: bool,
+    how: How,
+}
+
+/// How the script that `tag` is, or is about, loads.
+fn how(tag: &Tag, is_module: bool) -> How {
+    let is_async = tag.attr("async").is_some();
+    How {
+        is_module,
+        priority: script_priority(tag.attr("fetchpriority"), is_async),
+    }
 }
 
 fn has_token(tag: &Tag, name: &str, token: &str) -> bool {
@@ -185,8 +194,18 @@ impl Scanner {
     fn load(&self, tag: &Tag, name: &str, destination: Destination) {
         if let Some(url) = tag.attr(name).and_then(|href| self.url(href)) {
             let crossorigin = tag.attr("crossorigin");
+            let priority = match destination {
+                Destination::Image if is(tag, "fetchpriority", "high") => Priority::High,
+                Destination::Image if is(tag, "fetchpriority", "low") => Priority::Low,
+                Destination::Script => script_priority(tag.attr("fetchpriority"), false),
+                _ => Priority::Auto,
+            };
+            let how = How {
+                is_module: false,
+                priority,
+            };
             self.assets
-                .scan_found(&self.before, &url, destination, crossorigin, false);
+                .scan_found(&self.before, &url, destination, crossorigin, how);
         }
     }
 
@@ -196,17 +215,17 @@ impl Scanner {
             &script.url,
             Destination::Script,
             script.crossorigin.as_deref(),
-            script.is_module,
+            script.how,
         );
     }
 
     /// Loads a script that nothing waits for.
-    fn load_later(&mut self, url: String, crossorigin: Option<&str>, is_module: bool) {
+    fn load_later(&mut self, url: String, crossorigin: Option<&str>, how: How) {
         let script = Later {
             url,
             crossorigin: crossorigin.map(str::to_string),
             before: Arc::clone(&self.before),
-            is_module,
+            how,
         };
         match &mut self.later {
             Some(later) => later.push(script),
@@ -226,7 +245,7 @@ impl Scanner {
             match tag.attr("src") {
                 Some(src) => {
                     if let Some(url) = self.url(src) {
-                        self.load_later(url, tag.attr("crossorigin"), true);
+                        self.load_later(url, tag.attr("crossorigin"), how(tag, true));
                     }
                 }
                 None => self.module = Some(String::new()),
@@ -237,7 +256,7 @@ impl Scanner {
             if tag.attr("async").is_none() && tag.attr("defer").is_none() {
                 self.load(tag, "src", Destination::Script);
             } else if let Some(url) = tag.attr("src").and_then(|src| self.url(src)) {
-                self.load_later(url, tag.attr("crossorigin"), false);
+                self.load_later(url, tag.attr("crossorigin"), how(tag, false));
             }
         }
     }
@@ -257,7 +276,7 @@ impl Scanner {
         } else if self.scripting && has_token(tag, "rel", "modulepreload") {
             // (Imports are what it is for, and they have no `crossorigin` of their own.)
             if let Some(url) = tag.attr("href").and_then(|href| self.url(href)) {
-                self.load_later(url, None, true);
+                self.load_later(url, None, how(tag, true));
             }
         } else if has_token(tag, "rel", "preload") {
             self.preload(tag);
@@ -288,7 +307,7 @@ impl Scanner {
             && is(tag, "as", "script")
             && let Some(url) = tag.attr("href").and_then(|href| self.url(href))
         {
-            self.load_later(url, tag.attr("crossorigin"), false);
+            self.load_later(url, tag.attr("crossorigin"), how(tag, false));
         }
     }
 
@@ -357,7 +376,14 @@ impl Scanner {
                         .any(|start| specifier.starts_with(start))
                         && let Some(url) = self.url(&specifier)
                     {
-                        self.load_later(url, None, true);
+                        self.load_later(
+                            url,
+                            None,
+                            How {
+                                is_module: true,
+                                ..How::default()
+                            },
+                        );
                     }
                 }
                 #[cfg(not(any(feature = "bmux_js", feature = "quickjs")))]

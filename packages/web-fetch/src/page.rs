@@ -17,7 +17,8 @@ use crate::headers::{HeaderList, isomorphic_decode};
 use crate::host::FetchHost;
 use crate::mime::{MimeType, SniffContext, SniffInput, sniff_in_context};
 use crate::request::{
-    CacheMode, CredentialsMode, Destination, FetchClient, Mode, RedirectMode, Referrer, Request,
+    CacheMode, CredentialsMode, Destination, FetchClient, Mode, Priority, RedirectMode, Referrer,
+    Request,
 };
 use crate::response::{Response, ResponseType};
 use crate::socket::{Handshake, Opened, Socket, Sockets};
@@ -247,8 +248,14 @@ impl<B: BlockingTransport> PageFetcher<B> {
         href: &str,
         destination: Destination,
         cors: Option<CredentialsMode>,
+        priority: Priority,
     ) -> impl Future<Output = Result<Asset, NetworkError>> + Send + use<U, B> {
-        let request = self.asset_request(href, destination, cors);
+        let request = self
+            .asset_request(href, destination, cors)
+            .map(|request| Request {
+                priority,
+                ..request
+            });
         let fetcher = fetcher.clone();
         async move {
             let (response, bytes) = fetcher.fetch_bytes(request?).await?;

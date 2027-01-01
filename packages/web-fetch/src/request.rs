@@ -445,6 +445,8 @@ impl Request {
         match (self.priority, self.destination) {
             (_, Destination::Document) => "u=0, i",
             (_, Destination::Style) | (Priority::High, Destination::Script) => "u=0",
+            // (Before images, which are of use in part: nothing waits for it, but it runs.)
+            (Priority::Low, Destination::Script) => "u=3",
             (Priority::Low, _) => "u=4, i",
             (_, Destination::Script | Destination::Font) => "u=1",
             (_, Destination::Image) if !matches!(self.priority, Priority::High) => "u=3, i",
