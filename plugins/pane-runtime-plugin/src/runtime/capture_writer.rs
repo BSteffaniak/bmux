@@ -476,8 +476,8 @@ impl Reservation {
         if !matches!(self.class, Class::Control)
             || cols == 0
             || rows == 0
-            || cols > 1000
-            || rows > 1000
+            || cols > bmux_terminal_grid::MAX_SCREEN_SIDE
+            || rows > bmux_terminal_grid::MAX_SCREEN_SIDE
         {
             return Err(failed("invalid reserved resize"));
         }

@@ -131,6 +131,16 @@ use switchy_uuid::Uuid;
 
 type RecordingPayload = ProtocolRecordingPayload<Event, ErrorCode>;
 
+/// `cols` and `rows` as a screen has them at most, whatever a client asks for.
+fn screen_size(cols: u16, rows: u16) -> [u16; 2] {
+    use bmux_terminal_grid::{MAX_SCREEN_CELLS, MAX_SCREEN_SIDE};
+    let cols = cols.clamp(1, MAX_SCREEN_SIDE);
+    let most = u16::try_from(MAX_SCREEN_CELLS / usize::from(cols)).unwrap_or(u16::MAX);
+    [cols, rows.min(most).min(MAX_SCREEN_SIDE)]
+}
+
+/// The most rows of history one window of it shows.
+const MAX_WINDOW_ROWS: u16 = bmux_terminal_grid::MAX_SCREEN_SIDE;
 const MAX_WINDOW_OUTPUT_BUFFER_BYTES: usize = 1_048_576;
 const MAX_NODE_OUTPUT_BUFFER_BYTES: usize = 256 * 1_048_576;
 const RESPONSE_METADATA_HEADROOM: usize = 65_536;
@@ -8582,7 +8592,7 @@ impl SessionRuntimeManager {
             runtime.observer_projections.remove(&client_id);
             return Ok(viewport);
         }
-        if cols == 0 || rows == 0 || usize::from(cols) * usize::from(rows) > 262_144 {
+        if cols == 0 || rows == 0 || usize::from(cols) * usize::from(rows) > bmux_terminal_grid::MAX_SCREEN_CELLS {
             return Err(SessionRuntimeError::Closed);
         }
         let viewport = AttachViewport::normalized(cols, rows, 0, 0, 0, 0);
@@ -12611,6 +12621,7 @@ impl SessionRuntimeManager {
             return Err(SessionRuntimeError::NotAttached);
         }
 
+        let [cols, rows] = screen_size(cols, rows);
         let viewport = AttachViewport::normalized(
             cols,
             rows,
@@ -15496,7 +15507,7 @@ fn anchored_pin(
     request: &crate::handlers::attach_state::AnchoredHistoryImagesArgs,
     client: ClientId,
 ) -> Result<Arc<CapturedPinGrid>, SessionRuntimeError> {
-    if request.width == 0 || request.width > 4096 || request.rows == 0 || request.rows > 256 {
+    if request.width == 0 || request.width > 4096 || request.rows == 0 || request.rows > MAX_WINDOW_ROWS {
         return Err(SessionRuntimeError::ResponseBudgetExceeded);
     }
     let handle = host
@@ -15623,7 +15634,7 @@ fn captured_image_window_impl(
     client: ClientId,
     reflow: bool,
 ) -> Result<Vec<u8>, SessionRuntimeError> {
-    if request.rows == 0 || request.rows > 256 {
+    if request.rows == 0 || request.rows > MAX_WINDOW_ROWS {
         return Err(SessionRuntimeError::ResponseBudgetExceeded);
     }
     let handle = host
@@ -15656,7 +15667,7 @@ fn encode_reflowed_image_window(
     pin: &CapturedPinGrid,
     request: &crate::handlers::attach_state::HistoryImagesArgs,
 ) -> Result<Vec<u8>, SessionRuntimeError> {
-    if request.width == 0 || request.width > 4096 || request.rows == 0 || request.rows > 256 {
+    if request.width == 0 || request.width > 4096 || request.rows == 0 || request.rows > MAX_WINDOW_ROWS {
         return Err(SessionRuntimeError::ResponseBudgetExceeded);
     }
     let mut budget = RESPONSE_OUTPUT_BUDGET;
@@ -15729,7 +15740,7 @@ fn encode_captured_image_window(
     request: &crate::handlers::attach_state::HistoryImagesArgs,
 ) -> Result<Vec<u8>, SessionRuntimeError> {
     if request.rows == 0
-        || request.rows > 256
+        || request.rows > MAX_WINDOW_ROWS
         || usize::from(request.width) != pin.grid.width()
         || request.scrollback_offset as usize > pin.grid.max_scrollback_offset()
     {
@@ -19439,6 +19450,14 @@ exit 7"#
             .set_attach_viewport(session_id, client_id, 10, 5, 4, 9, 4, 9, 0, 0)
             .expect("set over-reserved viewport");
         assert_eq!(response, (10, 5, 4, 0, 0, 9));
+        // No client makes a session's panes larger than a screen.
+        let huge = manager
+            .set_attach_viewport(session_id, client_id, u16::MAX, u16::MAX, 0, 0, 0, 0, 0, 0)
+            .unwrap();
+        assert_eq!(huge, (4096, 192, 0, 0, 0, 0));
+        manager
+            .set_attach_viewport(session_id, client_id, 10, 5, 4, 9, 4, 9, 0, 0)
+            .unwrap();
         assert_eq!(
             manager.runtimes[&session_id].attach_viewport,
             Some(AttachViewport::normalized(10, 5, 4, 9, 4, 9))

@@ -7,10 +7,11 @@ use std::{collections::BTreeMap, time::Instant};
 use bmux_error::{Result, ensure};
 use switchy_digest::Sha256;
 
-use crate::zoom::{ZoomAction, ZoomConfiguration, ZoomController};
+use crate::zoom::{Drawable, ZoomAction, ZoomConfiguration, ZoomController, ZoomLimit};
 
 /// The pane scales the native attachment accepts, in thousandths.
-pub(crate) const SCALE_MILLIS: std::ops::RangeInclusive<u16> = 125..=8000;
+pub(crate) const SCALE_MILLIS: std::ops::RangeInclusive<u16> =
+    bmux_tui::grid_fragment::GridTransform::SCALE_MILLIS;
 
 /// `millis` as a scale the attachment accepts: the nearest one in [`SCALE_MILLIS`].
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Clamped to a u16 range.
@@ -105,6 +106,7 @@ impl PaneViewRestoreToken {
 /// caller's retained preparation and complete-output commit path.
 pub struct PaneZoomState {
     configuration: ZoomConfiguration,
+    drawable: Drawable,
     views: BTreeMap<PaneViewBinding, ZoomController>,
 }
 
@@ -113,6 +115,7 @@ impl PaneZoomState {
         configuration.validate()?;
         Ok(Self {
             configuration,
+            drawable: Drawable::ANY,
             views: BTreeMap::new(),
         })
     }
@@ -139,8 +142,9 @@ impl PaneZoomState {
         );
         let mut policy = self.configuration.clone();
         policy.remember = true;
-        self.views
-            .insert(binding, ZoomController::new(policy, Some(scale))?);
+        let mut controller = ZoomController::new(policy, Some(scale))?;
+        controller.set_drawable(self.drawable);
+        self.views.insert(binding, controller);
         Ok(true)
     }
 
@@ -162,7 +166,8 @@ impl PaneZoomState {
             self.views.len() < MAX_VIEWS,
             "too many local pane zoom views"
         );
-        let controller = ZoomController::new(self.configuration.clone(), remembered)?;
+        let mut controller = ZoomController::new(self.configuration.clone(), remembered)?;
+        controller.set_drawable(self.drawable);
         self.views.insert(binding, controller);
         Ok(true)
     }
@@ -195,6 +200,11 @@ impl PaneZoomState {
         self.views.get(binding).map(ZoomController::target_scale)
     }
 
+    pub(crate) fn shown(&self, binding: &PaneViewBinding) -> Option<(f64, Option<ZoomLimit>)> {
+        let controller = self.views.get(binding)?;
+        Some((controller.shown_scale(), controller.limit()))
+    }
+
     #[must_use]
     pub fn needs_frame(&self, now: Instant) -> bool {
         self.views
@@ -212,6 +222,14 @@ impl PaneZoomState {
     /// Remove attachment-local state only; never delete resources or preferences.
     pub fn remove(&mut self, binding: &PaneViewBinding) -> bool {
         self.views.remove(binding).is_some()
+    }
+
+    /// Takes the scales panes can be drawn at. What was asked for stays wanted.
+    pub(crate) fn set_drawable(&mut self, drawable: Drawable) {
+        for controller in self.views.values_mut() {
+            controller.set_drawable(drawable);
+        }
+        self.drawable = drawable;
     }
 
     /// Invalid policy leaves every view unchanged. Remembered state is not reloaded.

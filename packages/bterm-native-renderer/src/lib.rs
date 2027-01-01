@@ -11,6 +11,7 @@ mod gpu_timing;
 mod grid;
 mod image_upload;
 mod images;
+mod label;
 mod layers;
 mod native;
 pub mod palette;
@@ -26,6 +27,7 @@ pub type SurfaceTarget = std::sync::Arc<dyn wgpu::DisplayAndWindowHandle>;
 
 pub use bmux_frontend_runtime::geometry::PhysicalSize;
 pub use bmux_gpu::drivers;
+pub use label::Label;
 pub use native::PICTURE_CAPABILITIES;
 pub use palette::{CursorOptions, DefaultCursorShape, TerminalPalette};
 pub use renderer::{

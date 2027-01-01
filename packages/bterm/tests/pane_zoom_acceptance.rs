@@ -225,7 +225,7 @@ fn invalid_policy_is_atomic_and_live_view_work_is_bounded() {
         .apply(&view, ZoomAction::SetScale(1.5), 16.0, now)
         .unwrap();
     let mut invalid = policy();
-    invalid.max_scale = f64::NAN;
+    invalid.max_scale = Some(f64::NAN);
     assert!(state.reconfigure(invalid, now).is_err());
     assert_eq!(state.target_scale(&view), Some(1.5));
     assert!(state.remove(&view));

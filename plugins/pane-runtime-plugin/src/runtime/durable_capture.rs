@@ -194,6 +194,11 @@ pub(super) struct Admitted {
     pub mono_ns: u64,
 }
 
+fn valid_size(cols: u16, rows: u16) -> bool {
+    let sides = 1..=bmux_terminal_grid::MAX_SCREEN_SIDE;
+    sides.contains(&cols) && sides.contains(&rows)
+}
+
 impl Admitted {
     /// Its raw output bytes, and it as stored: its length, then its JSON.
     fn frame(self) -> std::io::Result<(u64, Vec<u8>)> {
@@ -202,7 +207,7 @@ impl Admitted {
                 data.len() <= EVENT_BYTES && u64::try_from(data.len()).ok() == Some(self.raw_bytes)
             }
             TerminalCaptureEventKind::Resize { cols, rows } => {
-                self.raw_bytes == 0 && *cols > 0 && *rows > 0 && *cols <= 1000 && *rows <= 1000
+                self.raw_bytes == 0 && valid_size(*cols, *rows)
             }
         };
         if !valid {
@@ -482,7 +487,7 @@ impl DurableCapture {
                             .ok_or_else(|| std::io::Error::other("capture raw length overflow"))?;
                     }
                     TerminalCaptureEventKind::Resize { cols, rows } => {
-                        if cols == 0 || rows == 0 || cols > 1000 || rows > 1000 {
+                        if !valid_size(cols, rows) {
                             return Err(std::io::Error::other("invalid committed geometry"));
                         }
                     }

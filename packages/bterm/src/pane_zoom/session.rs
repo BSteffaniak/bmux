@@ -2,6 +2,7 @@
 //! CLI-issued tokens; this module never resolves focus, hover, or source geometry.
 use std::{
     collections::BTreeMap,
+    ops::RangeInclusive,
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -10,7 +11,7 @@ use bmux_error::Result;
 
 use super::{PaneViewBinding, PaneViewRestoreToken, PaneZoomState, SCALE_MILLIS};
 use crate::{
-    zoom::{ZoomAction, ZoomConfiguration},
+    zoom::{Drawable, ZoomAction, ZoomConfiguration, ZoomLimit},
     zoom_preferences::{PreferenceStore, ZoomPreferences},
 };
 
@@ -83,13 +84,13 @@ impl<T> Active<T> {
 /// retarget an existing transition. CLI must revalidate tokens at dequeue.
 pub(crate) struct PaneZoomSession<T> {
     state: PaneZoomState,
-    // Logical requested intent is never reconfigured with a raster/DPI cap.
+    // What was asked for, whether or not it can be drawn at the window's size.
     requested: PaneZoomState,
     active: BTreeMap<PaneViewBinding, Active<T>>,
     store: Option<PreferenceStore>,
     remember: bool,
-    policy: ZoomConfiguration,
-    raster_cap: u16,
+    /// The scales a pane can be drawn at now, in thousandths.
+    range: RangeInclusive<u16>,
     pending: BTreeMap<PaneViewBinding, (Instant, PaneViewRestoreToken, f64)>,
     loading: Option<RestoreLoad<T>>,
     loaded: std::collections::BTreeSet<PaneViewBinding>,
@@ -98,23 +99,24 @@ pub(crate) struct PaneZoomSession<T> {
     save_spawn_failures: u8,
 }
 
-fn bounded_policy(mut policy: ZoomConfiguration) -> Result<ZoomConfiguration> {
-    policy.validate()?;
-    let [least, most] = [SCALE_MILLIS.start(), SCALE_MILLIS.end()].map(|m| f64::from(*m) / 1000.0);
-    policy.min_scale = policy.min_scale.clamp(least, most);
-    policy.max_scale = policy.max_scale.clamp(policy.min_scale, most);
-    Ok(policy)
+/// Scales in thousandths as [`Drawable`].
+fn drawable(range: &RangeInclusive<u16>) -> Drawable {
+    let [smallest, largest] = [range.start(), range.end()].map(|m| f64::from(*m) / 1000.0);
+    Drawable { smallest, largest }
 }
 
 impl<T: Clone> PaneZoomSession<T> {
     pub(crate) fn new(policy: ZoomConfiguration, store: Option<PreferenceStore>) -> Result<Self> {
-        let policy = bounded_policy(policy)?;
+        let mut requested = PaneZoomState::new(policy.clone())?;
+        let mut state = PaneZoomState::new(policy.clone())?;
+        for state in [&mut requested, &mut state] {
+            state.set_drawable(drawable(&SCALE_MILLIS));
+        }
         Ok(Self {
             remember: policy.remember,
-            policy: policy.clone(),
-            raster_cap: *SCALE_MILLIS.end(),
-            requested: PaneZoomState::new(policy.clone())?,
-            state: PaneZoomState::new(policy)?,
+            range: SCALE_MILLIS,
+            requested,
+            state,
             active: BTreeMap::new(),
             store,
             pending: BTreeMap::new(),
@@ -217,7 +219,9 @@ impl<T: Clone> PaneZoomSession<T> {
             }
         };
         self.requested.bind_current(load.binding.clone(), scale)?;
-        self.state.bind_current(load.binding.clone(), scale)?;
+        // It may be of a larger window, and is wanted again in one.
+        let drawn = drawable(&self.range).bounded(scale);
+        self.state.bind_current(load.binding.clone(), drawn)?;
         self.active.insert(
             load.binding,
             Active {
@@ -275,6 +279,11 @@ impl<T: Clone> PaneZoomSession<T> {
         // saved override (e.g. resetting before asynchronous restore completes).
         self.schedule_save(&binding, now);
         Ok(())
+    }
+
+    /// The scale `binding` is shown at once it settles, and what kept it from more.
+    pub(crate) fn shown(&self, binding: &PaneViewBinding) -> Option<(f64, Option<ZoomLimit>)> {
+        self.requested.shown(binding)
     }
 
     fn schedule_save(&mut self, binding: &PaneViewBinding, now: Instant) {
@@ -434,36 +443,38 @@ impl<T: Clone> PaneZoomSession<T> {
         Ok(())
     }
 
-    pub(crate) fn set_raster_cap(&mut self, cap: u16, now: Instant) -> Result<()> {
-        let cap = cap.clamp(*SCALE_MILLIS.start(), *SCALE_MILLIS.end());
-        if self.raster_cap != cap {
-            let mut policy = self.policy.clone();
-            policy.max_scale = policy.max_scale.min(f64::from(cap) / 1000.0);
-            policy.min_scale = policy.min_scale.min(policy.max_scale);
-            self.state.reconfigure(policy, now)?;
-            self.raster_cap = cap;
-            for binding in self.active.keys() {
-                if let Some(scale) = self.requested.target_scale(binding) {
-                    self.state
-                        .apply(binding, ZoomAction::SetScale(scale), 1.0, now)?;
-                }
+    /// Takes the scales, in thousandths, that a pane can be drawn at now. What was asked for
+    /// stays wanted, and is shown again once it can be.
+    pub(crate) fn set_range(&mut self, range: RangeInclusive<u16>, now: Instant) -> Result<()> {
+        if self.range != range {
+            self.range = range;
+            self.state.set_drawable(drawable(&self.range));
+            self.requested.set_drawable(drawable(&self.range));
+            self.follow_requested(now)?;
+        }
+        Ok(())
+    }
+
+    /// Show what is asked for, as far as it can be.
+    fn follow_requested(&mut self, now: Instant) -> Result<()> {
+        for binding in self.active.keys() {
+            if let Some(scale) = self.requested.target_scale(binding) {
+                self.state
+                    .apply(binding, ZoomAction::SetScale(scale), 1.0, now)?;
             }
-            for active in self.active.values_mut() {
-                active.waiting_since = None;
-                active.retries = 0;
-                active.stopped_reported = false;
-            }
+        }
+        for active in self.active.values_mut() {
+            active.waiting_since = None;
+            active.retries = 0;
+            active.stopped_reported = false;
         }
         Ok(())
     }
 
     pub(crate) fn reconfigure(&mut self, policy: ZoomConfiguration, now: Instant) -> Result<()> {
-        let policy = bounded_policy(policy)?;
         self.requested.reconfigure(policy.clone(), now)?;
-        self.policy = policy.clone();
-        let cap = self.raster_cap;
-        self.raster_cap = 0;
-        self.set_raster_cap(cap, now)?;
+        self.state.reconfigure(policy.clone(), now)?;
+        self.follow_requested(now)?;
         self.remember = policy.remember;
         if !self.remember {
             self.pending.clear();

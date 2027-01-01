@@ -5,10 +5,10 @@ use super::*;
 fn physical_raster_limit_remains_explicit_for_large_zoom_and_dpi() {
     let raster = TextRasterizer::bundled().unwrap();
     let dpi = 2.0;
-    let requested = 128.0 * 3.0;
+    let requested = MAX_RASTER_PIXEL_SIZE;
     let upper = MAX_LOGICAL_FONT_SIZE.min(MAX_RASTER_PIXEL_SIZE / dpi);
     let effective = f32::min(requested, upper);
-    assert_eq!(effective, 128.0);
+    assert_eq!(effective, MAX_RASTER_PIXEL_SIZE / 2.0);
     assert!(raster.metrics(effective * dpi).is_ok());
     assert_eq!(
         raster.metrics(requested * dpi).unwrap_err(),

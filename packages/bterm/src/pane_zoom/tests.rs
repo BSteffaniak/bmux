@@ -41,9 +41,9 @@ fn restoration_requires_exact_binding_and_never_overwrites_local_intent() {
     let token = first.verify_restore(&first).unwrap();
     let mut state = PaneZoomState::new(configuration()).unwrap();
     assert!(state.restore(&token, 99.0).unwrap());
-    assert_eq!(state.target_scale(&first), Some(3.0));
+    assert_eq!(state.target_scale(&first), Some(99.0));
     assert!(!state.restore(&token, 1.5).unwrap());
-    assert_eq!(state.target_scale(&first), Some(3.0));
+    assert_eq!(state.target_scale(&first), Some(99.0));
     assert!(state.restore(&token, f64::NAN).is_err());
 }
 
@@ -60,10 +60,10 @@ fn remembering_disabled_and_reconfiguration_are_local_policy() {
     state
         .apply(&first, ZoomAction::SetScale(2.0), 14.0, now)
         .unwrap();
-    policy.max_scale = 1.5;
+    policy.max_scale = Some(1.5);
     state.reconfigure(policy.clone(), now).unwrap();
     assert_eq!(state.target_scale(&first), Some(1.5));
-    policy.step = 1.0;
+    policy.step = Some(1.0);
     assert!(state.reconfigure(policy, now).is_err());
     assert_eq!(state.target_scale(&first), Some(1.5));
 }

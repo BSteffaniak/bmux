@@ -92,7 +92,8 @@ pub fn headless_attach_channel(
 fn validate(geometry: TerminalGeometry) -> Result<()> {
     if geometry.cols == 0
         || geometry.rows == 0
-        || usize::from(geometry.cols) * usize::from(geometry.rows) > 262_144
+        || usize::from(geometry.cols) * usize::from(geometry.rows)
+            > bmux_terminal_grid::MAX_SCREEN_CELLS
     {
         bail!("headless viewport is empty or exceeds cell budget");
     }

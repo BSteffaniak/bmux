@@ -5,6 +5,7 @@ use crate::device::{self, ErrorScopes};
 use crate::gpu_timing::{GpuTiming, Pass};
 use crate::image_upload::{Uploads, has_mips};
 use crate::images::{Texels, widen};
+use crate::label::Overlay;
 use crate::renderer::{FrameTelemetry, PresentPolicy, RenderError, telemetry::elapsed_ns};
 use crate::shaders::{LayerRun, ShaderScene, Shaders, touched};
 use bmux_frontend_runtime::geometry::PhysicalSize;
@@ -15,7 +16,9 @@ use bmux_shader_graph::{Graph, Rect};
 use bmux_tui::image::ImagePayload;
 use std::path::Path;
 
-const MAX_INSTANCES: usize = 1_000_000;
+/// Backgrounds, letters and lines of a window of the smallest text. Buffers follow what frames
+/// need, so only such a window pays for them.
+const MAX_INSTANCES: usize = 3_000_000;
 const MAX_RETAINED_BYTES: u64 = 256 * 1024 * 1024;
 
 fn retained_size_allowed(size: PhysicalSize) -> bool {
@@ -327,6 +330,10 @@ pub(crate) struct Gpu {
     shifts: Vec<Shift>,
     /// When a frame was last drawn.
     drawn: std::time::Instant,
+    /// What lies over the output, once there was something.
+    overlay: Option<Overlay>,
+    /// Whether that differs from what the window shows.
+    overlay_moved: bool,
     output: OutputPipeline,
     layout: wgpu::BindGroupLayout,
     retained_valid: bool,
@@ -943,6 +950,7 @@ impl OutputPipeline {
         encoder: &mut wgpu::CommandEncoder,
         to: &wgpu::TextureView,
         bind: &wgpu::BindGroup,
+        over: Option<&Overlay>,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
         queue.write_buffer(
@@ -971,6 +979,9 @@ impl OutputPipeline {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
+        if let Some(over) = over {
+            over.draw(&mut pass);
+        }
     }
 }
 
@@ -1182,6 +1193,8 @@ impl Gpu {
             shifts: Vec::new(),
             drawn: std::time::Instant::now(),
             output,
+            overlay: None,
+            overlay_moved: false,
             layout,
             retained_valid: false,
             damage_clip: None,
@@ -1899,7 +1912,40 @@ impl Gpu {
     }
     /// Whether the window shows the last presented frame at the scale asked for.
     pub(crate) fn output_current(&self) -> bool {
-        self.retained_valid && self.output.shown == self.output.scale
+        self.retained_valid && self.output.shown == self.output.scale && !self.overlay_moved
+    }
+
+    /// Lay `label` over what the window shows from the next frame on, or nothing.
+    pub(crate) fn set_label(
+        &mut self,
+        raster: &mut crate::text::TextRasterizer,
+        label: Option<&crate::label::Label>,
+        look: (f32, [[u8; 3]; 2]),
+    ) -> Result<(Option<[f32; 4]>, bool), crate::text::TextError> {
+        let Some(label) = label else {
+            self.overlay_moved |= self.overlay.as_mut().is_some_and(Overlay::clear);
+            return Ok((None, self.overlay_moved));
+        };
+        let overlay = self.overlay.get_or_insert_with(|| {
+            let cache = self.cache.as_ref().map(|file| file.cache());
+            Overlay::new(&self.device, cache, self.config.format)
+        });
+        let window = [self.config.width, self.config.height];
+        let (area, moved) =
+            overlay.set((&self.device, &self.queue), raster, label, look, window)?;
+        self.overlay_moved |= moved;
+        Ok((Some(area), self.overlay_moved))
+    }
+
+    /// The most cells whose quads fit one buffer of the device.
+    pub(crate) fn most_cells(&self) -> usize {
+        let instances =
+            self.device.limits().max_buffer_size / std::mem::size_of::<Instance>() as u64;
+        // A cell's background, its letter and two lines through it.
+        usize::try_from(instances)
+            .unwrap_or(usize::MAX)
+            .min(MAX_INSTANCES)
+            / 4
     }
 
     /// Record the frame's moves of the retained composition.
@@ -2502,6 +2548,7 @@ impl Gpu {
             &mut encoder,
             &shown.create_view(&Default::default()),
             self.shown().1,
+            self.overlay.as_ref(),
             None,
         );
         self.queue.submit([encoder.finish()]);
@@ -2816,6 +2863,7 @@ impl Gpu {
                 &mut encoder,
                 &frame.texture.create_view(&Default::default()),
                 &bind,
+                self.overlay.as_ref(),
                 self.timing
                     .as_mut()
                     .and_then(|timing| timing.pass(Pass::Composite)),
@@ -2872,6 +2920,7 @@ impl Gpu {
         }
         self.retained_valid = true;
         self.output.shown = self.output.scale;
+        self.overlay_moved = false;
         self.pictures.textures.commit();
         self.prepare_pictures();
         if let Some(telemetry) = &mut self.telemetry {

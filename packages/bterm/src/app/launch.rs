@@ -114,6 +114,7 @@ fn start(
         &native,
         size_file.as_deref().and_then(crate::window_size::load),
     );
+    let shared_zoom = crate::shared_zoom::path(&configuration.inputs.paths.state_dir);
     let last_shaders = crate::window_shaders::last_path(&configuration.inputs.paths.state_dir);
     let palette = crate::configuration::terminal_palette(&configuration.bmux, &native.cursor);
     let pipeline_cache = configuration.inputs.paths.cache_dir.join("pipelines");
@@ -204,7 +205,10 @@ fn start(
         options,
         native,
         preferences,
-        size_file,
+        Files {
+            size: size_file,
+            shared_zoom,
+        },
         Drawing {
             seen_before,
             new_window,
@@ -273,6 +277,14 @@ fn window_options(
     }
 }
 
+/// What windows leave for each other in the state directory.
+struct Files {
+    /// Where the window's size is remembered, when it is.
+    size: Option<PathBuf>,
+    /// The text size asked for in every window.
+    shared_zoom: PathBuf,
+}
+
 /// How the window is drawn, as its configuration has it.
 struct Drawing {
     /// Whether somebody saw the start screen arrive before.
@@ -298,12 +310,13 @@ fn run_window_prepared(
     options: WindowOptions,
     native: crate::configuration::NativeConfiguration,
     preferences: crate::zoom_preferences::PreferenceStore,
-    size_file: Option<PathBuf>,
+    files: Files,
     drawing: Drawing,
 ) -> Result<()> {
     let shaders = native.shaders.clone();
     let mut application = Application::configured(worker, native, Some(preferences))?;
-    application.size_file = size_file;
+    application.size_file = files.size;
+    application.shared_zoom = Some(crate::shared_zoom::SharedZoom::new(files.shared_zoom));
     application.start_seen_before = drawing.seen_before;
     application.new_window = drawing.new_window;
     application.palette = drawing.palette;

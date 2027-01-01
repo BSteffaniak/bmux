@@ -3096,6 +3096,8 @@ struct CaptureReadCache<'a, C> {
     ahead_bytes: usize,
 }
 
+/// The most rows of history one window of it shows.
+const MAX_WINDOW_ROWS: usize = bmux_terminal_grid::MAX_SCREEN_SIDE as usize;
 /// Per-slice limits every capture read uses. A bulk read returns exactly the
 /// slices single reads with these limits would, so continuations line up.
 const SLICE_COLUMNS: u32 = 256;
@@ -3729,7 +3731,7 @@ impl CapturedHistoryCache {
         let resident = self.indexed.as_ref()?;
         let width = resident.width;
         let index = &resident.content;
-        if width != projection.0 || rows == 0 || rows > 256 {
+        if width != projection.0 || rows == 0 || rows > MAX_WINDOW_ROWS {
             return None;
         }
         let total = index.row_count()?;
@@ -4142,7 +4144,7 @@ async fn captured_window(
     let Some(meta) = pin.capture else {
         return Ok(CapturedWindowOutcome::Unavailable);
     };
-    if rows == 0 || rows > 256 || meta.width == 0 || width == 0 || width > 4096 {
+    if rows == 0 || rows > MAX_WINDOW_ROWS || meta.width == 0 || width == 0 || width > 4096 {
         return Ok(CapturedWindowOutcome::Unavailable);
     }
     let capture = AttachState::HistoryCaptureV1 {
@@ -4504,9 +4506,9 @@ pub async fn captured_tail_window(
     if width == 0
         || width > 4096
         || rows == 0
-        || rows > 256
+        || rows > MAX_WINDOW_ROWS
         || offset >= usize::from(meta.height)
-        || usize::from(meta.height).saturating_sub(offset) > 256
+        || usize::from(meta.height).saturating_sub(offset) > MAX_WINDOW_ROWS
     {
         return Ok(None);
     }

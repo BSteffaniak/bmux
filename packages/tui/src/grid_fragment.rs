@@ -18,10 +18,16 @@ pub struct GridTransform {
 }
 
 impl GridTransform {
-    /// Admit scales from 1/8 through 8. Origins are root presentation cells.
+    pub const MIN_SCALE_MILLIS: u16 = 10;
+    pub const MAX_SCALE_MILLIS: u16 = 64_000;
+    /// The scales there are: from 1/100 through 64.
+    pub const SCALE_MILLIS: std::ops::RangeInclusive<u16> =
+        Self::MIN_SCALE_MILLIS..=Self::MAX_SCALE_MILLIS;
+
+    /// Admit scales in [`Self::SCALE_MILLIS`]. Origins are root presentation cells.
     #[must_use]
     pub const fn new(origin: Point, scale_millis: u16) -> Option<Self> {
-        if scale_millis < 125 || scale_millis > 8000 {
+        if scale_millis < Self::MIN_SCALE_MILLIS || scale_millis > Self::MAX_SCALE_MILLIS {
             return None;
         }
         Some(Self {
@@ -383,7 +389,7 @@ mod tests {
 
     impl LegacyGridTransform {
         const fn new(origin: Point, scale_millis: u16) -> Option<Self> {
-            if scale_millis < 125 || scale_millis > 8000 {
+            if scale_millis < 10 || scale_millis > 64_000 {
                 return None;
             }
             Some(Self {
@@ -487,11 +493,11 @@ mod tests {
             }
         }
         // Rejected scales must stay rejected; every accepted one must match.
-        for scale_millis in (0..125).chain(8001..8100).chain([u16::MAX]) {
+        for scale_millis in (0..10).chain(64_001..64_100).chain([u16::MAX]) {
             assert_matches_legacy(Point::new(0, 0), scale_millis, &points);
         }
         for origin in [Point::new(0, 0), Point::new(3, 4), Point::new(u16::MAX, 1)] {
-            for scale_millis in 125..=8000 {
+            for scale_millis in (10..=8000).chain((8001..=64_000).step_by(97)) {
                 assert_matches_legacy(origin, scale_millis, &points);
             }
         }
@@ -526,7 +532,7 @@ mod tests {
         #[test]
         fn projection_backed_transform_matches_legacy_for_any_input(
             origin in (proptest::num::u16::ANY, proptest::num::u16::ANY),
-            scale_millis in 125_u16..=8000,
+            scale_millis in 10_u16..=64_000,
             point in (proptest::num::f64::ANY, proptest::num::f64::ANY),
         ) {
             assert_matches_legacy(

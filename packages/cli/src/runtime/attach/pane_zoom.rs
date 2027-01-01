@@ -10,11 +10,11 @@ use bmux_terminal_grid::{
 };
 use switchy_uuid::Uuid;
 
-const MAX_SOURCE_CELLS: usize = 262_144;
-const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_COLUMNS: usize = 1024;
-const MAX_ROWS: usize = 512;
-const MAX_WINDOW_CELLS: usize = 262_144;
+const MAX_SOURCE_CELLS: usize = bmux_terminal_grid::MAX_SCREEN_CELLS;
+const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
+pub(super) const MAX_COLUMNS: usize = bmux_terminal_grid::MAX_SCREEN_SIDE as usize;
+pub(super) const MAX_ROWS: usize = MAX_COLUMNS;
+pub(super) const MAX_WINDOW_CELLS: usize = bmux_terminal_grid::MAX_SCREEN_CELLS;
 
 const fn budget() -> ContentBudget {
     ContentBudget {
@@ -133,7 +133,7 @@ impl PaneZoomHistoryOrigin {
         if columns == 0
             || columns > MAX_COLUMNS
             || height == 0
-            || height > 256
+            || height > MAX_ROWS
             || columns.saturating_mul(height) > MAX_WINDOW_CELLS
         {
             return Err(HistorySliceError::BudgetExhausted);
@@ -158,7 +158,7 @@ impl PaneZoomHistoryProjection {
     ) -> Result<Self, HistorySliceError> {
         if window.projection_width == 0
             || window.projection_width > MAX_COLUMNS
-            || window.rows.len() > 256
+            || window.rows.len() > MAX_ROWS
             || window.row_anchors.len() != window.rows.len()
             || window.images.len() > 4096
         {
@@ -220,7 +220,7 @@ impl PaneZoomHistoryProjection {
             buffer::Buffer,
             geometry::{Point, Rect},
         };
-        if height == 0 || height > 256 || self.content.rows().len() > height {
+        if height == 0 || height > MAX_ROWS || self.content.rows().len() > height {
             return None;
         }
         let mut buffer = Buffer::empty(Rect::new(
@@ -1254,7 +1254,7 @@ mod tests {
             PaneZoomHistoryOrigin::BottomFollow.query(4, 3).unwrap(),
             (4, None, 0)
         );
-        assert!(PaneZoomHistoryOrigin::BottomFollow.query(4, 257).is_err());
+        assert!(PaneZoomHistoryOrigin::BottomFollow.query(4, 4097).is_err());
         let fragment = frozen
             .grid_fragment_with_selection(
                 "frozen",
@@ -1306,7 +1306,7 @@ mod tests {
             ContentPosition { row: 1, column: 0 }
         );
         assert!(matches!(
-            PaneZoomProjection::capture(source(1), Uuid::from_u128(14), stream.grid(), 1024, 512),
+            PaneZoomProjection::capture(source(1), Uuid::from_u128(14), stream.grid(), 1025, 768),
             Err(HistorySliceError::BudgetExhausted)
         ));
         stream.process(b"\x1b[?1049h");

@@ -504,7 +504,7 @@ impl Harness {
                 let mut native = self.policy.clone();
                 native.typography.size = 16.0;
                 native.typography.letter_spacing = 0.5;
-                native.zoom.min_scale = 0.01;
+                native.zoom.min_scale = Some(0.01);
                 native.zoom.bindings.push(ZoomBinding {
                     scope: ZoomScope::Window,
                     key: "t".into(),
@@ -603,7 +603,7 @@ fn main() -> Result<()> {
     let state: State = Arc::new((Mutex::new(Shared::default()), Condvar::new()));
     let mut native = NativeConfiguration::default();
     native.zoom.remember = false;
-    native.zoom.step = 1.25;
+    native.zoom.step = Some(1.25);
     native.zoom.wheel.sensitivity = 1.0;
     // The wheel zooms a pane by default; this checks the window's zoom.
     native.zoom.wheel.scope = ZoomScope::Window;

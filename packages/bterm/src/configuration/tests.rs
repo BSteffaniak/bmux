@@ -592,8 +592,8 @@ fn fractional_typography_is_deterministic_and_not_runtime_identity() {
 #[test]
 fn zoom_scope_resolution_ships_both_scopes_and_accepts_explicit_overrides() {
     use crate::zoom::ZoomScope;
-    // `=`, `+`, `-` and `0` per scope, and Cmd+Shift+`+` on macOS.
-    let shipped_zoom_bindings = if cfg!(target_os = "macos") { 5 } else { 4 };
+    // `=`, `+`, `-`, `0` and `9` per scope, and Cmd+Shift+`+` on macOS.
+    let shipped_zoom_bindings = if cfg!(target_os = "macos") { 6 } else { 5 };
     let legacy = inputs().resolve().unwrap();
     assert_eq!(
         legacy

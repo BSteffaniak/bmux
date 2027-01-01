@@ -53,6 +53,12 @@ mod region_history_tests;
 #[cfg(test)]
 mod stream_compat_tests;
 
+/// The most cells one screen has: a 4K window filled with letters four pixels high, and more.
+/// Every budget for a whole screen (a pane's, a frame's) has room for this many.
+pub const MAX_SCREEN_CELLS: usize = 786_432;
+/// The most columns, and the most rows, one screen has.
+pub const MAX_SCREEN_SIDE: u16 = 4096;
+
 pub use colors::{ProgramColors, parse_color_spec};
 pub use model::{
     Cell, CommittedFrameSummary, ContentAnchor, ContentBudget, ContentCursor, ContentPosition,

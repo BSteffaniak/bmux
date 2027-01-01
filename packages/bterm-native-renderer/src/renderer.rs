@@ -375,6 +375,27 @@ impl NativeRenderer {
     pub fn shown_cell_size(&self) -> [f32; 2] {
         self.cell.map(|side| side * self.gpu.output_scale())
     }
+    /// Lay `label` over what the window shows, or nothing, from the next
+    /// [`Self::present_exposure`] or [`Self::present_shared`] on. Its letters have a size of
+    /// their own, whatever the zoom. Returns where it lies (left, top, width and height in
+    /// pixels) and whether that has yet to be presented.
+    ///
+    /// # Errors
+    /// The font has no letters of that size.
+    pub fn set_label(
+        &mut self,
+        label: Option<&crate::Label>,
+    ) -> Result<(Option<[f32; 4]>, bool), RenderError> {
+        const LETTERS: f32 = 15.0;
+        // The colors of the program shown, the other way around: seen on any of them.
+        let colors = [self.palette.foreground, self.palette.background];
+        let look = (LETTERS * self.options.scale_factor, colors);
+        Ok(self.gpu.set_label(&mut self.text, label, look)?)
+    }
+    /// The most cells one frame of this device can draw.
+    pub fn most_cells(&self) -> usize {
+        self.gpu.most_cells()
+    }
     /// Give back GPU memory only recent frames needed (textures of images no longer
     /// shown, and the one scrolled rows pass through) once unused for some seconds. Returns
     /// when to call again, if anything is still held: no frame may come to do it.
@@ -1375,7 +1396,7 @@ impl NativeRenderer {
         measurement: &mut Measurement,
     ) -> Result<(), RenderError> {
         measurement.sample.text_cell_visits += 1;
-        if measurement.sample.text_cell_visits > 1_000_000 {
+        if measurement.sample.text_cell_visits > 2_000_000 {
             return Err(RenderError::Capacity("regional text work budget exhausted"));
         }
         let (origin, phase) = crate::text::raster_origin(place.x);
@@ -2324,8 +2345,8 @@ mod tests {
             assert_eq!(clip[0], rect[0]);
             assert!(image_geometry(&placement, [16.0, 32.0], cell, [0.0, 0.0, 1.0, 1.0]).is_none());
         }
-        assert_eq!(validate_fragment_raster_size(128.0, 2.0).unwrap(), 256.0);
-        assert!(validate_fragment_raster_size(128.0, 2.001).is_err());
+        assert_eq!(validate_fragment_raster_size(1024.0, 2.0).unwrap(), 2048.0);
+        assert!(validate_fragment_raster_size(1024.0, 2.001).is_err());
         assert!(validate_fragment_raster_size(16.0, f32::NAN).is_err());
     }
 

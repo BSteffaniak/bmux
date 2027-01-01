@@ -10,11 +10,19 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ZoomConfiguration {
-    /// Multiplicative ratio per step, not an integer font-size increment.
-    pub step: f64,
-    pub min_scale: f64,
-    pub max_scale: f64,
+    /// How much larger one step makes text, as a ratio. Without it, keys go from one round
+    /// percentage to the next.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    /// The smallest and largest zoom. Without them, text gets as small and as large as the
+    /// window can draw it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_scale: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_scale: Option<f64>,
     pub remember: bool,
+    /// Show the zoom for a moment when it changes.
+    pub show_scale: bool,
     pub animation: ZoomAnimationConfiguration,
     pub bindings: Vec<ZoomBinding>,
     pub wheel: ZoomWheelConfiguration,
@@ -23,10 +31,11 @@ pub struct ZoomConfiguration {
 impl Default for ZoomConfiguration {
     fn default() -> Self {
         Self {
-            step: 1.1,
-            min_scale: 0.5,
-            max_scale: 3.0,
+            step: None,
+            min_scale: None,
+            max_scale: None,
             remember: true,
+            show_scale: true,
             animation: ZoomAnimationConfiguration::default(),
             bindings: default_bindings(),
             wheel: ZoomWheelConfiguration::default(),
@@ -57,6 +66,7 @@ fn default_bindings() -> Vec<ZoomBinding> {
         binding("+", ZoomAction::In),
         binding("-", ZoomAction::Out),
         binding("0", ZoomAction::Reset),
+        binding("9", ZoomAction::Edit),
     ];
     if cfg!(target_os = "macos") {
         // Cmd+Shift+= types `+` on US layouts.
@@ -138,6 +148,8 @@ pub enum ZoomAction {
     SetSize(f64),
     /// Fractional normalized wheel steps.
     Steps(f64),
+    /// Let the zoom be typed as a number.
+    Edit,
     /// The matcher owns this event, but it must not change scale.
     Consume,
 }
@@ -239,15 +251,17 @@ impl ZoomConfiguration {
     /// Returns an error for invalid bounds, values, modifiers, or duplicate bindings.
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.step.is_finite() && self.step > 1.0,
+            self.step.is_none_or(|step| step.is_finite() && step > 1.0),
             "zoom.step must be finite and greater than one"
         );
         ensure!(
-            self.min_scale.is_finite() && self.min_scale > 0.0 && self.min_scale <= 1.0,
+            self.min_scale
+                .is_none_or(|scale| scale.is_finite() && scale > 0.0 && scale <= 1.0),
             "zoom.min_scale must be positive, finite and <= 1"
         );
         ensure!(
-            self.max_scale.is_finite() && self.max_scale >= 1.0,
+            self.max_scale
+                .is_none_or(|scale| scale.is_finite() && scale >= 1.0),
             "zoom.max_scale must be finite and >= 1"
         );
         ensure!(
@@ -423,13 +437,75 @@ impl ZoomInputMatcher {
     }
 }
 
+/// The percentages a key goes through.
+const ROUND: [u16; 47] = [
+    1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 33, 40, 50, 67, 75, 90, 100, 110, 125, 150, 175, 200,
+    250, 300, 400, 500, 600, 800, 1000, 1250, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000,
+    10_000, 12_500, 15_000, 20_000, 30_000, 40_000, 60_000,
+];
+/// A scale this close to a round one, as a ratio, is that one.
+const SAME: f64 = 1.0e-6;
+/// The wheel's steps where none is set, which are never rounded.
+const WHEEL_STEP: f64 = 1.1;
+/// The next round scale above or below `scale`, or `scale` where there is none.
+fn round_step(scale: f64, larger: bool) -> f64 {
+    let mut scales = ROUND.iter().map(|percent| f64::from(*percent) / 100.0);
+    let next = if larger {
+        scales.find(|round| *round > scale * (1.0 + SAME))
+    } else {
+        scales.rfind(|round| *round < scale * (1.0 - SAME))
+    };
+    next.unwrap_or(scale)
+}
+
+/// The scales a window can draw at its size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drawable {
+    pub smallest: f64,
+    pub largest: f64,
+}
+
+impl Drawable {
+    /// No window draws text smaller or larger than this, whatever its font size.
+    pub(crate) const ANY: Self = Self {
+        smallest: 0.001,
+        largest: 10_000.0,
+    };
+
+    pub(crate) fn bounded(self, scale: f64) -> f64 {
+        scale.min(self.largest).max(self.smallest)
+    }
+}
+
+/// Why a zoom went no further.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoomLimit {
+    /// Smaller or larger text cannot be drawn.
+    Smallest,
+    Largest,
+    /// `min_scale` or `max_scale`.
+    Own,
+}
+
 /// Time-explicit, allocation-free animation state. Target state is not output authority.
 #[derive(Clone)]
 pub struct ZoomController {
     configuration: ZoomConfiguration,
+    drawable: Drawable,
     from: f64,
     target: f64,
     started: Option<Instant>,
+    /// What stopped the last change.
+    limit: Option<ZoomLimit>,
+}
+
+impl ZoomConfiguration {
+    /// `scale` within what is set.
+    fn bounded(&self, scale: f64) -> f64 {
+        scale
+            .max(self.min_scale.unwrap_or(0.0))
+            .min(self.max_scale.unwrap_or(f64::INFINITY))
+    }
 }
 
 impl ZoomController {
@@ -439,20 +515,61 @@ impl ZoomController {
     /// Returns an error if the configuration is invalid.
     pub fn new(configuration: ZoomConfiguration, remembered_scale: Option<f64>) -> Result<Self> {
         configuration.validate()?;
-        let initial = if configuration.remember {
-            remembered_scale
-                .filter(|value| value.is_finite() && *value > 0.0)
-                .unwrap_or(1.0)
-        } else {
-            1.0
-        }
-        .clamp(configuration.min_scale, configuration.max_scale);
+        let remembered = remembered_scale
+            .filter(|value| configuration.remember && value.is_finite() && *value > 0.0);
+        let initial = Drawable::ANY.bounded(configuration.bounded(remembered.unwrap_or(1.0)));
         Ok(Self {
             configuration,
+            drawable: Drawable::ANY,
             from: initial,
             target: initial,
             started: None,
+            limit: None,
         })
+    }
+
+    /// Takes what the window can draw now. The zoom that is wanted stays: a window that grows
+    /// again shows it again.
+    pub fn set_drawable(&mut self, drawable: Drawable) {
+        self.drawable = drawable;
+    }
+
+    /// `scale` as it can be drawn and is allowed, and what kept it from being as asked.
+    fn within(&self, scale: f64) -> (f64, Option<ZoomLimit>) {
+        let allowed = self.configuration.bounded(scale);
+        let drawn = self.drawable.bounded(allowed);
+        let limit = if drawn > allowed {
+            Some(ZoomLimit::Smallest)
+        } else if drawn < allowed {
+            Some(ZoomLimit::Largest)
+        } else {
+            (allowed.to_bits() != scale.to_bits()).then_some(ZoomLimit::Own)
+        };
+        (drawn, limit)
+    }
+
+    /// Whether zooms jump instead of moving.
+    pub(crate) const fn still(&self) -> bool {
+        let animation = &self.configuration.animation;
+        !animation.enabled || animation.reduced_motion
+    }
+
+    /// The zoom on show once it settles.
+    #[must_use]
+    pub fn shown_scale(&self) -> f64 {
+        self.within(self.target).0
+    }
+
+    /// The scale on show at `now`.
+    #[must_use]
+    pub fn shown(&self, now: Instant) -> f64 {
+        self.within(self.sample(now)).0
+    }
+
+    /// What stopped the last change, if anything did.
+    #[must_use]
+    pub const fn limit(&self) -> Option<ZoomLimit> {
+        self.limit
     }
 
     /// Replace zoom policy without reloading remembered state or resetting local intent.
@@ -464,12 +581,8 @@ impl ZoomController {
     /// Returns an error if the configuration is invalid, leaving all state unchanged.
     pub fn reconfigure(&mut self, configuration: ZoomConfiguration, now: Instant) -> Result<()> {
         configuration.validate()?;
-        let current = self
-            .sample(now)
-            .clamp(configuration.min_scale, configuration.max_scale);
-        let target = self
-            .target
-            .clamp(configuration.min_scale, configuration.max_scale);
+        let current = configuration.bounded(self.sample(now));
+        let target = configuration.bounded(self.target);
         let animate = configuration.animation.enabled
             && !configuration.animation.reduced_motion
             && configuration.animation.duration_ms > 0
@@ -494,39 +607,32 @@ impl ZoomController {
     /// or an invalid base size for `SetSize`. State is unchanged on error.
     pub fn apply(&mut self, action: ZoomAction, base_size: f64, now: Instant) -> Result<bool> {
         validate_action(action)?;
-        let steps = match action {
-            ZoomAction::In => Some(1.0),
-            ZoomAction::Out => Some(-1.0),
-            ZoomAction::Steps(value) => Some(value),
-            _ => None,
-        };
-        let target = if let Some(steps) = steps {
-            (self.target.ln() + steps * self.configuration.step.ln())
-                .clamp(
-                    self.configuration.min_scale.ln(),
-                    self.configuration.max_scale.ln(),
-                )
-                .exp()
-        } else {
-            match action {
-                ZoomAction::Reset => 1.0,
-                ZoomAction::SetScale(value) => value,
-                ZoomAction::SetSize(value) => {
-                    ensure!(
-                        base_size.is_finite() && base_size > 0.0,
-                        "base logical font size must be positive and finite"
-                    );
-                    value / base_size
-                }
-                _ => return Ok(false),
+        // Steps go on from what is seen, not from a zoom that could not be drawn.
+        let shown = self.shown_scale();
+        let by = |steps: f64, step: f64| (shown.ln() + steps * step.ln()).exp();
+        let step = self.configuration.step;
+        let wanted = match action {
+            ZoomAction::In => step.map_or_else(|| round_step(shown, true), |step| by(1.0, step)),
+            ZoomAction::Out => step.map_or_else(|| round_step(shown, false), |step| by(-1.0, step)),
+            ZoomAction::Steps(steps) => by(steps, step.unwrap_or(WHEEL_STEP)),
+            ZoomAction::Reset => 1.0,
+            ZoomAction::SetScale(scale) => scale,
+            ZoomAction::SetSize(size) => {
+                ensure!(
+                    base_size.is_finite() && base_size > 0.0,
+                    "base logical font size must be positive and finite"
+                );
+                size / base_size
             }
-        }
-        .clamp(self.configuration.min_scale, self.configuration.max_scale);
+            ZoomAction::Edit | ZoomAction::Consume => return Ok(false),
+        };
+        let (target, limit) = self.within(wanted);
+        self.limit = limit;
         // Exact positive-scale identity keeps unchanged targets from restarting animation.
         if target.to_bits() == self.target.to_bits() {
             return Ok(false);
         }
-        self.from = self.sample(now);
+        self.from = self.within(self.sample(now)).0;
         self.target = target;
         self.started = if self.configuration.animation.enabled
             && !self.configuration.animation.reduced_motion
@@ -659,7 +765,7 @@ mod tests {
             })
         );
         let invalid = ZoomConfiguration {
-            step: 1.0,
+            step: Some(1.0),
             bindings: Vec::new(),
             ..configuration.clone()
         };
@@ -749,7 +855,7 @@ mod tests {
         let reload = start + Duration::from_millis(60);
         let current = controller.sample(reload);
         config.remember = false;
-        config.step = 1.2;
+        config.step = Some(1.2);
         config.animation.duration_ms = 200;
         config.animation.easing = ZoomEasing::EaseInOut;
         controller.reconfigure(config.clone(), reload).unwrap();
@@ -779,7 +885,7 @@ mod tests {
         let current = controller.sample(reload);
         let future = controller.sample(reload + Duration::from_millis(30));
         let invalid = ZoomConfiguration {
-            min_scale: f64::NAN,
+            min_scale: Some(f64::NAN),
             ..config.clone()
         };
         assert!(controller.reconfigure(invalid, reload).is_err());
@@ -826,25 +932,25 @@ mod tests {
             .unwrap();
         let reload = start + Duration::from_millis(1);
         let current = controller.sample(reload);
-        config.max_scale = 1.5;
+        config.max_scale = Some(1.5);
         controller.reconfigure(config.clone(), reload).unwrap();
         assert_scale(controller.target_scale(), 1.5);
         assert!((controller.sample(reload) - current).abs() < 1e-12);
         assert!(controller.needs_frame(reload));
         let end = reload + Duration::from_millis(120);
         assert_scale(controller.sample(end), 1.5);
-        config.max_scale = 1.25;
+        config.max_scale = Some(1.25);
         controller.reconfigure(config, end).unwrap();
         assert_scale(controller.sample(end), 1.25);
         assert!(!controller.needs_frame(end));
 
         let config = ZoomConfiguration {
-            min_scale: 0.5,
+            min_scale: Some(0.5),
             ..ZoomConfiguration::default()
         };
         let mut controller = ZoomController::new(config.clone(), Some(0.5)).unwrap();
         let new_config = ZoomConfiguration {
-            min_scale: 0.75,
+            min_scale: Some(0.75),
             ..config
         };
         controller.reconfigure(new_config, start).unwrap();
@@ -872,6 +978,102 @@ mod tests {
         assert!(!controller.needs_frame(end));
     }
 
+    fn still(configuration: ZoomConfiguration, scale: f64) -> ZoomController {
+        let mut configuration = configuration;
+        configuration.animation.enabled = false;
+        ZoomController::new(configuration, Some(scale)).unwrap()
+    }
+
+    #[test]
+    fn keys_go_through_round_numbers_and_nothing_else_is_rounded() {
+        let now = Instant::now();
+        let mut zoom = still(ZoomConfiguration::default(), 1.0);
+        let mut step = |action| {
+            zoom.apply(action, 16.0, now).unwrap();
+            zoom.target_scale()
+        };
+        assert_eq!(
+            [(); 4].map(|()| step(ZoomAction::In)),
+            [1.1, 1.25, 1.5, 1.75]
+        );
+        assert_scale(step(ZoomAction::Reset), 1.0);
+        assert_eq!(
+            [(); 5].map(|()| step(ZoomAction::Out)),
+            [0.9, 0.75, 0.67, 0.5, 0.4]
+        );
+        // Exact ones stay exact; a key goes on to the next round one.
+        assert_scale(step(ZoomAction::SetScale(1.374)), 1.374);
+        assert_scale(step(ZoomAction::In), 1.5);
+        assert_scale(step(ZoomAction::SetSize(17.0)), 17.0 / 16.0);
+        assert_scale(step(ZoomAction::Out), 1.0);
+        assert!((step(ZoomAction::Steps(0.5)) - 1.1_f64.sqrt()).abs() < 1e-12);
+        // Nor does one skip a round one that is a hair away.
+        step(ZoomAction::SetScale(1.0 - 1e-9));
+        assert_scale(step(ZoomAction::In), 1.1);
+
+        // Steps of one's own.
+        let own = ZoomConfiguration {
+            step: Some(1.2),
+            ..ZoomConfiguration::default()
+        };
+        let mut zoom = still(own, 1.0);
+        zoom.apply(ZoomAction::In, 16.0, now).unwrap();
+        assert!((zoom.target_scale() - 1.2).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_zoom_ends_where_the_picture_does_and_the_first_step_back_shows() {
+        let now = Instant::now();
+        let mut zoom = still(ZoomConfiguration::default(), 1.0);
+        zoom.set_drawable(Drawable {
+            smallest: 0.23,
+            largest: 44.0,
+        });
+        for (action, back, limit, end, after) in [
+            (
+                ZoomAction::Out,
+                ZoomAction::In,
+                ZoomLimit::Smallest,
+                0.23,
+                0.25,
+            ),
+            (
+                ZoomAction::In,
+                ZoomAction::Out,
+                ZoomLimit::Largest,
+                44.0,
+                40.0,
+            ),
+        ] {
+            for _ in 0..60 {
+                zoom.apply(action, 16.0, now).unwrap();
+            }
+            assert_scale(zoom.target_scale(), end);
+            assert_eq!(zoom.limit(), Some(limit));
+            assert!(zoom.apply(back, 16.0, now).unwrap());
+            assert_scale(zoom.target_scale(), after);
+            assert_eq!(zoom.limit(), None);
+        }
+        // A window that shrank shows less than is wanted, and steps go on from there.
+        zoom.apply(ZoomAction::SetScale(30.0), 16.0, now).unwrap();
+        zoom.set_drawable(Drawable {
+            smallest: 0.1,
+            largest: 11.0,
+        });
+        assert_scale(zoom.shown_scale(), 11.0);
+        zoom.apply(ZoomAction::Out, 16.0, now).unwrap();
+        assert_scale(zoom.target_scale(), 10.0);
+        // One's own limits say so.
+        let own = ZoomConfiguration {
+            max_scale: Some(2.0),
+            ..ZoomConfiguration::default()
+        };
+        let mut zoom = still(own, 1.75);
+        zoom.apply(ZoomAction::SetScale(3.0), 16.0, now).unwrap();
+        assert_scale(zoom.target_scale(), 2.0);
+        assert_eq!(zoom.limit(), Some(ZoomLimit::Own));
+    }
+
     #[test]
     fn remembered_exact_size_bounds_and_reduced_motion() {
         let mut config = ZoomConfiguration::default();
@@ -886,7 +1088,7 @@ mod tests {
         controller
             .apply(ZoomAction::SetScale(100.0), 14.0, now)
             .unwrap();
-        assert_scale(controller.sample(now), 3.0);
+        assert_scale(controller.sample(now), 100.0);
         assert!(!controller.needs_frame(now));
         assert!(
             controller
@@ -1045,7 +1247,8 @@ mod tests {
         controller
             .apply(ZoomAction::Steps(-f64::MAX), 14.0, now)
             .unwrap();
-        assert_scale(controller.target_scale(), 0.5);
+        assert_scale(controller.target_scale(), Drawable::ANY.smallest);
+        assert_eq!(controller.limit(), Some(ZoomLimit::Smallest));
         assert!(!controller.needs_frame(now));
         assert!(!controller.apply(ZoomAction::Consume, 14.0, now).unwrap());
     }
@@ -1162,11 +1365,11 @@ mod tests {
             serde_json::from_str::<ZoomConfiguration>(r#"{"animation":{"unknown":true}}"#).is_err()
         );
         let mut config = ZoomConfiguration {
-            step: 1.0,
+            step: Some(1.0),
             ..ZoomConfiguration::default()
         };
         assert!(config.validate().is_err());
-        config.step = 1.1;
+        config.step = Some(1.1);
         config.bindings.push(config.bindings[0].clone());
         assert!(config.validate().is_err());
     }

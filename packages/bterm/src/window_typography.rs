@@ -4,21 +4,27 @@ use std::time::{Duration, Instant};
 
 use bmux_error::Result;
 use bterm_native_platform::input::InputEvent;
-use bterm_native_renderer::text::RendererTypography;
+use bterm_native_renderer::text::{
+    MAX_LOGICAL_FONT_SIZE, MAX_RASTER_PIXEL_SIZE, RendererTypography,
+};
 
 use crate::{
     configuration::NativeConfiguration,
     typography::TypographyConfiguration,
-    zoom::{ScopedZoomAction, ZoomController, ZoomInputMatcher, ZoomScope},
+    zoom::{Drawable, ScopedZoomAction, ZoomAction, ZoomController, ZoomInputMatcher, ZoomScope},
+    zoom_label::{Of, Zoomed},
     zoom_preferences::{PreferenceStore, ZoomPreferences},
 };
 
 pub(crate) struct WindowTypography {
     pub(crate) settings: TypographyConfiguration,
     controller: ZoomController,
+    drawable: Option<[f32; 2]>,
     matcher: ZoomInputMatcher,
     store: Option<PreferenceStore>,
     remember: bool,
+    /// Whether a zoom shows its number.
+    pub(crate) show_scale: bool,
     pending: Option<(Instant, f64)>,
     saving: Option<(std::sync::mpsc::Receiver<Result<()>>, f64)>,
     retries: u8,
@@ -28,6 +34,7 @@ impl WindowTypography {
     pub(crate) fn new(native: NativeConfiguration, store: Option<PreferenceStore>) -> Result<Self> {
         native.typography.validate()?;
         let remember = native.zoom.remember;
+        let show_scale = native.zoom.show_scale;
         let (store, remembered) = match store {
             Some(store) if remember => match store.load() {
                 Ok(saved) => (Some(store), saved.map(|saved| saved.target_scale)),
@@ -43,8 +50,10 @@ impl WindowTypography {
             settings: native.typography,
             matcher: ZoomInputMatcher::new(&native.zoom)?,
             controller: ZoomController::new(native.zoom, remembered)?,
+            drawable: None,
             store,
             remember,
+            show_scale,
             pending: None,
             saving: None,
             retries: 0,
@@ -69,18 +78,7 @@ impl WindowTypography {
         if action.scope == ZoomScope::Pane {
             return Ok(Some(action));
         }
-        if self
-            .controller
-            .apply(action.action, f64::from(self.settings.size), now)?
-            && self.remember
-            && self.store.is_some()
-        {
-            self.retries = 0;
-            self.pending = Some((
-                now + Duration::from_millis(250),
-                self.controller.target_scale(),
-            ));
-        }
+        self.zoom(action.action, now)?;
         Ok(Some(action))
     }
 
@@ -97,6 +95,7 @@ impl WindowTypography {
         let old_settings = self.settings.clone();
         self.controller.reconfigure(native.zoom.clone(), now)?;
         self.settings = native.typography;
+        self.follow_drawable();
         // No renderer or input state is published until the full resolved
         // candidate has passed the renderer's transactional validation.
         if let Err(error) = validate(&self.resolved(now, dpi_scale)) {
@@ -106,6 +105,7 @@ impl WindowTypography {
         }
         self.matcher.reconfigure(&native.zoom)?;
         self.remember = native.zoom.remember;
+        self.show_scale = native.zoom.show_scale;
         if !self.remember {
             self.pending = None;
         } else if self.store.is_some() {
@@ -121,27 +121,88 @@ impl WindowTypography {
         self.matcher.reset();
     }
 
+    /// Takes the smallest and largest font sizes, in logical pixels, that the window can draw
+    /// [`Self::unzoomed`] in.
+    pub(crate) fn set_drawable(&mut self, sizes: [f32; 2]) {
+        self.drawable = Some(sizes);
+        self.follow_drawable();
+    }
+
+    fn follow_drawable(&mut self) {
+        if let Some(sizes) = self.drawable {
+            let [smallest, largest] =
+                sizes.map(|size| f64::from(size) / f64::from(self.settings.size));
+            self.controller.set_drawable(Drawable { smallest, largest });
+        }
+    }
+
+    /// The font sizes last told to [`Self::set_drawable`].
+    pub(crate) const fn drawable(&self) -> Option<[f32; 2]> {
+        self.drawable
+    }
+
+    /// Whether nothing is to move by itself.
+    pub(crate) const fn still(&self) -> bool {
+        self.controller.still()
+    }
+
+    /// The window's zoom once it settles.
+    pub(crate) fn zoomed(&self) -> Zoomed {
+        Zoomed {
+            of: Of::Window,
+            scale: self.controller.shown_scale(),
+            base: f64::from(self.settings.size),
+            limit: self.controller.limit(),
+        }
+    }
+
+    /// Zoom the window.
+    pub(crate) fn zoom(&mut self, action: ZoomAction, now: Instant) -> Result<()> {
+        if self
+            .controller
+            .apply(action, f64::from(self.settings.size), now)?
+            && self.remember
+            && self.store.is_some()
+        {
+            self.retries = 0;
+            self.pending = Some((
+                now + Duration::from_millis(250),
+                self.controller.target_scale(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The typography at a zoom of one.
+    pub(crate) fn unzoomed(&self) -> RendererTypography {
+        RendererTypography {
+            font_size: self.settings.size,
+            family: self.settings.family.clone(),
+            fallback: self.settings.fallback.clone(),
+            line_height: self.settings.line_height,
+            letter_spacing: self.settings.letter_spacing,
+        }
+    }
+
     pub(crate) fn resolved(&self, now: Instant, dpi_scale: f32) -> RendererTypography {
         // Logical and physical raster sizes are independently bounded. DPI is
         // not user zoom; preserve the requested target when a display caps it.
         let lower = 1.0_f64.max(1.0 / f64::from(dpi_scale));
-        let upper = 256.0_f64.min(256.0 / f64::from(dpi_scale)).min(
-            if self.settings.letter_spacing > 0.0 {
-                f64::from(self.settings.size) * 128.0 / f64::from(self.settings.letter_spacing)
-            } else {
-                f64::INFINITY
-            },
-        );
+        let largest = f64::from(MAX_LOGICAL_FONT_SIZE)
+            .min(f64::from(MAX_RASTER_PIXEL_SIZE) / f64::from(dpi_scale));
+        let upper = largest.min(if self.settings.letter_spacing > 0.0 {
+            f64::from(self.settings.size) * 128.0 / f64::from(self.settings.letter_spacing)
+        } else {
+            f64::INFINITY
+        });
+        let size =
+            (f64::from(self.settings.size) * self.controller.shown(now)).clamp(lower, upper) as f32;
         RendererTypography {
-            font_size: (f64::from(self.settings.size) * self.controller.sample(now))
-                .clamp(lower, upper) as f32,
+            font_size: size,
             family: self.settings.family.clone(),
             fallback: self.settings.fallback.clone(),
             line_height: self.settings.line_height,
-            letter_spacing: self.settings.letter_spacing
-                * ((f64::from(self.settings.size) * self.controller.sample(now))
-                    .clamp(lower, upper)
-                    / f64::from(self.settings.size)) as f32,
+            letter_spacing: self.settings.letter_spacing * (size / self.settings.size),
         }
     }
 
@@ -237,7 +298,7 @@ impl WindowTypography {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zoom::{ZoomAction, ZoomConfiguration};
+    use crate::zoom::ZoomConfiguration;
 
     fn native() -> NativeConfiguration {
         let mut native = NativeConfiguration::default();
@@ -264,22 +325,40 @@ mod tests {
 
     #[test]
     fn extreme_requests_preserve_target_but_cap_logical_and_physical_size() {
-        let mut settings = native();
-        settings.zoom.max_scale = 1000.0;
+        let settings = native();
         let mut window = WindowTypography::new(settings, None).unwrap();
         let now = Instant::now();
         window
             .controller
             .apply(ZoomAction::SetScale(1000.0), 16.0, now)
             .unwrap();
-        assert_eq!(window.resolved(now, 1.0).font_size, 256.0);
-        assert_eq!(window.resolved(now, 2.0).font_size, 128.0);
+        assert_eq!(window.resolved(now, 1.0).font_size, 2048.0);
+        assert_eq!(window.resolved(now, 2.0).font_size, 1024.0);
         assert_eq!(window.controller.target_scale(), 1000.0);
         window
             .controller
             .apply(ZoomAction::SetScale(0.5), 16.0, now)
             .unwrap();
         assert_eq!(window.resolved(now, 2.0).font_size, 8.0);
+    }
+
+    #[test]
+    fn a_smaller_window_shows_less_and_keeps_what_is_wanted() {
+        let mut window = WindowTypography::new(native(), None).unwrap();
+        let now = Instant::now();
+        window
+            .controller
+            .apply(ZoomAction::SetScale(20.0), 16.0, now)
+            .unwrap();
+        window.set_drawable([4.0, 80.0]);
+        assert_eq!(window.resolved(now, 1.0).font_size, 80.0);
+        // Limits are sizes: another font size reaches them at another zoom.
+        let mut larger = native();
+        larger.typography.size = 32.0;
+        window.reconfigure(larger, now, 1.0, |_| Ok(())).unwrap();
+        assert_eq!(window.resolved(now, 1.0).font_size, 80.0);
+        window.set_drawable([4.0, 1000.0]);
+        assert_eq!(window.resolved(now, 1.0).font_size, 640.0);
     }
 
     #[test]

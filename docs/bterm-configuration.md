@@ -225,10 +225,11 @@ line_height = 1.0
 letter_spacing = 0.0
 
 [bterm.zoom]
-step = 1.1
-min_scale = 0.5
-max_scale = 3.0
 remember = true
+show_scale = true
+# step = 1.1
+# min_scale = 0.5
+# max_scale = 3.0
 
 [bterm.zoom.animation]
 enabled = true
@@ -269,18 +270,35 @@ must not make a configuration depend on another machine's font availability;
 exact glyph coverage and appearance still depend on the selected fonts. Family
 names cannot be blank, contain control characters, or exceed 256 bytes; at most
 16 fallback names are accepted. Configuration accepts size `4..128`, line height
-`1..4`, and letter spacing `0..32`, all finite. Renderer raster-size limits also
-apply after zoom and DPI: the window integration clamps effective logical font
-size so both logical and physical raster sizes stay within `1..256`. The
-requested
-zoom target is retained, so extreme settings can display a capped size rather
-than the exact requested size. Moving to another DPI can change that cap.
-A separate capacity guard keeps the projected window grid at or below 100,000
-cells. If a tiny zoom would exceed that budget, effective font size and spacing
-are enlarged proportionally while the requested zoom target remains unchanged.
-The applied policy is cached so a settled capacity-clamped window does not
-continuously invalidate output. Reset returns to the configured base size,
-subject to the same raster and capacity limits.
+`1..4`, and letter spacing `0..32`, all finite.
+
+### Zoom
+
+A zoom is a ratio of `size`, 1.0 being 100 %. There is no smallest or largest one
+unless `min_scale` or `max_scale` is set. Text gets as small and as large as the
+window can draw it: down to letters about four pixels high in a full 4K window
+(750,000 cells; a smaller window goes further), up to four columns or one line
+in the window. Zooming ends exactly there, so the first step back always shows.
+A window that shrinks shows less than was asked for, and shows it again once it
+grows.
+
+Keys go from one round percentage to the next: 50, 67, 75, 90, 100, 110, 125,
+150 and so on. Everything else is exact and never rounded: a typed number,
+`set_scale`, `set_size` (a font size in logical pixels) and the wheel. With
+`step` set, every key makes text that many times larger or smaller instead.
+
+While the zoom changes, the window shows it for a moment, such as
+`125 % · 20 px`: the percentage of `size`, and the font size in logical pixels.
+At an end it says which one: the smallest or largest that can be drawn, or your
+own limit. A pane's zoom shows on that pane. `show_scale = false` turns this
+off.
+
+Click the number, or press Ctrl+Shift+9 (Cmd+9 on macOS), to type one: `125`,
+`125%` or `20px`. Enter sets it, Esc closes it, and Up and Down change it by one
+percent (by ten with Shift). Shift+Enter gives every open bterm window the same
+text size, also those with another font size configured. No key pressed there reaches a pane. With Alt as
+well, the shortcut is for the focused pane. In `bindings` this action is
+`{ action = "edit" }`.
 
 ### Pane-scoped controls
 
@@ -294,7 +312,7 @@ zoom and failed-output authority preservation, but does not exercise a native
 Bterm window. Real-application visual acceptance, native IME/screen-reader
 checks, mixed-DPI validation, and Linux native validation remain outstanding.
 
-Pane zoom ships with primary-Alt-plus/minus/reset keyboard shortcuts for the
+Pane zoom ships with primary-Alt-plus/minus/reset/number keyboard shortcuts for the
 focused pane (Ctrl+Shift+Alt on Linux) and primary-Alt-wheel zoom for the pane
 under the pointer.
 `primary`

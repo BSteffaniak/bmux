@@ -4,12 +4,14 @@ use bmux_error::{Context as _, Result};
 use bmux_frontend_runtime::presentation::PresentationIdentity;
 use bterm_native_platform::PlatformEvent;
 
+use super::PaneAt;
 use super::input_backlog::InputBacklog;
 use super::pane_binding::{live_pane_binding, same_live_pane};
 use super::pointer::{accumulate_scroll, held_position, link_modifier, pointer_position};
 use super::startup::{self, AttachThread, StartupPhase};
 use super::{AttachWorker, PresentationViewport};
 use crate::window::NativeOutput;
+use crate::zoom_label::{Of, Zoomed};
 
 pub(super) struct BmuxWorker {
     /// What the window's renderer declared it draws besides cells, read before each frame.
@@ -76,36 +78,38 @@ impl AttachWorker for BmuxWorker {
     fn pane_zoom_action(
         &mut self,
         action: crate::zoom::ZoomAction,
-        hovered: bool,
+        at: PaneAt,
         base_size: f64,
         now: std::time::Instant,
-    ) -> Result<()> {
+    ) -> Result<Option<Zoomed>> {
         if action == crate::zoom::ZoomAction::Consume {
-            return Ok(());
+            return Ok(None);
         }
         let Some((identity, viewport, cell)) = self.committed_geometry else {
-            return Ok(());
+            return Ok(None);
         };
-        let point = if hovered {
-            let Some(point) = self
-                .pointer
-                .and_then(|point| pointer_position(point, viewport, cell, &self.glass))
-            else {
-                return Ok(());
-            };
-            Some(point)
-        } else {
-            None
+        let point = match at {
+            PaneAt::Focus => None,
+            PaneAt::Cell(point) => Some(point),
+            PaneAt::Pointer => {
+                let Some(point) = self
+                    .pointer
+                    .and_then(|point| pointer_position(point, viewport, cell, &self.glass))
+                else {
+                    return Ok(None);
+                };
+                Some(point)
+            }
         };
         let Some(target) = self
             .handle
             .as_ref()
             .and_then(|handle| handle.pane_zoom_target(point))
         else {
-            return Ok(());
+            return Ok(None);
         };
         if target.identity != identity {
-            return Ok(());
+            return Ok(None);
         }
         // Attach-local identity only: not eligible for durable restore. Include
         // execution incarnation so a replacement source never inherits local intent.
@@ -116,11 +120,14 @@ impl AttachWorker for BmuxWorker {
             ),
             &format!("{}/{}", target.pane_id, target.execution_id),
         )?;
-        if let Some(session) = &mut self.pane_zoom {
-            let scale = f64::from(target.scale_millis) / 1000.0;
+        let Some(session) = &mut self.pane_zoom else {
+            return Ok(None);
+        };
+        let scale = f64::from(target.scale_millis) / 1000.0;
+        if action != crate::zoom::ZoomAction::Edit {
             session.action(
                 crate::pane_zoom::session::PaneZoomRequest {
-                    binding,
+                    binding: binding.clone(),
                     target: bmux_cli::attach::NativeAttachEvent::SetPaneZoom {
                         target,
                         scale_millis: target.scale_millis,
@@ -142,18 +149,32 @@ impl AttachWorker for BmuxWorker {
                 now,
             )?;
         }
-        Ok(())
+        let (scale, limit) = session.shown(&binding).unwrap_or((scale, None));
+        let area = target.area;
+        Ok(Some(Zoomed {
+            of: Of::Pane([
+                f64::from(area.x) + f64::from(area.width) / 2.0,
+                f64::from(area.y) + f64::from(area.height) / 2.0,
+            ]),
+            scale,
+            base: base_size,
+            limit,
+        }))
     }
 
-    fn pane_zoom_raster_cap(&mut self, cap: u16, now: std::time::Instant) -> Result<()> {
+    fn pane_zoom_range(
+        &mut self,
+        range: std::ops::RangeInclusive<u16>,
+        now: std::time::Instant,
+    ) -> Result<()> {
         if let Some(handle) = &self.handle {
             // Contention is retryable; do not enqueue intent against an unpublished cap.
-            if handle.set_pane_zoom_max_scale(cap).is_err() {
+            if handle.set_pane_zoom_max_scale(*range.end()).is_err() {
                 return Ok(());
             }
         }
         if let Some(session) = &mut self.pane_zoom {
-            session.set_raster_cap(cap, now)?;
+            session.set_range(range, now)?;
         }
         Ok(())
     }

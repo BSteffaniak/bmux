@@ -10,6 +10,7 @@ use bterm_native_platform::accessibility::Projection;
 use bterm_native_platform::{
     PlatformError, PlatformEvent, WindowApplication, WindowContext, WindowMetrics, WindowOptions,
 };
+use bterm_native_renderer::text::{CellLayout, MAX_SIDE_CELLS, projected_cells};
 use bterm_native_renderer::{NativeRenderer, RenderError, RendererOptions};
 use std::path::PathBuf;
 
@@ -50,8 +51,19 @@ use self::telemetry::IdleWindow;
 use crate::startup_timing;
 use crate::window::{NativeOutput, NativeOutputReceiver, Output, PendingOutput, output_channel};
 use crate::window_shaders::{Shot, WindowShaders};
+use crate::zoom::{ZoomAction, ZoomScope};
+use crate::zoom_label::{Of, Turn as ZoomTurn, ZoomLabel, Zoomed};
 use bmux_frontend_runtime::presentation::{PreparedDelivery, PresentationIdentity};
 use bmux_shader_control::ShaderConfiguration;
+
+/// Which pane a zoom is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PaneAt {
+    Focus,
+    Pointer,
+    /// The one around this point, in cells of the window.
+    Cell([f64; 2]),
+}
 
 /// Existing BMUX attach integration, not a second resource manager. Implementors
 /// must run publication off the window thread and route native input through
@@ -62,13 +74,17 @@ pub trait AttachWorker: 'static {
     fn pane_zoom_action(
         &mut self,
         _action: crate::zoom::ZoomAction,
-        _hovered: bool,
+        _at: PaneAt,
         _base_size: f64,
         _now: std::time::Instant,
-    ) -> Result<()> {
-        Ok(())
+    ) -> Result<Option<Zoomed>> {
+        Ok(None)
     }
-    fn pane_zoom_raster_cap(&mut self, _cap: u16, _now: std::time::Instant) -> Result<()> {
+    fn pane_zoom_range(
+        &mut self,
+        _range: std::ops::RangeInclusive<u16>,
+        _now: std::time::Instant,
+    ) -> Result<()> {
         Ok(())
     }
     fn tick_pane_zoom(&mut self, _now: std::time::Instant) -> Result<bool> {
@@ -194,6 +210,9 @@ const RECOVERING_TITLE: &str = "Bterm (display error, recovering)";
 /// available; minimized and suspended windows reject output without a receipt.
 pub struct Application<W: AttachWorker> {
     typography: crate::window_typography::WindowTypography,
+    zoom_label: ZoomLabel,
+    /// Where that shows, in pixels.
+    zoom_label_area: Option<[f32; 4]>,
     applied_typography: Option<bterm_native_renderer::text::RendererTypography>,
     worker: W,
     runtime: switchy_async::runtime::Runtime,
@@ -236,6 +255,8 @@ pub struct Application<W: AttachWorker> {
     shortcuts: crate::window_shortcuts::WindowShortcuts,
     /// Where the window's size is remembered on close, when it is.
     size_file: Option<PathBuf>,
+    /// The text size asked for in every window at once.
+    shared_zoom: Option<crate::shared_zoom::SharedZoom>,
     /// The colors cells are drawn in.
     palette: bterm_native_renderer::TerminalPalette,
     /// The cursor where programs leave it to the terminal, and its blinking.
@@ -265,6 +286,8 @@ impl<W: AttachWorker> Application<W> {
         Ok(Self {
             applied_typography: None,
             typography: crate::window_typography::WindowTypography::new(Default::default(), None)?,
+            zoom_label: ZoomLabel::default(),
+            zoom_label_area: None,
             worker,
             runtime: switchy_async::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -298,6 +321,7 @@ impl<W: AttachWorker> Application<W> {
             title: crate::window_title::DEFAULT_TITLE.to_string(),
             shortcuts: crate::window_shortcuts::WindowShortcuts::default(),
             size_file: None,
+            shared_zoom: None,
             palette: bterm_native_renderer::TerminalPalette::default(),
             cursor: crate::configuration::CursorConfiguration::default(),
             focused: true,
@@ -347,6 +371,7 @@ impl<W: AttachWorker> Application<W> {
         if self.metrics == Some(metrics) {
             return Ok(());
         }
+        self.follow_drawable_sizes(&metrics);
         self.worker.invalidate_presentation();
         self.retry = RetryBudget::default();
         let renderer = self
@@ -567,6 +592,7 @@ impl<W: AttachWorker> Application<W> {
         self.last_output = None;
         self.retained_output = None;
         self.retry = RetryBudget::default();
+        self.follow_drawable_sizes(&context.metrics());
         let renderer = match self.create_renderer(context) {
             Ok(renderer) => renderer,
             Err(error) => {
@@ -836,7 +862,7 @@ impl<W: AttachWorker> Application<W> {
             PlatformEvent::FrameShown => PlatformEvent::Wake,
             event => event,
         };
-        self.cap_pane_zoom(context, now)?;
+        self.limit_pane_zoom(context, now)?;
         // What the pointer is over changes as it moves, and as output replaces the frame.
         let pointer_target_changed = matches!(
             event,
@@ -900,20 +926,49 @@ impl<W: AttachWorker> Application<W> {
         self.forward_accessibility(context)
     }
 
-    /// A pane cannot grow past the largest glyphs the renderer rasterizes.
-    fn cap_pane_zoom(
+    /// Learn which font sizes the window can be drawn in at its size: zooms end there.
+    fn follow_drawable_sizes(&mut self, metrics: &WindowMetrics) {
+        if metrics.physical_size.is_empty() {
+            return;
+        }
+        let typography = self.typography.unzoomed();
+        let scale = metrics.scale_factor as f32;
+        let sizes = self
+            .renderer
+            .as_ref()
+            .map_or_else(
+                || CellLayout::new(typography.clone(), scale),
+                |renderer| Ok(renderer.cell_layout()),
+            )
+            .and_then(|layout| {
+                let cells = self.renderer.as_ref().map_or(MAX_CELLS, most_cells);
+                layout.drawable_sizes(&typography, scale, metrics.physical_size, cells)
+            });
+        match sizes {
+            Ok(sizes) => self.typography.set_drawable(sizes),
+            Err(error) => eprintln!("bterm: the limits of zooming are unknown: {error}"),
+        }
+    }
+
+    /// A pane's text gets as small and as large as the window's own.
+    fn limit_pane_zoom(
         &mut self,
         context: &WindowContext<'_>,
         now: std::time::Instant,
     ) -> Result<()> {
-        let physical_font = f64::from(
-            self.typography
-                .resolved(now, context.metrics().scale_factor as f32)
-                .font_size,
-        ) * context.metrics().scale_factor;
-        let largest = f64::from(bterm_native_renderer::text::MAX_RASTER_PIXEL_SIZE);
-        let pane_cap = crate::pane_zoom::scale_millis((largest * 1000.0 / physical_font).floor());
-        self.worker.pane_zoom_raster_cap(pane_cap, now)
+        let Some(sizes) = self.typography.drawable() else {
+            return Ok(());
+        };
+        let font = self
+            .typography
+            .resolved(now, context.metrics().scale_factor as f32)
+            .font_size;
+        let [smallest, largest] = sizes.map(|size| f64::from(size) * 1000.0 / f64::from(font));
+        self.worker.pane_zoom_range(
+            crate::pane_zoom::scale_millis(smallest.ceil())
+                ..=crate::pane_zoom::scale_millis(largest.floor()),
+            now,
+        )
     }
 
     /// Do what `event` asks of the window itself: its shortcuts and zooms. Whether it was that,
@@ -928,6 +983,7 @@ impl<W: AttachWorker> Application<W> {
             PlatformEvent::Input(input) => input,
             PlatformEvent::Focused(false) | PlatformEvent::Suspended => {
                 self.typography.reset_input();
+                self.zoom_label.close();
                 return Ok(false);
             }
             _ => return Ok(false),
@@ -949,22 +1005,100 @@ impl<W: AttachWorker> Application<W> {
             }
             return Ok(true);
         }
-        let Some(action) = self.typography.scoped_input(input, now)? else {
-            return Ok(false);
-        };
-        if action.scope == crate::zoom::ZoomScope::Pane {
+        if let Some(action) = self.typography.scoped_input(input, now)? {
             let hovered = matches!(
                 input,
                 bmux_frontend_runtime::input::InputEvent::Scroll { .. }
             );
-            let base = self
-                .typography
-                .resolved(now, context.metrics().scale_factor as f32)
-                .font_size;
-            self.worker
-                .pane_zoom_action(action.action, hovered, f64::from(base), now)?;
+            let zoomed = match action.scope {
+                ZoomScope::Window => Some(self.typography.zoomed()),
+                ZoomScope::Pane if hovered => {
+                    self.zoom_pane(context, action.action, PaneAt::Pointer, now)?
+                }
+                ZoomScope::Pane => self.zoom_pane(context, action.action, PaneAt::Focus, now)?,
+            };
+            match (action.action, zoomed) {
+                (ZoomAction::Consume, _) | (_, None) => {}
+                (ZoomAction::Edit, Some(zoomed)) => self.zoom_label.edit(zoomed, now),
+                (_, Some(zoomed)) => self.zoom_label.show(zoomed, now),
+            }
+            return Ok(true);
+        }
+        match self.zoom_label.input(input, self.zoom_label_area, now) {
+            ZoomTurn::Pass => return Ok(false),
+            ZoomTurn::Taken => {}
+            ZoomTurn::Zoom(Of::Window, action) => {
+                self.typography.zoom(action, now)?;
+                self.zoom_label.show(self.typography.zoomed(), now);
+            }
+            ZoomTurn::Everywhere(size) => {
+                self.typography.zoom(ZoomAction::SetSize(size), now)?;
+                self.zoom_label.show(self.typography.zoomed(), now);
+                if let Some(Err(error)) = self.shared_zoom.as_ref().map(|shared| shared.ask(size)) {
+                    eprintln!("bterm: other windows could not be told the text size: {error}");
+                }
+            }
+            ZoomTurn::Zoom(Of::Pane(at), action) => {
+                if let Some(zoomed) = self.zoom_pane(context, action, PaneAt::Cell(at), now)? {
+                    self.zoom_label.show(zoomed, now);
+                }
+            }
         }
         Ok(true)
+    }
+
+    fn zoom_pane(
+        &mut self,
+        context: &WindowContext<'_>,
+        action: ZoomAction,
+        at: PaneAt,
+        now: std::time::Instant,
+    ) -> Result<Option<Zoomed>> {
+        let base = self
+            .typography
+            .resolved(now, context.metrics().scale_factor as f32)
+            .font_size;
+        self.worker
+            .pane_zoom_action(action, at, f64::from(base), now)
+    }
+
+    /// Show the zoom as a number while it changes or is typed.
+    fn show_zoom(&mut self, context: &WindowContext<'_>, now: std::time::Instant) {
+        let still = self.typography.still();
+        let shows = self.active && (self.typography.show_scale || self.zoom_label.typing());
+        let shown = self.zoom_label.opacity(still, now).filter(|_| shows);
+        let (Some(renderer), size) = (&mut self.renderer, context.metrics().physical_size) else {
+            return;
+        };
+        let label = shown
+            .zip(self.zoom_label.lines())
+            .map(|((opacity, _), lines)| {
+                let (text, note, typed) = lines;
+                let cell = renderer.cell_size();
+                bterm_native_renderer::Label {
+                    caret: typed.then_some(text.len()),
+                    text,
+                    note: note.map(Into::into),
+                    middle: match self.zoom_label.of() {
+                        Some(Of::Pane(at)) => [at[0] as f32 * cell[0], at[1] as f32 * cell[1]],
+                        _ => [size.width as f32 / 2.0, size.height as f32 / 2.0],
+                    },
+                    opacity,
+                }
+            });
+        match renderer.set_label(label.as_ref()) {
+            Ok((area, changed)) => {
+                self.zoom_label_area = area;
+                if changed {
+                    context.request_redraw();
+                }
+            }
+            Err(error) => eprintln!("bterm: cannot show the zoom: {error}"),
+        }
+        if let Some((_, Some(due))) = shown {
+            let frame = self.frame_interval(context, now);
+            context.request_wake_at(due.max(now + frame));
+        }
     }
 
     /// Take the window's changed settings while it is open.
@@ -1033,6 +1167,15 @@ impl<W: AttachWorker> Application<W> {
         consumed: bool,
         now: std::time::Instant,
     ) -> Result<()> {
+        if let Some(size) = self.shared_zoom.as_ref().and_then(|shared| shared.take()) {
+            let before = self.typography.zoomed();
+            self.typography.zoom(ZoomAction::SetSize(size), now)?;
+            let after = self.typography.zoomed();
+            // The window it was asked for in has it already.
+            if before != after {
+                self.zoom_label.show(after, now);
+            }
+        }
         if self.active && self.worker.tick_pane_zoom(now)? {
             let frame = self.frame_interval(context, now);
             context.request_redraw_at(now + frame);
@@ -1061,6 +1204,7 @@ impl<W: AttachWorker> Application<W> {
         if self.typography.save_pending() {
             context.request_redraw_at(now + SAVE_POLL);
         }
+        self.show_zoom(context, now);
         Ok(())
     }
 
@@ -1076,10 +1220,14 @@ impl<W: AttachWorker> Application<W> {
         self.worker
             .set_picture_capabilities(renderer.picture_capabilities());
         let proxy = context.proxy();
-        self.shaders.set_wake(move || {
+        let wake = move || {
             // A window that cannot be woken is closing.
             let _ = proxy.wake();
-        });
+        };
+        if let Some(shared) = &mut self.shared_zoom {
+            shared.start(wake.clone());
+        }
+        self.shaders.set_wake(wake);
         self.shaders.set_palette(&self.palette);
         self.shaders.renderer_ready(&renderer);
         self.renderer = Some(renderer);
@@ -1884,14 +2032,24 @@ fn zoom_step(
 
 /// The most cells a window shows. Headroom beneath the renderer's cell and vertex budgets:
 /// tiny valid user targets must not publish millions of cells and fail every retry.
-const MAX_CELLS: u32 = 100_000;
+const MAX_CELLS: u32 = 750_000;
+// Every part of bmux a whole screen passes through takes one of this size.
+const _: () = assert!(
+    MAX_CELLS as usize <= bmux_cli::attach::MAX_SCREEN_CELLS
+        && bterm_native_renderer::text::MAX_SIDE_CELLS <= bmux_cli::attach::MAX_SCREEN_SIDE
+);
 
-/// The columns and rows of a window of `size`, at most [`MAX_CELLS`] together: if even the
+/// The most cells a window drawn by `renderer` shows: its device may take fewer.
+fn most_cells(renderer: &NativeRenderer) -> u32 {
+    u32::try_from(renderer.most_cells()).map_or(MAX_CELLS, |cells| cells.min(MAX_CELLS))
+}
+
+/// The columns and rows of a window of `size`, at most [`MAX_SIDE_CELLS`] each and
+/// [`MAX_CELLS`] together: if even the
 /// largest font leaves more, the rows at the bottom stay empty.
 fn window_cells(size: bterm_native_platform::PhysicalSize, cell: [f32; 2]) -> Result<(u16, u16)> {
-    use bterm_native_renderer::text::projected_cells;
-    let columns = projected_cells(size.width, cell[0])?;
-    let rows = projected_cells(size.height, cell[1])?;
+    let columns = projected_cells(size.width, cell[0])?.min(MAX_SIDE_CELLS);
+    let rows = projected_cells(size.height, cell[1])?.min(MAX_SIDE_CELLS);
     let most = u16::try_from(MAX_CELLS / u32::from(columns)).unwrap_or(u16::MAX);
     Ok((columns, rows.min(most)))
 }
@@ -1903,7 +2061,7 @@ fn apply_window_typography(
     size: bterm_native_platform::PhysicalSize,
 ) -> Result<()> {
     let mut layout = renderer.cell_layout();
-    let fitted = layout.set(typography, dpi, size, MAX_CELLS);
+    let fitted = layout.set(typography, dpi, size, most_cells(renderer));
     // The font as it was when the one asked for was refused, never published as output or
     // interaction authority.
     renderer.set_typography_and_scale(layout.typography().clone(), dpi)?;
@@ -2023,7 +2181,7 @@ mod tests {
             (80, 24)
         );
         let (columns, rows) = window_cells(size(16_384, 16_384), [8.0, 16.0]).unwrap();
-        assert_eq!((columns, rows), (2048, 48));
+        assert_eq!((columns, rows), (2048, 366));
         for width in [1, 1000, 100_000, u32::MAX] {
             let (columns, rows) = window_cells(size(width, u32::MAX), [1.0, 1.0]).unwrap();
             assert!(rows > 0 && u32::from(columns) * u32::from(rows) <= MAX_CELLS);

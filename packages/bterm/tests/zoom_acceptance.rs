@@ -140,9 +140,9 @@ fn default_zoom_is_animated_remembered_and_whole_window() {
     assert!(controller.apply(ZoomAction::In, 16.0, now).unwrap());
     close(controller.sample(now), 1.25);
     assert!(controller.needs_frame(now));
-    close(controller.target_scale(), 1.375);
+    close(controller.target_scale(), 1.5);
     let end = now + Duration::from_secs(1);
-    close(controller.sample(end), 1.375);
+    close(controller.sample(end), 1.5);
     assert!(!controller.needs_frame(end));
 }
 
@@ -169,11 +169,11 @@ fn exact_logical_size_reset_fractional_steps_and_bounds_do_not_round_to_integer_
     controller
         .apply(ZoomAction::Steps(f64::MAX), 15.25, now)
         .unwrap();
-    close(controller.sample(now), 3.0);
+    close(controller.sample(now), 10_000.0);
     controller
         .apply(ZoomAction::Steps(-f64::MAX), 15.25, now)
         .unwrap();
-    close(controller.sample(now), 0.5);
+    close(controller.sample(now), 0.001);
     assert!(!controller.needs_frame(now));
 }
 
@@ -455,7 +455,7 @@ fn remembered_target_is_isolated_by_runtime_and_survives_native_config_edits() {
         .unwrap();
     assert_eq!(first.load().unwrap().unwrap().target_scale, 1.375);
     configuration.native.typography.size = 17.25;
-    configuration.native.zoom.step = 1.25;
+    configuration.native.zoom.step = Some(1.25);
     let edited = PreferenceStore::for_configuration(&configuration, "owned-runtime-a").unwrap();
     assert_eq!(edited.load().unwrap().unwrap().target_scale, 1.375);
     first.save(ZoomPreferences { target_scale: 1.0 }).unwrap();
@@ -490,10 +490,10 @@ fn remembered_targets_are_validated_and_restored_with_current_limits() {
     }
     let now = Instant::now();
     for (remembered, expected) in [
-        (100.01, 3.0),
-        (f64::MAX, 3.0),
-        (f64::MIN_POSITIVE, 0.5),
-        (0.01, 0.5),
+        (100.01, 100.01),
+        (f64::MAX, 10_000.0),
+        (f64::MIN_POSITIVE, 0.001),
+        (0.01, 0.01),
         (f64::NAN, 1.0),
     ] {
         let controller =

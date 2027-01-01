@@ -332,7 +332,7 @@ fn bound_reload_clamps_latest_intent_without_superseding_pending_output() {
         )
         .unwrap();
     let mut policy = ZoomConfiguration {
-        max_scale: 1.5,
+        max_scale: Some(1.5),
         ..ZoomConfiguration::default()
     };
     policy.animation.enabled = false;
@@ -478,7 +478,7 @@ fn raster_cap_bounds_effective_scale_without_destroying_requested_intent() {
     let now = Instant::now();
     let mut session = session();
     let binding = PaneViewBinding::new("view", "pane/source").unwrap();
-    session.set_raster_cap(1500, now).unwrap();
+    session.set_range(10..=1500, now).unwrap();
     session
         .action(request(binding.clone(), 11, ZoomAction::SetScale(4.0)), now)
         .unwrap();
@@ -489,11 +489,16 @@ fn raster_cap_bounds_effective_scale_without_destroying_requested_intent() {
     session
         .action(request(binding.clone(), 11, ZoomAction::SetScale(8.0)), now)
         .unwrap();
-    assert_eq!(session.state.target_scale(&binding), Some(1.5));
-    session.set_raster_cap(1250, now).unwrap();
+    // More than can be drawn ends at what can: that is what is wanted from then on.
+    assert_eq!(session.requested.target_scale(&binding), Some(1.5));
+    session.set_range(10..=64_000, now).unwrap();
+    session
+        .action(request(binding.clone(), 11, ZoomAction::SetScale(3.0)), now)
+        .unwrap();
+    session.set_range(10..=1250, now).unwrap();
     assert_eq!(session.state.target_scale(&binding), Some(1.25));
     assert_eq!(session.requested.target_scale(&binding), Some(3.0));
-    session.set_raster_cap(8000, now).unwrap();
+    session.set_range(10..=64_000, now).unwrap();
     assert_eq!(session.state.target_scale(&binding), Some(3.0));
 }
 
@@ -502,10 +507,10 @@ fn geometry_refresh_preserves_clamped_requested_intent_without_persistence() {
     let now = Instant::now();
     let mut state = session();
     let binding = PaneViewBinding::new("view", "pane/source").unwrap();
-    state.set_raster_cap(1250, now).unwrap();
     state
         .action(request(binding.clone(), 11, ZoomAction::SetScale(2.5)), now)
         .unwrap();
+    state.set_range(10..=1250, now).unwrap();
     state
         .tick_bound(
             now,
@@ -529,7 +534,7 @@ fn geometry_refresh_preserves_clamped_requested_intent_without_persistence() {
     assert_eq!(state.requested.target_scale(&binding), Some(2.5));
     assert_eq!(state.state.target_scale(&binding), Some(1.25));
     state
-        .set_raster_cap(8000, now + Duration::from_millis(102))
+        .set_range(10..=64_000, now + Duration::from_millis(102))
         .unwrap();
     assert_eq!(state.state.target_scale(&binding), Some(2.5));
 }
@@ -742,17 +747,17 @@ fn saved_requested_scale_survives_dpi_cap_and_independent_named_views() {
     let mut action = request(binding.clone(), 11, ZoomAction::SetScale(2.5));
     action.restore = Some(token.clone());
     first.action(action, now).unwrap();
-    first.set_raster_cap(1250, now).unwrap();
+    first.set_range(10..=1250, now).unwrap();
     first.flush();
     assert_eq!(saved_target(&store, &token), 2.5);
     let (_, mut second) = stored_session(root.path());
-    second.set_raster_cap(1500, now).unwrap();
+    second.set_range(10..=1500, now).unwrap();
     let other = PaneViewBinding::new("second-instance", "pane/source").unwrap();
     second.observe(other.clone(), 22, 1.0, token).unwrap();
     wait_restore(&mut second, Some(22));
     assert_eq!(second.state.target_scale(&other), Some(1.5));
     assert_eq!(second.requested.target_scale(&other), Some(2.5));
-    second.set_raster_cap(8000, now).unwrap();
+    second.set_range(10..=64_000, now).unwrap();
     assert_eq!(second.state.target_scale(&other), Some(2.5));
     assert_eq!(first.state.target_scale(&binding), Some(1.25));
     assert_eq!(first.requested.target_scale(&binding), Some(2.5));

@@ -169,6 +169,15 @@ pub fn projected_cells(pixels: u32, cell: f32) -> Result<u16, TextError> {
     Ok(count as u16)
 }
 
+/// The most columns, and the most rows, of a window.
+pub const MAX_SIDE_CELLS: u16 = 4096;
+
+/// Letters end being any at this many physical pixels.
+const SMALLEST_LETTERS: f32 = 2.0;
+
+/// A window's text gets no larger than this many columns allow.
+const FEWEST_COLUMNS: f32 = 4.0;
+
 /// The cell layout of a window: its typography and the geometry that resolves to, worked
 /// out from the font alone. A window's own thread lays out with one of these, while the
 /// renderer, which resolves the same typography to the same geometry, may be busy drawing.
@@ -223,6 +232,49 @@ impl CellLayout {
         fitted
     }
 
+    /// The smallest and largest font size, in logical pixels, that a window of `size` shows
+    /// `typography` in at `scale`: no more than `max_cells` cells, and no fewer than
+    /// [`FEWEST_COLUMNS`] and one line. Spacing grows and shrinks with the font.
+    ///
+    /// # Errors
+    /// An invalid typography or scale, or a window no font size fits.
+    pub fn drawable_sizes(
+        &self,
+        typography: &RendererTypography,
+        scale: f32,
+        size: PhysicalSize,
+        max_cells: u32,
+    ) -> Result<[f32; 2], TextError> {
+        let mut layout = Self {
+            face: self.face.clone(),
+            typography: self.typography.clone(),
+            geometry: self.geometry,
+        };
+        let at = |font_size: f32| RendererTypography {
+            font_size,
+            letter_spacing: (typography.letter_spacing / typography.font_size * font_size)
+                .clamp(-128.0, 128.0),
+            ..typography.clone()
+        };
+        let most = MAX_LOGICAL_FONT_SIZE.min(MAX_RASTER_PIXEL_SIZE / scale);
+        layout.fit(
+            at(1.0_f32.max(SMALLEST_LETTERS / scale)),
+            scale,
+            size,
+            max_cells,
+        )?;
+        let smallest = layout.typography.font_size;
+        // Cells grow with the font.
+        layout.resolve(typography.clone(), scale)?;
+        let [width, height] = layout.geometry.cell_size;
+        #[allow(clippy::cast_precision_loss)] // Pixels of a window.
+        let times = (size.width as f32 / (width * FEWEST_COLUMNS)).min(size.height as f32 / height);
+        Ok([
+            smallest,
+            (typography.font_size * times).clamp(smallest, most.max(smallest)),
+        ])
+    }
+
     #[must_use]
     pub const fn geometry(&self) -> RendererGeometry {
         self.geometry
@@ -244,13 +296,18 @@ impl CellLayout {
         for _ in 0..8 {
             self.resolve(typography.clone(), scale)?;
             let [width, height] = self.geometry.cell_size;
-            let count = u32::from(projected_cells(size.width, width)?)
-                * u32::from(projected_cells(size.height, height)?);
-            if count <= max_cells {
+            let columns = projected_cells(size.width, width)?;
+            let rows = projected_cells(size.height, height)?;
+            let count = u32::from(columns) * u32::from(rows);
+            // How many times too small the font is.
+            let over = (f64::from(count) / f64::from(max_cells))
+                .sqrt()
+                .max(f64::from(columns.max(rows)) / f64::from(MAX_SIDE_CELLS));
+            if over <= 1.0 {
                 return Ok(());
             }
             #[allow(clippy::cast_possible_truncation)] // At most 2^16 times 1.01, by either count.
-            let factor = ((f64::from(count) / f64::from(max_cells)).sqrt() * 1.01) as f32;
+            let factor = (over * 1.01) as f32;
             let next = (typography.font_size * factor)
                 .min(MAX_LOGICAL_FONT_SIZE.min(MAX_RASTER_PIXEL_SIZE / scale));
             if next <= typography.font_size {
@@ -296,6 +353,41 @@ mod tests {
 
     const fn size(width: u32, height: u32) -> PhysicalSize {
         PhysicalSize { width, height }
+    }
+
+    #[test]
+    fn a_window_says_which_sizes_it_can_draw() {
+        const CELLS: u32 = 750_000;
+        let typography = RendererTypography::default();
+        let layout = CellLayout::new(typography.clone(), 1.0).unwrap();
+        for (screen, scale, least) in [
+            (size(3840, 2160), 1.0, 6.0),
+            (size(3840, 2160), 2.0, 3.0),
+            (size(1920, 1080), 1.0, 3.0),
+            (size(400, 300), 1.0, 2.0),
+            // Wide and flat: its columns are the limit.
+            (size(7680, 200), 1.0, 3.5),
+        ] {
+            let [smallest, largest] = layout
+                .drawable_sizes(&typography, scale, screen, CELLS)
+                .unwrap();
+            assert!(smallest <= least, "{screen:?} {scale}: {smallest}");
+            // Both are drawn as asked, and nearly nothing is left beyond them.
+            let mut at = CellLayout::new(typography.clone(), scale).unwrap();
+            for font_size in [smallest, largest] {
+                let asked = RendererTypography {
+                    font_size,
+                    ..typography.clone()
+                };
+                at.set(asked.clone(), scale, screen, CELLS).unwrap();
+                assert_eq!(*at.typography(), asked);
+            }
+            let [width, height] = at.geometry().cell_size;
+            let columns = projected_cells(screen.width, width).unwrap();
+            let rows = projected_cells(screen.height, height).unwrap();
+            assert!(columns >= 3 && rows >= 1, "{columns}x{rows}");
+            assert!(columns <= 5 || rows == 1, "{columns}x{rows}");
+        }
     }
 
     #[test]
@@ -373,11 +465,11 @@ mod tests {
     fn display_transition_resolves_requested_pair_not_intermediate_dpi() {
         let text = TextRasterizer::bundled().unwrap();
         let old = RendererTypography {
-            font_size: 128.0,
+            font_size: 1024.0,
             ..Default::default()
         };
         let new = RendererTypography {
-            font_size: 256.0,
+            font_size: 2048.0,
             ..Default::default()
         };
         let before = RendererGeometry::resolve(&text, &old, 2.0).unwrap();
@@ -385,7 +477,7 @@ mod tests {
         let after = RendererGeometry::resolve(&text, &new, 1.0).unwrap();
         assert_eq!(before, after);
         // The reverse display transition must resolve its new clamped size
-        // with the new DPI too, instead of scaling the old 256-logical size.
+        // with the new DPI too, instead of scaling the old 2048-logical size.
         assert!(RendererGeometry::resolve(&text, &new, 2.0).is_err());
         assert_eq!(RendererGeometry::resolve(&text, &old, 2.0).unwrap(), after);
     }

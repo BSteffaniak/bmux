@@ -8,6 +8,9 @@ pub use bmux_plugin::action_dispatch::ActionDispatchPort;
 pub use bmux_plugin::prompt::PromptPort;
 pub use bmux_plugin::{AsyncServiceClient, EventBus};
 
+/// The largest screen an attachment presents.
+pub use bmux_terminal_grid::{MAX_SCREEN_CELLS, MAX_SCREEN_SIDE};
+
 pub use crate::runtime::attach::runtime::{
     NativeAlertHandler, NativeAttachEvent, NativeAttachHandle, NativeAttachHost,
     NativeClipboardRequest, NativeOfferError, NativePanePointer, NativePaneZoomRefresh,

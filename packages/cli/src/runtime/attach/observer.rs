@@ -789,9 +789,10 @@ fn deliver_prepared_inner(
         .map_err(bmux_error::Error::msg)?;
     view.presentation.resize(area);
     let limits = PresentationLimits {
-        max_cells: 262_144,
-        max_entries: 262_144,
-        max_bytes: 32 * 1024 * 1024,
+        // The window's, and those of its zoomed panes, which together cover it once more.
+        max_cells: 2 * bmux_terminal_grid::MAX_SCREEN_CELLS,
+        max_entries: bmux_terminal_grid::MAX_SCREEN_CELLS,
+        max_bytes: 128 * 1024 * 1024,
     };
     let mut source_metadata = view
         .pane_zoom

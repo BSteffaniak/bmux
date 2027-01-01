@@ -929,9 +929,10 @@ pub(crate) fn validate_options(options: &ProgramOptions) -> Result<(), Execution
 }
 
 fn validate_size(cols: u16, rows: u16) -> Result<(), ExecutionError> {
-    if cols == 0 || rows == 0 || cols > 1000 || rows > 1000 {
+    let sides = 1..=bmux_terminal_grid::MAX_SCREEN_SIDE;
+    if !sides.contains(&cols) || !sides.contains(&rows) {
         return Err(ExecutionError::InvalidOptions {
-            reason: "PTY dimensions must be 1..=1000".into(),
+            reason: format!("PTY dimensions must be 1..={}", sides.end()),
         });
     }
     Ok(())
@@ -1271,9 +1272,10 @@ pub(super) fn validate_alternate_source(
 
 fn validate_view_size(cols: u16, rows: u16) -> Result<(), ExecutionError> {
     validate_size(cols, rows)?;
-    if usize::from(cols) * usize::from(rows) > 262_144 {
+    let most = bmux_terminal_grid::MAX_SCREEN_CELLS;
+    if usize::from(cols) * usize::from(rows) > most {
         return Err(ExecutionError::InvalidOptions {
-            reason: "PTY dimensions exceed 262144 cells".into(),
+            reason: format!("PTY dimensions exceed {most} cells"),
         });
     }
     Ok(())
@@ -1897,13 +1899,13 @@ mod tests {
 
     #[test]
     fn alternate_view_size_is_bounded_before_runtime_lookup() {
-        for (cols, rows) in [(0, 1), (1, 0), (1001, 1), (1, 1001), (513, 512)] {
+        for (cols, rows) in [(0, 1), (1, 0), (4097, 1), (1, 4097), (4096, 193)] {
             assert!(matches!(
                 super::validate_view_size(cols, rows),
                 Err(super::ExecutionError::InvalidOptions { .. })
             ));
         }
-        for (cols, rows) in [(1, 1), (1000, 1), (1, 1000), (512, 512)] {
+        for (cols, rows) in [(1, 1), (4096, 1), (1, 4096), (4096, 192)] {
             assert!(super::validate_view_size(cols, rows).is_ok());
         }
     }

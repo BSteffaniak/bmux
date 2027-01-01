@@ -21,21 +21,24 @@ use crate::{
 
 #[path = "typography.rs"]
 mod typography;
-pub use typography::{CellLayout, RendererGeometry, RendererTypography, projected_cells};
+pub use typography::{
+    CellLayout, MAX_SIDE_CELLS, RendererGeometry, RendererTypography, projected_cells,
+};
 
 /// Inclusive physical-pixel raster size bounds. Frontends must clamp effective
 /// typography against DPI before calling the renderer; configuration is unchanged.
 pub const MIN_RASTER_PIXEL_SIZE: f32 = 1.0;
-pub const MAX_RASTER_PIXEL_SIZE: f32 = 256.0;
+pub const MAX_RASTER_PIXEL_SIZE: f32 = 2048.0;
 /// Inclusive logical font size ceiling, independent of the physical raster bound.
-pub const MAX_LOGICAL_FONT_SIZE: f32 = 256.0;
+pub const MAX_LOGICAL_FONT_SIZE: f32 = 2048.0;
 
 /// Most of a cell's text that is shaped, in bytes, bounding the work one cell can cause. A
 /// program can stack any number of combining marks on one letter; those past this are not
 /// drawn.
 pub const MAX_CLUSTER_BYTES: usize = 1024;
-/// Most bitmap bytes one cell's glyphs may take; the glyphs past it are not drawn.
-const MAX_CELL_BITMAP_BYTES: usize = 4 * 1024 * 1024;
+/// Most bitmap bytes one cell's glyphs may take; the glyphs past it are not drawn. Room for
+/// one in color of the largest size.
+const MAX_CELL_BITMAP_BYTES: usize = 32 * 1024 * 1024;
 
 /// Font face selection; colors remain caller-owned paint properties.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -527,7 +530,7 @@ mod tests {
     #[test]
     fn rejects_unbounded_work_and_invalid_sizes() {
         let raster = TextRasterizer::bundled().unwrap();
-        for size in [0.0, -1.0, f32::NAN, f32::INFINITY, 257.0] {
+        for size in [0.0, -1.0, f32::NAN, f32::INFINITY, 2049.0] {
             assert_eq!(
                 raster.metrics(size).unwrap_err(),
                 TextError::InvalidPixelSize

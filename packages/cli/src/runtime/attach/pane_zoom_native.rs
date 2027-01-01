@@ -1,6 +1,9 @@
 //! Native attach-local zoom intent and committed source correspondence.
 use super::{
-    pane_zoom::{PaneZoomHistoryProjection, PaneZoomProjection, PaneZoomSource},
+    pane_zoom::{
+        MAX_COLUMNS, MAX_ROWS, MAX_WINDOW_CELLS, PaneZoomHistoryProjection, PaneZoomProjection,
+        PaneZoomSource,
+    },
     state::AttachViewState,
 };
 use bmux_attach_pipeline::{RetainedCompositor, compositor::RetainedSurfacePayload};
@@ -27,6 +30,8 @@ pub struct NativePaneZoomTarget {
     pub execution_id: Uuid,
     pub source_revision: u64,
     pub scale_millis: u16,
+    /// Where its content is shown, in cells of the window.
+    pub area: Rect,
     /// Effective host raster cap; presentation intent must be clamped before enqueue.
     pub max_scale_millis: u16,
 }
@@ -71,7 +76,7 @@ impl CommittedZoom {
         let progress_revision = self.progress_revision.saturating_add(1);
         let mut targets = staged.targets;
         for target in targets.values_mut() {
-            target.max_scale_millis = max_scale_millis.unwrap_or(8000);
+            target.max_scale_millis = max_scale_millis.unwrap_or(GridTransform::MAX_SCALE_MILLIS);
         }
         *self = Self {
             max_scale_millis,
@@ -748,7 +753,7 @@ fn prepare_history(
     size: (usize, usize),
 ) -> bmux_error::Result<Arc<PaneZoomHistoryProjection>> {
     let window = window.ok_or_else(|| bmux_error::err!("zoom history window pending"))?;
-    if window.projection_width != size.0 || window.rows.len() > size.1 || size.1 > 256 {
+    if window.projection_width != size.0 || window.rows.len() > size.1 || size.1 > MAX_ROWS {
         bmux_error::bail!("zoom history geometry pending");
     }
     Ok(Arc::new(
@@ -815,7 +820,10 @@ pub(super) fn fragments(view: &AttachViewState) -> bmux_error::Result<Vec<Prepar
                     cells = cells.saturating_add(
                         usize::from(image.cell_cols) * usize::from(image.cell_rows),
                     );
-                    bmux_error::ensure!(cells <= 262_144, "zoom image mapping budget exceeded");
+                    bmux_error::ensure!(
+                        cells <= MAX_WINDOW_CELLS,
+                        "zoom image mapping budget exceeded"
+                    );
                     let destination = projection
                         .image_rect(Rect::new(
                             image.position_col,
@@ -1138,7 +1146,11 @@ pub(super) fn commit(view: &mut AttachViewState, layout: &bmux_client::AttachLay
                     .pane_buffers
                     .get(&pane)
                     .map_or(0, |buffer| buffer.terminal_grid.grid().content_revision()),
-                max_scale_millis: 8000,
+                max_scale_millis: GridTransform::MAX_SCALE_MILLIS,
+                area: {
+                    let rect = surface.content_rect.unwrap_or(surface.rect);
+                    Rect::new(rect.x, rect.y, rect.w, rect.h)
+                },
                 scale_millis: view
                     .pane_zoom
                     .requested
@@ -1233,7 +1245,7 @@ pub(super) async fn set_target(
     target: NativePaneZoomTarget,
     scale: u16,
 ) -> bmux_error::Result<bool> {
-    if !(125..=8000).contains(&scale) {
+    if !GridTransform::SCALE_MILLIS.contains(&scale) {
         return Ok(false);
     }
     if !view.pane_zoom.requested.contains_key(&target.view_id)
@@ -1246,7 +1258,11 @@ pub(super) async fn set_target(
         .shared
         .as_ref()
         .and_then(|shared| shared.lock().ok()?.targets.get(&target.view_id).copied());
-    if scale > current.map_or(8000, |current| current.max_scale_millis) {
+    if scale
+        > current.map_or(GridTransform::MAX_SCALE_MILLIS, |current| {
+            current.max_scale_millis
+        })
+    {
         bmux_error::bail!("pane zoom exceeds effective raster cap");
     }
     if current != Some(target)
@@ -1269,7 +1285,9 @@ pub(super) async fn set_target(
     let columns = (usize::from(rect.w) * 1000 / usize::from(scale)).max(1);
     let rows = (usize::from(rect.h) * 1000 / usize::from(scale)).max(1);
     bmux_error::ensure!(
-        columns <= 1024 && rows <= 512 && columns.saturating_mul(rows) <= 262_144,
+        columns <= MAX_COLUMNS
+            && rows <= MAX_ROWS
+            && columns.saturating_mul(rows) <= MAX_WINDOW_CELLS,
         "pane zoom exceeds projection geometry budget"
     );
     if buffer.terminal_grid.grid().mode() == GridMode::Alternate {
@@ -1281,17 +1299,11 @@ pub(super) async fn set_target(
             .execution_tokens
             .get(&target.pane_id)
             .ok_or_else(|| bmux_error::err!("alternate zoom execution identity unavailable"))?;
-        let surface = view
-            .retained_compositor
-            .surfaces()
-            .get(&target.view_id)
-            .ok_or_else(|| bmux_error::err!("alternate zoom surface unavailable"))?;
-        let rect = surface.content_rect.unwrap_or(surface.rect);
-        let columns = (u32::from(rect.w) * 1000 / u32::from(scale)).clamp(1, 1000);
-        let rows = (u32::from(rect.h) * 1000 / u32::from(scale)).clamp(1, 1000);
-        if columns * rows > 262_144 || rows > 512 {
-            return Ok(false);
-        }
+        let surfaces = view.retained_compositor.surfaces();
+        bmux_error::ensure!(
+            surfaces.contains_key(&target.view_id),
+            "alternate zoom surface unavailable"
+        );
         pane_runtime_view_size_v1::client::resize_alternate(
             client,
             TerminalExecutionRef {

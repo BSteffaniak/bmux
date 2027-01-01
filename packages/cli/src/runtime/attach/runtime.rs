@@ -727,7 +727,7 @@ impl NativeAttachHandle {
     /// Returns explicit backpressure on contention or invalid bounds.
     pub fn set_pane_zoom_max_scale(&self, max_scale_millis: u16) -> Result<()> {
         bmux_error::ensure!(
-            (125..=8000).contains(&max_scale_millis),
+            bmux_tui::grid_fragment::GridTransform::SCALE_MILLIS.contains(&max_scale_millis),
             "invalid pane zoom raster cap"
         );
         let mut state = self

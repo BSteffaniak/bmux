@@ -220,6 +220,7 @@ mod tests {
             execution_id: Uuid::new_v4(),
             source_revision: 1,
             scale_millis: 750,
+            area: bmux_tui::geometry::Rect::new(0, 0, 80, 24),
             max_scale_millis: 8000,
         }
     }
