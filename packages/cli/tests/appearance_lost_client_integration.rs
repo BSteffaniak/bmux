@@ -137,24 +137,25 @@ impl Window {
         );
     }
 
-    /// Every cell with its style, except on the bar, which has messages and times.
+    /// Every cell with its style, except on the bar, which has times, and on the row above it,
+    /// where messages come and go by themselves.
     fn look(&self) -> serde_json::Value {
         let report = self.0.run(&["look", "--json"]);
         let report: serde_json::Value =
             serde_json::from_slice(&report.stdout).expect("a report in JSON");
         let screen = &report["screen"];
         let rows = screen["rows"].as_u64().expect("rows");
-        let on_bar = |row: u64| row == 1 || row == rows;
+        let passing = |row: u64| row == 1 || row + 1 >= rows;
         let lines: Vec<_> = (1..)
             .zip(screen["lines"].as_array().expect("lines"))
-            .filter(|(row, _)| !on_bar(*row))
+            .filter(|(row, _)| !passing(*row))
             .map(|(_, line)| line)
             .collect();
         let spans: Vec<_> = screen["spans"]
             .as_array()
             .expect("spans")
             .iter()
-            .filter(|span| !on_bar(span["row"].as_u64().expect("row")))
+            .filter(|span| !passing(span["row"].as_u64().expect("row")))
             .collect();
         serde_json::json!([screen["base_style"], lines, spans])
     }
