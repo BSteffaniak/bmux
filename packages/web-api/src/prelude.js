@@ -3129,6 +3129,9 @@
   let timerLevel = 0;
   let now = 0;
   let frames = [];
+  // The time between two animation frames, and when the last ones ran.
+  const FRAME_MS = 16;
+  let lastFrame = -FRAME_MS;
   let nextFrame = 1;
   // A string handler compiles only where the CSP allows strings (HTML timer
   // initialization steps: otherwise the timer is not set).
@@ -3449,6 +3452,18 @@
     takeRecords() { return this._buffer.splice(0); }
   }
 
+  // Runs the animation frames that wait; whether there were any.
+  function runFrames() {
+    // A hidden page's wait until it shows again.
+    if (pageHidden || !frames.length) return false;
+    lastFrame = now;
+    const due = frames;
+    frames = [];
+    for (const f of due) {
+      try { callback(f.fn, G, [now]); } catch (e) { reportError(e); }
+    }
+    return true;
+  }
   function runTimers(limit) {
     // Timers due by `limit` run in due order; intervals re-arm.
     for (let guard = 0; guard < 10000; guard++) {
@@ -5140,14 +5155,11 @@
     }),
     tick: hostEntry(function (ms) {
       now = Math.max(now, ms);
+      // Frames that wait come before the tasks: a page draws between two of them, however many
+      // there are. What the tasks ask for is drawn after them, if nothing was before.
+      const drew = runFrames();
       runTimers(now);
-      // A hidden page's animation frames wait until it shows again.
-      if (pageHidden) return;
-      const due = frames;
-      frames = [];
-      for (const f of due) {
-        try { callback(f.fn, G, [now]); } catch (e) { reportError(e); }
-      }
+      if (!drew) runFrames();
     }),
     // Something came for a request (`H.fetchAnswer`).
     answer: hostEntry(function (ms) {
@@ -5187,8 +5199,10 @@
       fire(G.document, new Event("visibilitychange", { bubbles: true }));
     }),
     nextWake() {
-      if (frames.length && !pageHidden) return now;
-      return timerQueue.length > 0 ? timerQueue[0].at : -1;
+      const timer = timerQueue.length > 0 ? timerQueue[0].at : -1;
+      if (!frames.length || pageHidden) return timer;
+      const frame = Math.max(now, lastFrame + FRAME_MS);
+      return timer < 0 ? frame : Math.min(frame, timer);
     },
     // What the script the parser waits for writes goes to the parser.
     startWrites() { writes = ""; },

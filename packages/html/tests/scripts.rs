@@ -309,6 +309,35 @@ macro_rules! script_suite {
                 assert_eq!(eval(&document, "performance.now()"), "96");
             }
 
+            /// A page draws between two tasks, so a frame does not wait for all those that are due.
+            #[test]
+            fn frames_that_wait_run_before_the_tasks() {
+                let document = load(r#"<body><script>
+                    window.out = [];
+                    const channel = new MessageChannel();
+                    channel.port1.onmessage = () => {
+                        out.push('task');
+                        requestAnimationFrame(() => out.push('second frame'));
+                    };
+                    channel.port2.postMessage(0);
+                    requestAnimationFrame(() => out.push('frame'));
+                </script></body>"#);
+                document.tick(Duration::from_millis(10)).unwrap();
+                assert_eq!(eval(&document, "out.join()"), "frame,task");
+                // The next one is due when the screen could show it.
+                assert_eq!(document.next_wake().unwrap(), Some(Duration::from_millis(26)));
+                document.tick(Duration::from_millis(26)).unwrap();
+                assert_eq!(eval(&document, "out.join()"), "frame,task,second frame");
+                assert_eq!(document.next_wake().unwrap(), None);
+                // One that a task asks for is not put off when no other was before it.
+                document.evaluate("channel.port2.postMessage(0); 0").unwrap();
+                document.tick(Duration::from_millis(50)).unwrap();
+                assert_eq!(
+                    eval(&document, "out.join()"),
+                    "frame,task,second frame,task,second frame"
+                );
+            }
+
             #[test]
             fn an_interval_is_set_again_after_its_callback() {
                 let document = load(r#"<body><script>

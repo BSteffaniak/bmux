@@ -563,6 +563,7 @@ impl Document {
                 .script(|engine| engine.tick(now))
                 .unwrap_or(Dirty::CLEAN);
             process_requests(hosted);
+            hosted.page.borrow_mut().load_new_links();
             page.union(scripted).union(script_dirty(hosted))
         })
     }

@@ -310,6 +310,8 @@ pub struct Styles {
     awaited: Awaited,
     /// The DOM stylesheet version and adopted sheet generation the sheets were collected at.
     version: Option<(u64, u64)>,
+    /// The DOM stylesheet version [`Self::load_new_links`] last looked at.
+    links_seen: Option<u64>,
     /// Parsed shadow tree sheets by text fingerprint.
     scoped_parsed: BTreeMap<u64, Arc<Stylesheet>>,
     /// The DOM version styles were last prepared at.
@@ -507,6 +509,7 @@ impl Styles {
             linked: BTreeMap::new(),
             awaited: Awaited::default(),
             version: None,
+            links_seen: None,
             scoped_parsed: BTreeMap::new(),
             viewport_dependent: false,
             device_of: None,
@@ -1019,6 +1022,34 @@ impl Styles {
         self.awaited.is_due(|key| assets.is_here(key))
     }
 
+    /// Starts to load the stylesheets that scripts linked to since the document was styled,
+    /// which does not have to wait until it is styled again.
+    pub fn load_new_links(&mut self, dom: &Arena, assets: &AssetLoader) {
+        let version = dom.sheet_version();
+        if self.version.is_none_or(|(styled, _)| styled == version)
+            || self.links_seen == Some(version)
+        {
+            return;
+        }
+        self.links_seen = Some(version);
+        for node in dom.descendants(dom.document()) {
+            if dom.is_html_element(node, "link")
+                && links_stylesheet(dom, node)
+                && media_matches(dom, node, &self.stylist)
+                && let Some(href) = dom.get_attribute(node, "href")
+            {
+                let url = assets.resolve_href(&href);
+                if !self.linked.contains_key(&url) {
+                    let _ = assets.load_ahead(
+                        &url,
+                        bmux_web_fetch::Destination::Style,
+                        dom.get_attribute(node, "crossorigin").as_deref(),
+                    );
+                }
+            }
+        }
+    }
+
     /// Collect `<style>` and `<link rel=stylesheet>` sheets in document order (`ahead`: only
     /// those before the first that is missing). Returns whether they changed.
     fn collect_sheets(&mut self, dom: &Arena, assets: &AssetLoader, ahead: bool) -> bool {
@@ -1062,15 +1093,7 @@ impl Styles {
                     found.push((key, parsed.sheet));
                 }
                 Some("link") => {
-                    let rel = dom.get_attribute(node, "rel").unwrap_or_default();
-                    if !rel
-                        .split_ascii_whitespace()
-                        .any(|token| token.eq_ignore_ascii_case("stylesheet"))
-                        || rel
-                            .split_ascii_whitespace()
-                            .any(|token| token.eq_ignore_ascii_case("alternate"))
-                        || dom.get_attribute(node, "disabled").is_some()
-                    {
+                    if !links_stylesheet(dom, node) {
                         continue;
                     }
                     dependent |= dom.get_attribute(node, "media").is_some();
@@ -1479,6 +1502,16 @@ fn push_children(dom: &Arena, element: Id, stack: &mut Vec<Id>) {
             stack.push(child);
         }
     }
+}
+
+/// Whether a `<link>` is for a stylesheet that applies, as far as its medium is not concerned.
+fn links_stylesheet(dom: &Arena, node: Id) -> bool {
+    let rel = dom.get_attribute(node, "rel").unwrap_or_default();
+    let says = |word: &str| {
+        rel.split_ascii_whitespace()
+            .any(|token| token.eq_ignore_ascii_case(word))
+    };
+    says("stylesheet") && !says("alternate") && dom.get_attribute(node, "disabled").is_none()
 }
 
 /// Whether a `<style>` / `<link>`'s `media` attribute matches the device.

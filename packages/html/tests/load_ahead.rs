@@ -884,6 +884,38 @@ fn stylesheets_go_before_scripts_that_can_wait() {
     assert_eq!(asked_for(4), ["a.css", "a.js", "b.js", "m.js"]);
 }
 
+/// A stylesheet that a script links to is asked for at once, not when the page is next laid out.
+#[test]
+fn a_stylesheet_that_a_script_links_to_loads_before_the_next_layout() {
+    let site = Site::new(
+        &[("new.css", "p { display: none }"), ("print.css", "")],
+        &["new.css"],
+    );
+    let source = "<p>text</p><b>more</b><script>setTimeout(() => {\
+        for (const [href, media] of [['new.css', 'all'], ['print.css', 'print']]) {\
+            const link = document.createElement('link');\
+            link.rel = 'stylesheet'; link.media = media; link.href = href;\
+            document.head.append(link);\
+        }\
+    }, 50)</script>";
+    let document = load(&site, source, true, &[]);
+    assert_eq!(text(&document), "text more");
+    document.tick(Duration::from_millis(60)).unwrap();
+    let started = Instant::now();
+    while site.requests().is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(10), "it waits");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(site.requests(), ["new.css"]);
+    site.release("new.css");
+    settle(&document, |document| {
+        let _ = document.layout(VIEW);
+        is_quiet(document) && !document.is_loading().unwrap()
+    });
+    assert_eq!(text(&document), "more");
+    assert_eq!(site.requests(), ["new.css"]);
+}
+
 /// However many scripts still come, a stylesheet that is found after them does not wait for one.
 #[test]
 fn a_late_stylesheet_does_not_wait_for_scripts() {

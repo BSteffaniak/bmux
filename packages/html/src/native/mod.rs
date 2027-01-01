@@ -3334,6 +3334,10 @@ impl Page for NativePage {
         }
     }
 
+    fn load_new_links(&mut self) {
+        self.styles.load_new_links(&self.native.dom, &self.assets);
+    }
+
     fn tick(&mut self, _now: Duration) -> Dirty {
         self.trash.clear();
         if let Some(boxes) = self.boxes.as_mut() {

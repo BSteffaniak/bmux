@@ -980,6 +980,10 @@ pub trait Page: StyleEngine + LayoutEngine {
         let _ = viewport;
     }
 
+    /// Starts to load what scripts added links to, without waiting for the next layout. The
+    /// default leaves it to that.
+    fn load_new_links(&mut self) {}
+
     /// Process completed resource loads and other pending work.
     fn tick(&mut self, now: Duration) -> Dirty;
 
