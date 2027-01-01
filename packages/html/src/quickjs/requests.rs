@@ -298,6 +298,11 @@ impl Request {
             || matches!(self.read, Some(BodyRead::Whole | BodyRead::Kept))
     }
 
+    /// Whether it may have no end.
+    const fn is_connected(&self) -> bool {
+        self.is_receiving() && !self.is_loading()
+    }
+
     const fn is_receiving(&self) -> bool {
         matches!(self.state, State::Head(_)) || self.read.is_some()
     }
@@ -587,5 +592,9 @@ impl Requests {
 
     pub fn is_receiving(&self) -> bool {
         self.open.borrow().values().any(Request::is_receiving) || !self.sockets.borrow().is_empty()
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.open.borrow().values().any(Request::is_connected) || !self.sockets.borrow().is_empty()
     }
 }

@@ -127,8 +127,9 @@ pub enum UrlChange {
     /// `history.replaceState` (or `location.replace` of a fragment) replaced
     /// the current entry.
     Replace,
-    /// History traversal (`history.back()` and similar) moved to an entry.
-    Traverse,
+    /// History traversal (`history.back()` and similar) moved to the document's entry of this
+    /// index.
+    Traverse(usize),
 }
 
 /// The document a web platform instance runs in.
@@ -512,8 +513,14 @@ pub trait WebHost {
     fn base_url(&self) -> String;
     /// Resolve `href` against the document base.
     fn resolve(&self, href: &str) -> String;
-    /// A script asked to navigate to another document.
-    fn navigate(&self, href: &str);
+    /// A script asked to navigate to another document, which takes the place of this one in the
+    /// session history if `replace`.
+    fn navigate(&self, href: &str, replace: bool);
+    /// A script asked to go `delta` entries in the session history, which is further than the
+    /// document's own entries go.
+    fn traverse(&self, delta: i32) {
+        let _ = delta;
+    }
     /// A script asked for a new top-level browsing context (`window.open` with a target no
     /// frame of the page has): `href` (empty for `about:blank`) under the name `target`
     /// (`_blank` for none), with no `opener` when `noopener`. Returns whether the host
@@ -521,7 +528,7 @@ pub trait WebHost {
     fn open_window(&self, href: &str, target: &str, noopener: bool, handle: u64) -> bool {
         let _ = (target, noopener, handle);
         if !href.is_empty() {
-            self.navigate(href);
+            self.navigate(href, false);
         }
         false
     }

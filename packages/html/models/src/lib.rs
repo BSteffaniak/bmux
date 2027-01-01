@@ -1046,6 +1046,17 @@ pub enum Activation {
     Navigate {
         /// The URL, resolved against the document base when possible.
         href: String,
+        /// Whether the new document takes the place of this one in the session history
+        /// (`location.replace`, or before this one was all there), so that going back does not
+        /// lead here.
+        replace: bool,
+    },
+    /// A script asked to go further in the session history than the document's own entries
+    /// (`history.back()` on a page that has gone nowhere): `delta` entries from the current one.
+    /// The host decides.
+    Traverse {
+        /// How many entries; negative is back.
+        delta: i32,
     },
     /// A link with a `target` other than this document (`_blank`, or a name no frame of
     /// the page has), or `window.open`, asked for a new top-level browsing context: a

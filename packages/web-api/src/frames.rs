@@ -1025,7 +1025,7 @@ pub fn navigate(target: &State, href: &str) {
         return;
     }
     let Some((parent, element)) = parent_of(target) else {
-        target.host.navigate(href);
+        target.host.navigate(href, false);
         return;
     };
     let url = target.resolve(href);

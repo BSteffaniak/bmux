@@ -1511,16 +1511,24 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
             crate::frames::navigate(&state, &href);
             return Ok(());
         }
-        s.host.navigate(&href);
+        s.host.navigate(&href, a.boolean(1));
+        JsResult::Ok(())
+    });
+    native!("traverse", |s, rt, a| {
+        // (A frame's history is its own.)
+        if s.frame.parent.is_none() {
+            #[allow(clippy::cast_possible_truncation)] // (Further than any history goes.)
+            s.host.traverse(a.number(0)? as i32);
+        }
         JsResult::Ok(())
     });
     native!("setDocumentUrl", |s, rt, a| {
         let href = a.string(0)?;
-        #[allow(clippy::cast_possible_truncation)]
-        // A small change code from the prelude.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        // A small change code and the index of an entry, from the prelude.
         let change = match a.number(1)? as i32 {
             1 => UrlChange::Replace,
-            2 => UrlChange::Traverse,
+            2 => UrlChange::Traverse(a.number(2)? as usize),
             _ => UrlChange::Push,
         };
         *s.document_url.borrow_mut() = Some(href.clone());

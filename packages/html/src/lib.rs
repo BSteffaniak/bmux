@@ -70,6 +70,7 @@ mod early;
 pub mod frames;
 #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
 mod handed;
+mod page_history;
 #[cfg(any(feature = "bmux_js", feature = "quickjs"))]
 mod page_memory;
 mod page_time;
@@ -126,6 +127,7 @@ pub use document::{Document, Hosted, bound_pixels};
 pub use early::{EarlyLoads, OpenDocument};
 /// The whole-document snapshot request model (`Document::snapshot`).
 pub use models::{SnapshotOffsets, SnapshotRequest, SnapshotText};
+pub use page_history::PageHistory;
 pub use raster::{PixelRasterizer, scale_pixels};
 pub use script::{BridgeConfig, ConsoleSink, HostBridge, ScriptHooks, StorageHook};
 pub use seams::{

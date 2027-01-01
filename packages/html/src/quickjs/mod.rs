@@ -31,6 +31,7 @@ use crate::models::{
     QualifiedAttribute, RasterImage, ResourceLimits, ScriptPlace, ScriptProgress, TopLayerKind,
     Viewport,
 };
+use crate::page_history::PageHistory;
 use crate::page_memory::{MemoryShare, PageMemory};
 use crate::script::ScriptHooks;
 use crate::seams::{
@@ -324,8 +325,8 @@ pub struct PageHost {
     /// A geometry query laid the changed document out during a turn, so the host's last
     /// layout is stale even though the page no longer needs one.
     pub relaid: Cell<bool>,
-    /// The document URL after same-document navigations.
-    pub url: RefCell<Option<String>>,
+    /// The document's entries in the session history; `None` until it goes to another of them.
+    pub history: RefCell<Option<PageHistory>>,
     /// The lines of the scripts in the document's source.
     pub script_lines: RefCell<BTreeMap<NodeId, ScriptLine>>,
     /// The parser waits for a script.
@@ -1173,7 +1174,7 @@ impl WebHost for PageHost {
             canvases: RefCell::new(BTreeMap::new()),
             canvas_sizes: RefCell::new(BTreeMap::new()),
             relaid: Cell::new(false),
-            url: RefCell::new(None),
+            history: RefCell::new(None),
             script_lines: RefCell::new(BTreeMap::new()),
             is_parsing: Cell::new(false),
             held: Some(Rc::downgrade(&held)),
@@ -1200,14 +1201,25 @@ impl WebHost for PageHost {
         self.assets.resolve_href(href)
     }
 
-    fn navigate(&self, href: &str) {
+    fn navigate(&self, href: &str, replace: bool) {
         let href = self.assets.resolve_href(href);
         let bytes = href.len();
-        self.ask(Activation::Navigate { href }, bytes);
+        self.ask(Activation::Navigate { href, replace }, bytes);
     }
 
-    fn url_changed(&self, href: &str, _change: UrlChange) {
-        *self.url.borrow_mut() = Some(href.to_string());
+    fn traverse(&self, delta: i32) {
+        self.ask(Activation::Traverse { delta }, 0);
+    }
+
+    fn url_changed(&self, href: &str, change: UrlChange) {
+        let mut history = self.history.borrow_mut();
+        let history =
+            history.get_or_insert_with(|| PageHistory::new(self.assets.base().to_string()));
+        match change {
+            UrlChange::Push => history.push(href),
+            UrlChange::Replace => history.replace(href),
+            UrlChange::Traverse(index) => history.go_to(index),
+        }
     }
 
     fn focus(&self, node: Option<NodeId>) {
@@ -1978,6 +1990,10 @@ impl PageRequests for PageHost {
     fn is_receiving(&self) -> bool {
         self.network.is_receiving()
     }
+
+    fn is_connected(&self) -> bool {
+        self.network.is_connected()
+    }
 }
 
 fn stopped(error: &Stopped) -> HtmlError {
@@ -2031,7 +2047,7 @@ impl QuickJs {
             canvases: RefCell::new(BTreeMap::new()),
             canvas_sizes: RefCell::new(BTreeMap::new()),
             relaid: Cell::new(false),
-            url: RefCell::new(None),
+            history: RefCell::new(None),
             script_lines: RefCell::new(BTreeMap::new()),
             is_parsing: Cell::new(false),
             held: None,
@@ -2176,6 +2192,18 @@ impl ScriptEngine for QuickJs {
             .map_err(|error| stopped(&error))
     }
 
+    fn leave(&mut self, keep: bool) -> Result<bool, HtmlError> {
+        (self.platform.leave(keep)).map_err(|error| stopped(&error))
+    }
+
+    fn come_back(&mut self) -> Result<(), HtmlError> {
+        (self.platform.come_back()).map_err(|error| stopped(&error))
+    }
+
+    fn traverse(&mut self, delta: i32) -> Result<(), HtmlError> {
+        (self.platform.traverse(delta)).map_err(|error| stopped(&error))
+    }
+
     fn navigate_frame(
         &mut self,
         frame: crate::models::FrameId,
@@ -2283,8 +2311,19 @@ impl ScriptEngine for QuickJs {
         self.platform.is_receiving()
     }
 
+    fn history_since(&self, changes: u64) -> Option<PageHistory> {
+        let history = self.host.history.borrow();
+        history
+            .as_ref()
+            .filter(|history| history.changes > changes)
+            .cloned()
+    }
+
     fn location(&self) -> Option<String> {
-        self.host.url.borrow().clone()
+        let history = self.host.history.borrow();
+        history
+            .as_ref()
+            .and_then(|history| history.urls.get(history.index).cloned())
     }
 
     fn collect_garbage(&mut self) {

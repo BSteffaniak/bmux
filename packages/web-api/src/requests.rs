@@ -181,4 +181,8 @@ pub trait PageRequests {
 
     /// Whether the page waits for anything of its requests, the next piece of a body included.
     fn is_receiving(&self) -> bool;
+
+    /// Whether the page has something open that may have no end: a socket, a source of events, or
+    /// a body that it reads in pieces.
+    fn is_connected(&self) -> bool;
 }

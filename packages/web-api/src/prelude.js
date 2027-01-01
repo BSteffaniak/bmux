@@ -3718,7 +3718,7 @@
   }
   function setLocation(href, change) {
     locationHref = href;
-    H.setDocumentUrl(href, change);
+    H.setDocumentUrl(href, change, entryIndex);
   }
   function queueHashChange(oldURL, newURL) {
     later(() => fire(G, new HashChangeEvent("hashchange", { oldURL, newURL })), 0);
@@ -3742,11 +3742,14 @@
       throw new DOMException("Failed to navigate: '" + href + "' is not a valid URL.", "SyntaxError");
     }
     if (isFragmentNavigation(url)) navigateFragment(url, replace);
-    else H.navigate(url);
+    // (A page that goes on to another before it is there is not one to come back to.)
+    else H.navigate(url, replace || readyState !== "complete");
   }
   function traverse(delta) {
     const target = entryIndex + delta;
-    if (target < 0 || target >= entries.length || delta === 0) return;
+    if (delta === 0) return;
+    // (The entries before and after the document's are the host's.)
+    if (target < 0 || target >= entries.length) { H.traverse(delta); return; }
     const old = locationHref;
     entryIndex = target;
     const entry = entries[target];
@@ -3786,7 +3789,7 @@
     get ancestorOrigins() { return []; },
     assign(v) { navigate(v, false); },
     replace(v) { navigate(v, true); },
-    reload() { H.navigate(locationHref); },
+    reload() { H.navigate(locationHref, true); },
     toString() { return locationHref; },
     valueOf() { return this; },
   };
@@ -3803,7 +3806,7 @@
     forward() { this.go(1); },
     go(delta) {
       delta = Math.trunc(Number(delta)) || 0;
-      if (delta === 0) { H.navigate(locationHref); return; }
+      if (delta === 0) { H.navigate(locationHref, true); return; }
       // Traversal is a task: popstate fires after the calling script.
       later(() => traverse(delta), 0);
     },
@@ -5432,6 +5435,31 @@
       pageHidden = hidden;
       fire(G.document, new Event("visibilitychange", { bubbles: true }));
     }),
+    // Another document takes the place of this one, which the host may keep to come back to if
+    // `persisted`. Whether it still may.
+    leave: hostEntry(function (persisted) {
+      // (Who listens for `unload` expects that the page ends.)
+      const all = G[LS] && G[LS].get("unload");
+      const unloads = all && all.length > 0 || handlerGet.call(G, "unload") !== null;
+      // (And the pages in windows that this one is linked with expect that it answers.)
+      persisted = persisted && !unloads && readyState === "complete" && windowsModule === null;
+      fire(G, new PageTransitionEvent("pagehide", { persisted }));
+      if (!pageHidden) {
+        pageHidden = true;
+        fire(G.document, new Event("visibilitychange", { bubbles: true }));
+      }
+      if (!persisted) fire(G, new Event("unload"));
+      return persisted;
+    }),
+    // The host came back to the document it kept.
+    comeBack: hostEntry(function () {
+      if (pageHidden) {
+        pageHidden = false;
+        fire(G.document, new Event("visibilitychange", { bubbles: true }));
+      }
+      fire(G, new PageTransitionEvent("pageshow", { persisted: true }));
+    }),
+    traverse: hostEntry(traverse),
     nextWake() {
       const timer = timerQueue.length > 0 ? timerQueue[0].at : -1;
       if (!frames.length || pageHidden) return timer;

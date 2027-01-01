@@ -927,7 +927,7 @@ macro_rules! script_suite {
                 assert_eq!(eval(&second, "visits"), "1");
                 assert_eq!(
                     second.take_activations().unwrap(),
-                    vec![Activation::Navigate { href: "https://pages.local/guide/other.html".into() }]
+                    vec![Activation::Navigate { href: "https://pages.local/guide/other.html".into(), replace: true }]
                 );
                 // Storage is bounded.
                 let small = engine()

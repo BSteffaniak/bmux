@@ -26,6 +26,7 @@ use crate::models::{
     RasterImage, ScriptProgress, ScrollGranularity, ScrollRequest, SnapshotOffsets,
     SnapshotRequest, Viewport, WindowEvent,
 };
+use crate::page_history::PageHistory;
 use crate::script::ScriptHooks;
 use crate::seams::{
     DomEvent, EventDetail, IslandContent, PrintSetup, PrintedPage, Rasterizer, ScriptEngine,
@@ -760,6 +761,64 @@ impl Document {
                 .and_then(|engine| catch_unwind(AssertUnwindSafe(|| engine.location())).ok())
                 .flatten()
                 .unwrap_or_else(|| hosted.assets.base().to_string())
+        })
+    }
+
+    /// The document's entries in the session history, if they changed more than `changes` times
+    /// ([`PageHistory::changes`]; a document starts with one entry and no changes).
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn history_since(&self, changes: u64) -> Result<Option<PageHistory>, HtmlError> {
+        self.with_page(move |hosted| {
+            let engine = hosted.script.as_ref()?;
+            catch_unwind(AssertUnwindSafe(|| engine.history_since(changes))).ok()?
+        })
+    }
+
+    /// Go `delta` entries in the document's own history, as `history.go()` does: its URL changes
+    /// and `popstate` fires. Past its entries, it asks for [`Activation::Traverse`].
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn traverse(&self, delta: i32) -> Result<(), HtmlError> {
+        self.with_page(move |hosted| {
+            let _ = hosted.script(|engine| engine.traverse(delta));
+            process_requests(hosted);
+        })
+    }
+
+    /// Tell the document that another takes its place: `pagehide` fires, its scripts see it
+    /// hidden, and `unload` fires if it is not kept. With `keep`, the host would like to keep it
+    /// to come back to ([`Self::come_back`]), and does not tick it meanwhile. Returns whether it
+    /// can: not one that is not all there, has a connection open, listens for `unload`, or whose
+    /// scripts were stopped.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn leave(&self, keep: bool) -> Result<bool, HtmlError> {
+        self.with_page(move |hosted| {
+            let keep = keep && !hosted.is_unfinished();
+            let has_scripts = hosted.script.is_some();
+            let kept = hosted.script(|engine| engine.leave(keep));
+            process_requests(hosted);
+            kept.unwrap_or_else(|| keep && !has_scripts && !hosted.assets.runs_scripts())
+        })
+    }
+
+    /// Tell a document that was kept ([`Self::leave`]) that it is shown again: its scripts see
+    /// that, and `pageshow` fires.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn come_back(&self) -> Result<(), HtmlError> {
+        self.with_page(|hosted| {
+            let _ = hosted.script(|engine| engine.come_back());
+            process_requests(hosted);
         })
     }
 

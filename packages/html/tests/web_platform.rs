@@ -393,8 +393,83 @@ macro_rules! web_platform_suite {
                 eval(&document, "location.assign('page.html?q=1')");
                 assert_eq!(
                     document.take_activations().unwrap(),
-                    vec![Activation::Navigate { href: "https://app.test/site/page.html?q=1".into() }]
+                    vec![Activation::Navigate { href: "https://app.test/site/page.html?q=1".into(), replace: false }]
                 );
+            }
+
+            #[test]
+            fn the_host_knows_the_entries_and_goes_to_them() {
+                let document = load(
+                    r#"<body><script>window.events = [];
+                    addEventListener('popstate', (e) => events.push('pop:' + JSON.stringify(e.state)));</script></body>"#,
+                );
+                settle(&document);
+                assert_eq!(document.history_since(0).unwrap(), None);
+                eval(&document, "history.pushState(1, '', 'one'); history.pushState(2, '', 'two')");
+                let history = document.history_since(0).unwrap().unwrap();
+                assert_eq!(history.urls, [BASE, "https://app.test/site/one", "https://app.test/site/two"]);
+                assert_eq!((history.index, history.pushes), (2, 2));
+                assert_eq!(document.history_since(history.changes).unwrap(), None);
+                document.traverse(-1).unwrap();
+                assert_eq!(eval(&document, "[location.pathname, events.join()].join(' ')"), "/site/one pop:1");
+                let history = document.history_since(history.changes).unwrap().unwrap();
+                assert_eq!((history.index, history.urls.len(), history.pushes), (1, 3, 2));
+                // What is before and after them is the host's.
+                eval(&document, "history.back()");
+                settle(&document);
+                eval(&document, "history.back()");
+                settle(&document);
+                assert_eq!(document.take_activations().unwrap(), vec![Activation::Traverse { delta: -1 }]);
+                assert_eq!(eval(&document, "location.pathname"), "/site/");
+                // Pages that go on at once, or ask for it, are not come back to.
+                let asked = |source: &str| {
+                    eval(&document, source);
+                    document.take_activations().unwrap()
+                };
+                let href = || "https://app.test/site/next".to_string();
+                assert_eq!(asked("location.href = 'next'"), vec![Activation::Navigate { href: href(), replace: false }]);
+                assert_eq!(asked("location.replace('next')"), vec![Activation::Navigate { href: href(), replace: true }]);
+                let hasty = load("<body><script>location.href = 'next'</script></body>");
+                settle(&hasty);
+                assert_eq!(hasty.take_activations().unwrap(), vec![Activation::Navigate { href: href(), replace: true }]);
+            }
+
+            #[test]
+            fn a_page_can_be_left_and_come_back_to() {
+                const LOG: &str = r#"<body><script>window.log = [];
+                    for (const type of ['pagehide', 'pageshow']) addEventListener(type, (e) => log.push(type + ':' + e.persisted));
+                    document.addEventListener('visibilitychange', () => log.push(document.visibilityState));
+                    "#;
+                let load_log = |more: &str| {
+                    let document = load(&format!("{LOG}{more}</script></body>"));
+                    settle(&document);
+                    eval(&document, "log = []");
+                    document
+                };
+                let document = load_log("setTimeout(() => log.push('timer'), 1000);");
+                assert!(document.leave(true).unwrap());
+                assert_eq!(eval(&document, "log.join()"), "pagehide:true,hidden");
+                document.come_back().unwrap();
+                document.tick(Duration::from_secs(2)).unwrap();
+                assert_eq!(eval(&document, "log.join()"), "pagehide:true,hidden,visible,pageshow:true,timer");
+                // A host that does not keep it says so.
+                let document = load_log("onunload = () => log.push('unload');");
+                assert!(!document.leave(false).unwrap());
+                assert_eq!(eval(&document, "log.join()"), "pagehide:false,hidden,unload");
+                // Who listens for `unload` does not expect to come back.
+                for listens in [
+                    "addEventListener('unload', () => log.push('unload'));",
+                    "onunload = () => log.push('unload');",
+                    "document.body.setAttribute('onunload', 'log.push(\"unload\")');",
+                ] {
+                    let document = load_log(listens);
+                    assert!(!document.leave(true).unwrap(), "{listens}");
+                    assert_eq!(eval(&document, "log.join()"), "pagehide:false,hidden,unload");
+                }
+                let document = load_log("open('popup.html');");
+                assert!(!document.leave(true).unwrap());
+                let document = load_log("const no = () => {}; addEventListener('unload', no); removeEventListener('unload', no);");
+                assert!(document.leave(true).unwrap());
             }
 
             #[test]

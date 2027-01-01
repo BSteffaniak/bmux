@@ -1634,6 +1634,18 @@ impl<E: JsEngine> WebPlatform<E> {
         })
     }
 
+    /// Whether a document of the page has something open that may have no end (see
+    /// [`crate::PageRequests::is_connected`]).
+    #[must_use]
+    pub fn is_connected(&self) -> bool {
+        self.documents().iter().any(|document| {
+            document
+                .host
+                .requests()
+                .is_some_and(PageRequests::is_connected)
+        })
+    }
+
     /// Offers the code this document compiled since it loaded or last offered it to the
     /// process's code cache now (a host may ask a background tab to), so later documents
     /// load it compiled, and documents alive pick it up when they first call a function it
@@ -1698,6 +1710,41 @@ impl<E: JsEngine> WebPlatform<E> {
     /// * Scripts stopped (a bound was exceeded).
     pub fn set_visibility(&mut self, hidden: bool) -> Result<(), Stopped> {
         self.turn(|rt, _| engine_call(rt, "setVisibility", vec![rt.boolean(hidden)]).map(|_| ()))
+    }
+
+    /// Another document takes the place of the page's, which the host would like to keep to come
+    /// back to if `keep`: fires `pagehide`, and `unload` if it is not kept. Returns whether it can
+    /// be.
+    ///
+    /// # Errors
+    ///
+    /// * Scripts stopped (a bound was exceeded).
+    pub fn leave(&mut self, keep: bool) -> Result<bool, Stopped> {
+        let keep = keep && !self.is_connected();
+        self.turn(|rt, _| {
+            let kept = engine_call(rt, "leave", vec![rt.boolean(keep)])?;
+            Ok(rt.to_bool(&kept))
+        })
+    }
+
+    /// The host came back to the page it kept: fires `pageshow`.
+    ///
+    /// # Errors
+    ///
+    /// * Scripts stopped (a bound was exceeded).
+    pub fn come_back(&mut self) -> Result<(), Stopped> {
+        self.turn(|rt, _| engine_call(rt, "comeBack", Vec::new()).map(|_| ()))
+    }
+
+    /// Go `delta` entries in the history of the page's document.
+    ///
+    /// # Errors
+    ///
+    /// * Scripts stopped (a bound was exceeded).
+    pub fn traverse(&mut self, delta: i32) -> Result<(), Stopped> {
+        self.turn(|rt, _| {
+            engine_call(rt, "traverse", vec![rt.number(f64::from(delta))]).map(|_| ())
+        })
     }
 
     /// Navigate the shown frame `frame` (a link followed in its document) to `href`.

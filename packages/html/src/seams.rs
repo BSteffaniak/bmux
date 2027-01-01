@@ -1337,6 +1337,42 @@ pub trait ScriptEngine {
         Ok(())
     }
 
+    /// Another document takes the place of this one, which the host would like to keep to come
+    /// back to if `keep`: `pagehide` fires, and `unload` if it is not kept. Returns whether it
+    /// can be. The default has nobody to tell.
+    ///
+    /// # Errors
+    ///
+    /// * The engine stopped.
+    fn leave(&mut self, keep: bool) -> Result<bool, HtmlError> {
+        Ok(keep)
+    }
+
+    /// The host came back to the document it kept: `pageshow` fires.
+    ///
+    /// # Errors
+    ///
+    /// * The engine stopped.
+    fn come_back(&mut self) -> Result<(), HtmlError> {
+        Ok(())
+    }
+
+    /// Go `delta` entries in the document's own history. The default has one entry.
+    ///
+    /// # Errors
+    ///
+    /// * The engine stopped.
+    fn traverse(&mut self, delta: i32) -> Result<(), HtmlError> {
+        let _ = delta;
+        Ok(())
+    }
+
+    /// The document's entries in the session history, if they changed more than `changes` times.
+    fn history_since(&self, changes: u64) -> Option<crate::PageHistory> {
+        let _ = changes;
+        None
+    }
+
     /// Deliver a [`crate::models::WindowEvent`] about a linked top-level context. The default
     /// ignores it.
     ///

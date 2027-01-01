@@ -71,7 +71,8 @@ fn describe(activation: &Activation) -> String {
                 action.as_deref().unwrap_or("(no action)")
             )
         }
-        Activation::Navigate { href } => format!("navigate: {href}"),
+        Activation::Navigate { href, .. } => format!("navigate: {href}"),
+        Activation::Traverse { delta } => format!("history: {delta}"),
         Activation::OpenWindow {
             href,
             target,
