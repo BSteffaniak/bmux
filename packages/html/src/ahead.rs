@@ -28,10 +28,14 @@ pub type Spawn = Arc<dyn Fn(Task) + Send + Sync>;
 /// 100 requests over one connection, and a client has the next wait in the order they came. So
 /// this leaves some for stylesheets that are found late.)
 const MAX_RUNNING: usize = 72;
-/// While this many stylesheets and scripts load, images wait: from a server that does not mind
-/// what is urgent, they would take bandwidth from what the page needs first. (Scripts do not
-/// wait for stylesheets, which would cost each a round trip.)
+/// While this many stylesheets and scripts load, images wait, or only [`IMAGES_MEANWHILE`] load
+/// once the stylesheets are here: from a server that does not mind what is urgent, they would
+/// take bandwidth from what the page needs first. (Scripts do not wait for stylesheets, which
+/// would cost each a round trip.)
 const URGENT_ENOUGH: usize = 3;
+/// Images that load next to scripts. The page can be shown by then, and they are part of what
+/// there is to see.
+const IMAGES_MEANWHILE: usize = 8;
 /// Loads a document may have started or kept here at once. Past it, elements fetch as they
 /// need.
 const MAX_KEPT: usize = 2048;
@@ -152,6 +156,7 @@ impl Store {
         for urgency in 0..URGENCIES {
             while (urgency == 0 || self.running[1..].iter().sum::<usize>() < MAX_RUNNING)
                 && (urgency + 1 < URGENCIES
+                    || (self.running[0] == 0 && self.running[urgency] < IMAGES_MEANWHILE)
                     || self.running[..urgency].iter().sum::<usize>() < URGENT_ENOUGH)
                 && let Some(key) = self.waiting[urgency].pop_front()
             {

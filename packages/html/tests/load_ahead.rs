@@ -858,6 +858,51 @@ fn requests_say_what_can_wait() {
     );
 }
 
+/// Images do not wait for every script once the stylesheets are here, but only some load then.
+#[test]
+fn some_images_load_next_to_scripts() {
+    const SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'/>";
+    let scripts = ["a.js", "b.js", "c.js"];
+    let images: Vec<String> = (0..12).map(|i| format!("{i}.svg")).collect();
+    let mut files = vec![("a.css", "")];
+    files.extend(scripts.map(|name| (name, "")));
+    files.extend(images.iter().map(|name| (name.as_str(), SVG)));
+    let site = Site::new(&files, &["a.css", "a.js", "b.js", "c.js"]);
+    let mut source = "<link rel=stylesheet href=a.css>".to_string();
+    for name in scripts {
+        source += &format!("<script async src={name}></script>");
+    }
+    for name in &images {
+        source += &format!("<img src={name}>");
+    }
+    let document = load(&site, &source, true, &[]);
+    let images_after = |least: usize| {
+        let count = || {
+            let asked = site.requests();
+            asked.iter().filter(|name| name.ends_with(".svg")).count()
+        };
+        let started = Instant::now();
+        while count() < least && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // (Any more would come right after.)
+        std::thread::sleep(Duration::from_millis(20));
+        count()
+    };
+    assert_eq!(images_after(0), 0, "the stylesheet comes first");
+    site.release("a.css");
+    let meanwhile = images_after(8);
+    assert!(meanwhile >= 8, "{meanwhile}");
+    for name in scripts {
+        site.release(name);
+    }
+    assert_eq!(images_after(12), 12);
+    settle(&document, |document| {
+        let _ = document.layout(VIEW);
+        is_quiet(document) && !document.is_loading().unwrap()
+    });
+}
+
 /// Images that can wait load when they are near the view, and the others when nothing else does.
 #[test]
 fn lazy_images_far_from_the_view_load_after_the_rest() {
