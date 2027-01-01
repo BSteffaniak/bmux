@@ -14,6 +14,8 @@
   // The messages between the programs, which scripts do not see. (Those of Node are others.)
   const CMD = "NODE_BMUX_CLUSTER";
   const TCP = 4, TCP6 = 6, PATH = -1;
+  // (As in Node, nobody hears that the other program was gone already.)
+  const ignored = () => {};
 
   function Worker(options) {
     if (!(this instanceof Worker)) return new Worker(options);
@@ -252,7 +254,7 @@
       const worker = new Worker({ id, process: child });
       worker.on("message", function (message, handle) { cluster.emit("message", this, message, handle); });
       const channel = child[kOwn];
-      own.set(worker, { keys: new Set(), turns: new Set(), say: (message, callback, native) => { if (worker.isConnected()) channel.post({ cmd: CMD, ...message }, callback, native); } });
+      own.set(worker, { keys: new Set(), turns: new Set(), say: (message, callback = ignored, native) => { if (worker.isConnected()) channel.post({ cmd: CMD, ...message }, callback, native); } });
       channel.hear = (message) => { if (message.cmd === CMD) hear(worker, message); };
       child.once("exit", (code, signal) => {
         leaveAll(worker);
@@ -324,7 +326,7 @@
       if (typeof found !== "number") handle.take(found[0]);
     }
 
-    const say = (message, callback) => channel.post({ cmd: CMD, ...message }, callback);
+    const say = (message, callback = ignored) => channel.post({ cmd: CMD, ...message }, callback);
     function ask(message, then) {
       const seq = ++last;
       asked.set(seq, then);
