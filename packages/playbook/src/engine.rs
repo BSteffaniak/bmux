@@ -4365,10 +4365,13 @@ async fn dispatch_step(
                     }
                     break;
                 }
-                ensure!(
-                    Instant::now() < until,
-                    "wait-rendered timed out waiting for {expected:?}"
-                );
+                if Instant::now() >= until {
+                    let text = runtime
+                        .0
+                        .rendered_text()
+                        .unwrap_or_else(|error| format!("{error:#}"));
+                    bail!("wait-rendered timed out waiting for {expected:?}:\n{text}");
+                }
                 crate::rt::sleep(Duration::from_millis(25)).await;
             }
             Ok(None)
