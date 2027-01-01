@@ -35,7 +35,10 @@ const INVOCATIONS: &[&[&str]] = &[
 ];
 
 fn visible(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).replace('\x1b', "\\x1b")
+    String::from_utf8_lossy(bytes)
+        .replace('\x1b', "\\x1b")
+        // The usage names the program as it was started.
+        .replace(&format!("bmux{}", std::env::consts::EXE_SUFFIX), "bmux")
 }
 
 fn run(home: &Path, settings: &[(&str, &str)], args: &[&str]) -> String {
