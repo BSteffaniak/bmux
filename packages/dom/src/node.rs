@@ -114,6 +114,11 @@ impl Interner {
         Atom(index)
     }
 
+    /// The atom of `text`, if anything has that name.
+    pub(crate) fn find(&self, text: &str) -> Option<Atom> {
+        self.map.get(text).copied().map(Atom)
+    }
+
     pub(crate) const fn bytes(&self) -> usize {
         self.bytes
     }

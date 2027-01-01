@@ -4,19 +4,30 @@
 use std::cell::OnceCell;
 
 use bmux_css::selectors::{
-    MatchMemo, MatchingContext, Names, Namespaces, SelectorList, matches_selector, parse_selectors,
+    MatchMemo, MatchingContext, Names, Namespaces, QuirksMode, SelectorList, SimpleSelector,
+    matches_selector, parse_selectors,
 };
 
 use crate::dom::Dom;
 use crate::error::{DomError, DomResult};
 use crate::names;
-use crate::node::{NodeId, Ns};
+use crate::node::{Atom, NodeId, Ns};
 use crate::style::ElementRef;
 
 /// From how many selectors on their names are looked at first.
 const MANY_SELECTORS: usize = 4;
 /// How many elements are matched before that: gathering the names is as much work.
 const FEW_ELEMENTS: usize = 16;
+
+/// What an element has to have for one of a list of selectors to match it: most elements of a
+/// document are told apart by that alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Key {
+    Id(Atom),
+    Class(Atom),
+    /// The local name.
+    Type(Atom),
+}
 
 /// What a live collection selects.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +144,66 @@ impl Dom {
             .any(|s| s.pseudo_element.is_none() && matches_selector(s, &e, &context))
     }
 
+    /// Keys such that an element under `root` with none of them matches none of `list`. `None`
+    /// when there are no such.
+    fn keys_of(&self, list: &SelectorList, root: NodeId) -> Option<Vec<Key>> {
+        if self.css_quirks_mode(root) == QuirksMode::Quirks {
+            // (Names match whatever their case.)
+            return None;
+        }
+        let mut keys = Vec::new();
+        for selector in list.selectors() {
+            if selector.pseudo_element.is_some() {
+                continue;
+            }
+            let subject = selector.subject();
+            // The compound is for the slot or the host, not for the element.
+            if (subject.iter()).any(|simple| {
+                matches!(simple, SimpleSelector::Slotted(_) | SimpleSelector::Part(_))
+            }) {
+                return None;
+            }
+            let id = subject.iter().find_map(|simple| match simple {
+                SimpleSelector::Id(id) => Some(id),
+                _ => None,
+            });
+            let class = || {
+                subject.iter().find_map(|simple| match simple {
+                    SimpleSelector::Class(class) => Some(class),
+                    _ => None,
+                })
+            };
+            // (A name that nothing has needs no key.)
+            if let Some(id) = id {
+                keys.extend(self.atoms.find(id).map(Key::Id));
+            } else if let Some(class) = class() {
+                keys.extend(self.atoms.find(class).map(Key::Class));
+            } else {
+                let (name, lower_name) = subject.iter().find_map(|simple| match simple {
+                    SimpleSelector::Type {
+                        name, lower_name, ..
+                    } => Some((name, lower_name)),
+                    _ => None,
+                })?;
+                keys.extend(self.atoms.find(lower_name).map(Key::Type));
+                if name != lower_name {
+                    keys.extend(self.atoms.find(name).map(Key::Type));
+                }
+            }
+        }
+        Some(keys)
+    }
+
+    fn has_one_of(&self, element: NodeId, keys: &[Key]) -> bool {
+        self.element_data(element).is_some_and(|data| {
+            keys.iter().any(|key| match key {
+                Key::Id(id) => data.id == Some(*id),
+                Key::Class(class) => data.classes.contains(class),
+                Key::Type(name) => data.name.local == *name,
+            })
+        })
+    }
+
     fn scope_for(&self, root: NodeId) -> Option<NodeId> {
         self.node(root).is_element().then_some(root)
     }
@@ -147,9 +218,14 @@ impl Dom {
         let list = self.selectors.parse(selectors)?;
         let scope = self.scope_for(root);
         let memo = MatchMemo::default();
-        Ok(self
-            .descendants(root)
-            .find(|&d| self.matches_list(&list, d, scope, &memo)))
+        let keys = self.keys_of(&list, root);
+        if keys.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(None);
+        }
+        Ok(self.descendants(root).find(|&d| {
+            keys.as_ref().is_none_or(|keys| self.has_one_of(d, keys))
+                && self.matches_list(&list, d, scope, &memo)
+        }))
     }
 
     /// `querySelectorAll(selectors)` (a static list in tree order).
@@ -162,6 +238,15 @@ impl Dom {
         let list = self.selectors.parse(selectors)?;
         let scope = self.scope_for(root);
         let memo = MatchMemo::default();
+        if let Some(keys) = self.keys_of(&list, root) {
+            if keys.is_empty() {
+                return Ok(Vec::new());
+            }
+            return Ok(self
+                .descendants(root)
+                .filter(|&d| self.has_one_of(d, &keys) && self.matches_list(&list, d, scope, &memo))
+                .collect());
+        }
         // Elements that have nothing of what a long list names are told apart at once.
         let names = OnceCell::new();
         let is_long = list.selectors().len() >= MANY_SELECTORS;
@@ -409,6 +494,66 @@ mod tests {
         assert_eq!(live.named_item(&dom, "named"), Some(extra));
         let mut children = LiveCollection::new(html, CollectionFilter::Children);
         assert_eq!(children.len(&dom), 5);
+    }
+
+    /// What a query finds is what matches by itself, and its first is the first of them.
+    #[test]
+    fn queries_find_what_matches() {
+        let body = r#"<div class="Card one" id="Top"><p data-x="1">a</p><P CLASS="Two one">b</P>
+            <svg viewBox="0 0 1 1"><linearGradient id="g" class="one"/></svg><i id="top"></i></div>"#;
+        for doctype in ["<!DOCTYPE html>", ""] {
+            let mut dom = Dom::new();
+            let doc = dom.parse_html_text(&format!("{doctype}{body}"), false);
+            let html = dom.create_element_ns(doc, Some(crate::node::HTML_NS), "DIV");
+            dom.append_child(
+                dom.query_selector(doc, "p").unwrap().unwrap(),
+                html.unwrap(),
+            )
+            .unwrap();
+            for selectors in [
+                "div",
+                "DIV",
+                "p",
+                "linearGradient",
+                "lineargradient",
+                "LINEARGRADIENT",
+                "#top",
+                "#Top",
+                "#TOP",
+                ".one",
+                ".ONE",
+                ".two",
+                "p.Two",
+                "div > .one",
+                "#nope, i",
+                "nope",
+                "#nope",
+                ".nope p",
+                "*",
+                ":is(p, i)",
+                "i, :not(p)",
+                "p::before",
+                "p::before, i",
+                "svg|a",
+                "[data-x]",
+                "div:has(i)",
+                "*|p",
+                ".one.Two",
+                "div#Top.one",
+            ] {
+                let Ok(found) = dom.query_selector_all(doc, selectors) else {
+                    assert!(dom.query_selector(doc, selectors).is_err());
+                    continue;
+                };
+                let expected: Vec<NodeId> = (dom.descendants(doc))
+                    .filter(|&d| dom.node(d).is_element())
+                    .filter(|&d| dom.matches(d, selectors).unwrap())
+                    .collect();
+                assert_eq!(found, expected, "{doctype} {selectors}");
+                let first = dom.query_selector(doc, selectors).unwrap();
+                assert_eq!(first, found.first().copied(), "{doctype} {selectors}");
+            }
+        }
     }
 
     /// A list of many selectors finds what each of them finds alone, whatever of an element
