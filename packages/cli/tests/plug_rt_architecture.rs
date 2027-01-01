@@ -198,7 +198,11 @@ fn plugin_code_never_grants_itself_host_io() {
         let mut sources = Vec::new();
         production_sources(&krate.join("src"), &mut sources);
         for (path, source) in sources {
-            let production = source.split("\n#[cfg(test)]").next().unwrap_or(&source);
+            let tests = ["\n#[cfg(test)]", "\n#[cfg(all(test,"]
+                .iter()
+                .filter_map(|start| source.find(start))
+                .min();
+            let production = &source[..tests.unwrap_or(source.len())];
             if GRANTS.iter().any(|grant| production.contains(grant)) {
                 granting.push(path.display().to_string());
             }
