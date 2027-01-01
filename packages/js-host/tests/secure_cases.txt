@@ -608,3 +608,33 @@ true undefined {}
 true secure
 undefined
 true {} tls
+### connections that a program hands over
+const ask = (port) => new Promise((done) => https.get({ port, host: "localhost", ca: certs.own.cert, agent: false, family: 4 }, async (response) => {
+  let text = "";
+  for await (const piece of response) text += piece;
+  done(text);
+}));
+const answer = (request, response) => response.end(`${request.url} ${request.socket.encrypted} ${request.socket instanceof tls.TLSSocket}`);
+(async () => {
+  const secure = https.createServer(certs.own, answer), plain = http.createServer(answer);
+  secure.on("secureConnection", (socket) => log("secure", socket instanceof tls.TLSSocket)).on("connection", (socket) => log("raw", socket instanceof tls.TLSSocket));
+  log(secure.listenerCount("connection"), secure.listenerCount("secureConnection"), plain.listenerCount("connection"));
+  const fronts = [
+    net.createServer((socket) => secure.emit("connection", socket)),
+    tls.createServer(certs.own, (socket) => secure.emit("secureConnection", socket)),
+    tls.createServer(certs.own, (socket) => plain.emit("connection", socket)),
+  ];
+  for (const front of fronts) {
+    await events.once(front.listen(0, "127.0.0.1"), "listening");
+    log(await ask(front.address().port));
+    front.close();
+  }
+})();
+---
+2 2 1
+raw false
+secure true
+/ true true
+secure true
+/ true true
+/ true true

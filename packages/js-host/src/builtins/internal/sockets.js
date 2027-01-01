@@ -24,6 +24,8 @@
   const kShutting = Symbol("shutting");
   // Of a socket that goes to another program: what has yet to be done here before.
   const kMoving = Symbol("moving");
+  // What a socket calls when it goes there, for what reads it here.
+  const kLeave = Symbol("leave");
   const { defineProperties, getOwnPropertyDescriptors } = Object;
   // Sockets that are open: one that nobody holds stays open, too.
   const open = new Set();
@@ -804,6 +806,7 @@
       done(null, native, []);
       return;
     }
+    one[kLeave]?.();
     const bytes = unread(one);
     const { _server: server } = one;
     one._handle = null;
@@ -867,5 +870,5 @@
   }
 
   const shareBy = (one) => { share = one; };
-  return { kindOf, move, takeIn, Socket, Server, createConnection, normalize, kServe, kShutting, attach, calm, shareBy };
+  return { kindOf, move, takeIn, TCP, Pipe, Socket, Server, createConnection, normalize, kServe, kShutting, kLeave, attach, calm, shareBy };
 })

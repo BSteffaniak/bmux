@@ -1,6 +1,7 @@
 //! Servers and clients of `http` where what they do depends on time, on memory, or on what a run may do.
 //!
-//! `servers_cases.txt` and `clients_cases.txt` hold programs and what Node 24 prints for them: `### name`, the program,
+//! `servers_cases.txt`, `clients_cases.txt` and `handed_cases.txt` (which has its tools in
+//! `handed_tools.js`) hold programs and what Node 24 prints for them: `### name`, the program,
 //! `---` and the lines.
 
 mod support;
@@ -42,6 +43,76 @@ fn programs_print_what_node_prints() {
 #[test]
 fn clients_print_what_node_prints() {
     check(include_str!("clients_cases.txt"));
+}
+
+fn run_handed(limits: Limits, program: &str) -> Run {
+    let program = format!("{}{program}", include_str!("handed_tools.js"));
+    run_with(limits, argv(), |host| host.run_code(&program))
+}
+
+/// Of programs that hand a server connections they have already.
+#[test]
+fn handed_connections_print_what_node_prints() {
+    support::check(include_str!("handed_cases.txt"), |program| {
+        run_handed(limits(), program)
+    });
+}
+
+/// What was put back is before what comes later. Node turns that around.
+#[test]
+fn bytes_put_back_are_first() {
+    let program = "
+        const server = answers();
+        through((socket) => socket.once('data', (first) => {
+            socket.pause();
+            socket.unshift(first);
+            server.emit('connection', socket);
+            socket.resume();
+        }), async (client) => {
+            client.socket.write('GET /ha');
+            await new Promise((resolve) => setTimeout(resolve, 30));
+            client.socket.write('lf HTTP/1.1\\r\\nHost: a\\r\\nConnection: close\\r\\n\\r\\n');
+            await client.until('[/half]');
+        });";
+    let run = run_handed(limits(), program);
+    let expected = "HTTP/1.1 200 OK|Connection: close|Content-Length: 7||[/half]\n";
+    assert_eq!((run.out.as_str(), run.err.as_str()), (expected, ""));
+}
+
+/// For Node, connections that it did not accept itself have no limits unless the server listens.
+#[test]
+fn handed_connections_have_the_limits_of_others() {
+    let program = "
+        (async () => {
+            for (const text of ['GET / HT', 'POST / HTTP/1.1\\r\\nHost: a\\r\\nContent-Length: 9\\r\\n\\r\\nabc', '']) {
+                const server = http.createServer({ headersTimeout: 40, requestTimeout: 80 });
+                await through((socket) => server.emit('connection', socket), async (client) => {
+                    client.socket.write(text);
+                    await client.until('408');
+                    await once(client.socket, 'close');
+                });
+            }
+            const server = answers().on('drop', ({ remotePort }) => log('drop', remotePort > 0));
+            server.maxConnections = 1;
+            const front = net.createServer((socket) => server.emit('connection', socket)).listen(0, '127.0.0.1');
+            await once(front, 'listening');
+            const first = await visit(front.address().port);
+            first.socket.write(ask('/a'));
+            await first.until('[/a]');
+            await once((await visit(front.address().port)).socket, 'close');
+            server.closeIdleConnections();
+            await once(first.socket, 'close');
+            const next = await visit(front.address().port);
+            next.socket.write(ask('/b'));
+            await next.until('[/b]');
+            server.closeAllConnections();
+            await once(next.socket, 'close');
+            front.close();
+        })();";
+    let run = run_handed(limits(), program);
+    let late = "HTTP/1.1 408 Request Timeout|Connection: close||\n";
+    let expected = format!("{late}{late}{late}drop true\n");
+    assert_eq!((run.out.as_str(), run.err.as_str()), (&*expected, ""));
 }
 
 /// Answers that wait for their clients count as memory of the script.

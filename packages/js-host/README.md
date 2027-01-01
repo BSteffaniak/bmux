@@ -209,9 +209,8 @@ What else differs from Node:
     which something was read already stays here, with an `ERR_INVALID_HANDLE_TYPE`.
   - A server that sent a connection to another program does not wait for its end when it closes,
     nor does `getConnections` count it. A Node that sent it to `bmux js` waits in vain.
-  - Sockets of `dgram`, connections of a server of `http` before they are upgraded, and on Windows
+  - Sockets of `dgram`, connections that a server of `http` reads by itself, and on Windows
     what has a path cannot be sent. A server of `http` arrives as one of `net`, as in Node.
-  - `httpServer.emit('connection', socket)` does not serve that socket.
   - A restricted program gets only what it could open: a server needs the permission to listen at
     its port. For a connection, that for its own port is enough, or that for the network, since the
     system does not say which side opened it. With a path, those for that path count. Of all others
@@ -504,9 +503,18 @@ It connects as `fetch` does: the same permission, proxies, certificates and time
   connection when the answer before it is complete.
 - `req.socket` is a `Socket` that is made when it is asked for. Its addresses,
   `setTimeout`, `write`, `end` and `destroy` work, and it closes with the
-  connection, but it reads nothing: `data` never comes. `setNoDelay` and
-  `setKeepAlive` change nothing; answers are never delayed. With the events
-  `upgrade` and `connect` it becomes an ordinary socket.
+  connection, but it reads nothing. `setNoDelay` and `setKeepAlive` change nothing;
+  answers are never delayed. It is an ordinary socket from the events `upgrade` and
+  `connect` on, and from the start if a listener of `connection` listens to its `data` at
+  once, or if the server's own listener of `connection` was removed.
+- `server.emit('connection', socket)` serves any stream with two sides, such as a socket that
+  came from another program, and what `socket.emit('data', bytes)` tells is read, too. Such
+  connections have all limits of others: times, sizes, and `maxConnections`, for which they
+  count, though not for `getConnections`. In Node those of a server that does not listen
+  may take any time. `closeIdleConnections` and `closeAllConnections` close them, too;
+  `close` only does if the server listened. Bytes that were put back with `unshift` are read
+  first; Node reads them after later ones. This is what packages for sticky sessions do, but
+  it was not tried with a real one.
 - A request with a body is never an `upgrade`, but an ordinary request.
 - What is not HTTP is a `clientError`, or without a listener the answer Node gives.
   The `HPE_` codes tell the same kinds of errors, but `bytesParsed` is 0, there is

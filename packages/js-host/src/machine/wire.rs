@@ -8,6 +8,7 @@ use std::task::{Context, Poll, ready};
 use rustls::server::{Accepted, AcceptedAlert, Acceptor, ServerConnection};
 use switchy_async::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use super::feed::Fed;
 use super::streams::Stream;
 use super::tls::{Facts, Session, Side, no_hello};
 
@@ -17,6 +18,8 @@ const PIECE: usize = 4096;
 pub enum Wire {
     Plain(Stream),
     Secure(Box<Tls>),
+    /// A stream of the script's own.
+    Fed(Fed),
 }
 
 /// TLS after its handshake.
@@ -33,18 +36,21 @@ impl Wire {
         match self {
             Self::Plain(stream) => stream.has_sides(),
             Self::Secure(tls) => tls.stream.has_sides(),
+            Self::Fed(_) => false,
         }
     }
 
-    /// What it is made of. All that was written has to be sent.
-    pub fn apart(self) -> (Stream, Option<Box<Session>>) {
+    /// What it is made of, unless that is the script's, and what nobody read of it. All that was
+    /// written has to be sent.
+    pub fn apart(self) -> (Option<Stream>, Option<Box<Session>>, Vec<u8>) {
         match self {
-            Self::Plain(stream) => (stream, None),
+            Self::Plain(stream) => (Some(stream), None, Vec::new()),
+            Self::Fed(fed) => (None, None, fed.rest()),
             Self::Secure(tls) => {
                 let mut connection = tls.connection;
                 connection.set_buffer_limit(None);
                 let session = Session::there(connection, tls.side);
-                (tls.stream, Some(Box::new(session)))
+                (Some(tls.stream), Some(Box::new(session)), Vec::new())
             }
         }
     }
@@ -127,6 +133,7 @@ impl AsyncRead for Wire {
     ) -> Poll<io::Result<()>> {
         let tls = match self.get_mut() {
             Self::Plain(stream) => return Pin::new(stream).poll_read(cx, room),
+            Self::Fed(fed) => return Pin::new(fed).poll_read(cx, room),
             Self::Secure(tls) => tls,
         };
         loop {
@@ -159,6 +166,7 @@ impl AsyncWrite for Wire {
     ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_write(cx, bytes),
+            Self::Fed(fed) => Pin::new(fed).poll_write(cx, bytes),
             Self::Secure(tls) => {
                 // (So nothing is held twice but for one piece.)
                 ready!(poll_sealed(&mut tls.stream, &mut tls.connection, cx))?;
@@ -176,6 +184,7 @@ impl AsyncWrite for Wire {
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_flush(cx),
+            Self::Fed(fed) => Pin::new(fed).poll_flush(cx),
             Self::Secure(tls) => {
                 ready!(poll_sealed(&mut tls.stream, &mut tls.connection, cx))?;
                 Pin::new(&mut tls.stream).poll_flush(cx)
@@ -186,6 +195,7 @@ impl AsyncWrite for Wire {
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_shutdown(cx),
+            Self::Fed(fed) => Pin::new(fed).poll_shutdown(cx),
             Self::Secure(tls) => {
                 if !std::mem::replace(&mut tls.is_shut, true) {
                     tls.connection.send_close_notify();

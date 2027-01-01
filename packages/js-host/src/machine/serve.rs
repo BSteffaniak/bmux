@@ -22,6 +22,7 @@ use switchy_async::net_runtime::time::{Sleep, sleep};
 
 use super::disk;
 use super::exchange::{After, Event, Exchange, PIECE, Rules};
+use super::feed::{Fed, Feed};
 use super::sockets::{Held, Socket, Sockets, Weighed, pause, portion};
 use super::streams::{self, Addresses, Stream};
 use super::tasks::Signal;
@@ -56,9 +57,11 @@ pub enum Said {
     Came(Event),
     /// The system has all that was written.
     Sent,
-    /// It speaks HTTP no more, as the script asked: the connection, and what came after the
-    /// request. This is the last.
-    Freed(Stream, Option<Box<Session>>, Vec<u8>),
+    /// What the script feeds was read, so that there is room for more.
+    Room,
+    /// It speaks HTTP no more, as the script asked: the connection, unless it is the script's own,
+    /// and what came after the request. This is the last.
+    Freed(Option<Stream>, Option<Box<Session>>, Vec<u8>),
     /// It is closed, by an error or not. This is the last.
     Closed(Option<io::Error>),
     /// The server has a socket that others have, too, and was closed: no other connection comes.
@@ -102,8 +105,11 @@ impl Desk {
         lock(&self.lines).open.get(&id).cloned()
     }
 
-    fn open(&self) -> (u64, Arc<Line>) {
-        let line = Arc::new(Line::default());
+    fn open(&self, feed: Option<Arc<Feed>>) -> (u64, Arc<Line>) {
+        let line = Arc::new(Line {
+            orders: Mutex::default(),
+            feed,
+        });
         let mut lines = lock(&self.lines);
         let id = lines.next;
         lines.next += 1;
@@ -181,11 +187,20 @@ struct Orders {
     answered: Option<bool>,
     ending: Option<Ending>,
     /// The connection is to speak something else after what is written.
-    frees: bool,
+    frees: Option<Freeing>,
     /// How to speak TLS with this client, or that it is refused.
     side: Option<Choice>,
     /// The task, if it waits.
     waker: Option<Waker>,
+}
+
+/// What the script gets of a connection that is free.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Freeing {
+    /// What came after the last request.
+    Rest,
+    /// All that came. Only for a connection of which it took no request.
+    All,
 }
 
 /// How to speak TLS with a client.
@@ -207,11 +222,20 @@ pub enum Ending {
 
 /// The script's end of a connection.
 #[derive(Default)]
-pub struct Line(Mutex<Orders>);
+pub struct Line {
+    orders: Mutex<Orders>,
+    /// Where the bytes come from if the connection is a stream of the script's own. It then also
+    /// writes by itself.
+    feed: Option<Arc<Feed>>,
+}
 
 impl Line {
+    pub fn feed(&self) -> Option<&Feed> {
+        self.feed.as_deref()
+    }
+
     fn order(&self, order: impl FnOnce(&mut Orders)) {
-        let mut orders = lock(&self.0);
+        let mut orders = lock(&self.orders);
         order(&mut orders);
         let waker = orders.waker.take();
         drop(orders);
@@ -238,9 +262,9 @@ impl Line {
         self.order(|orders| orders.answered = Some(stays));
     }
 
-    /// Asks for the connection itself, after a request without a body.
-    pub fn free(&self) {
-        self.order(|orders| orders.frees = true);
+    /// Asks for the connection itself: after a request without a body, or as it came.
+    pub fn free(&self, what: Freeing) {
+        self.order(|orders| orders.frees = Some(what));
     }
 
     /// Goes on with a handshake as `side`, or ends it.
@@ -250,7 +274,7 @@ impl Line {
 
     /// What [`Self::choose`] was told. `Ready(None)` if there is to be no connection.
     pub fn poll_side(&self, cx: &Context<'_>) -> Poll<Option<Arc<Side>>> {
-        let mut orders = lock(&self.0);
+        let mut orders = lock(&self.orders);
         if orders.ending == Some(Ending::Now) {
             return Poll::Ready(None);
         }
@@ -278,7 +302,7 @@ enum Closing {
     /// Once all is sent.
     Sent,
     /// Not at all, but the script gets it once all is sent.
-    Free,
+    Free(Freeing),
     /// The client still sends: for so many more bytes, and until then.
     Lingering(usize, Pin<Box<Sleep>>),
 }
@@ -303,6 +327,8 @@ pub struct Connection<S> {
     linger: Option<(Duration, usize)>,
     /// A request that waits for room.
     request: Option<Event>,
+    /// All that came, until the script takes a request.
+    first: Option<Vec<u8>>,
     closing: Closing,
     /// Wakes for the deadline it is set to.
     timer: Option<(Duration, Pin<Box<Sleep>>)>,
@@ -324,6 +350,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             is_told: false,
             linger: Some(LINGER),
             request: None,
+            first: Some(Vec::new()),
             closing: Closing::No,
             timer: None,
         }
@@ -335,18 +362,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
 
     /// Does what the script asked for. `Ready` if it is to end at once.
     fn obey(&mut self, cx: &Context<'_>) -> Poll<()> {
-        let mut orders = lock(&self.line.0);
+        let mut orders = lock(&self.line.orders);
         orders.waker = Some(cx.waker().clone());
         let writes = std::mem::take(&mut orders.writes);
         self.reads |= std::mem::take(&mut orders.reads);
         let answered = orders.answered.take();
         self.tells |= std::mem::take(&mut orders.tells);
         let ending = orders.ending.take();
-        let frees = std::mem::take(&mut orders.frees);
+        let frees = orders.frees.take();
         drop(orders);
         self.writes.extend(writes);
-        if frees && matches!(self.closing, Closing::No) {
-            self.closing = Closing::Free;
+        if self.reads || answered.is_some() {
+            self.first = None;
+        }
+        if let (Some(what), Closing::No) = (frees, &self.closing) {
+            self.closing = Closing::Free(what);
         }
         if let Some(stays) = answered {
             // What is left of a body goes without the script.
@@ -495,7 +525,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 continue;
             }
             let is_sent = self.poll_send(cx)?.is_ready();
-            if matches!(self.closing, Closing::Free) {
+            if matches!(self.closing, Closing::Free(_)) {
                 return if is_sent {
                     Poll::Ready(Ok(()))
                 } else {
@@ -526,6 +556,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     if bytes.is_empty() {
                         this.exchange.end();
                     } else {
+                        if let Some(first) = &mut this.first {
+                            first.extend_from_slice(bytes);
+                        }
                         this.exchange.take(bytes, now);
                     }
                 });
@@ -554,13 +587,19 @@ async fn connection(mut connection: Connection<Wire>) {
         desk,
         writes,
         closing,
+        first,
         mut exchange,
         ..
     } = connection;
-    if result.is_ok() && matches!(closing, Closing::Free) {
+    if let (Ok(()), Closing::Free(what)) = (&result, closing) {
         desk.close(id);
-        let (stream, session) = stream.apart();
-        desk.say(id, Said::Freed(stream, session, exchange.leave()));
+        let (stream, session, unread) = stream.apart();
+        let mut rest = match what {
+            Freeing::Rest => exchange.leave(),
+            Freeing::All => first.unwrap_or_default(),
+        };
+        rest.extend(unread);
+        desk.say(id, Said::Freed(stream, session, rest));
         return;
     }
     // What was not sent is no longer held, and the client hears of the end before the script.
@@ -685,7 +724,8 @@ pub struct Server {
     door: Arc<Mutex<Door>>,
     desk: Arc<Desk>,
     sockets: Sockets,
-    task: JoinHandle<()>,
+    /// Accepts connections.
+    task: Option<JoinHandle<()>>,
 }
 
 impl Server {
@@ -716,11 +756,41 @@ impl Server {
             door,
             desk,
             sockets: sockets.clone(),
-            task,
+            task: Some(task),
         })
     }
 
-    /// `None` if it has a path.
+    /// One that takes no connections, but streams of the script with [`Self::take`].
+    pub fn without_door(sockets: &Sockets, rules: Rules, signal: Signal) -> Self {
+        Self {
+            address: None,
+            door: Arc::new(Mutex::new(Door {
+                listener: None,
+                rules,
+                secure: None,
+                last: None,
+            })),
+            desk: Arc::new(Desk::new(signal)),
+            sockets: sockets.clone(),
+            task: None,
+        }
+    }
+
+    /// Serves a stream of the script's own: the number of its connection, whose [`Line::feed`]
+    /// gets what comes.
+    pub fn take(&self) -> u64 {
+        let feed = Arc::new(Feed::default());
+        let (id, line) = self.desk.open(Some(Arc::clone(&feed)));
+        let rules = lock(&self.door).rules;
+        let desk = Arc::clone(&self.desk);
+        let tell = Box::new(move || desk.say(id, Said::Room));
+        let stream = Wire::Fed(Fed { feed, tell });
+        let one = Connection::new(id, stream, line, Arc::clone(&self.desk), rules);
+        drop(self.sockets.worker().spawn(connection(one)));
+        id
+    }
+
+    /// `None` if it has a path, or no door.
     pub const fn address(&self) -> Option<SocketAddr> {
         self.address
     }
@@ -768,7 +838,9 @@ impl Server {
     /// Takes no more connections. The address is free again. If the socket is shared,
     /// [`Said::Shut`] follows.
     pub fn close(&self) {
-        self.task.abort();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
         let mut door = lock(&self.door);
         let (listener, last) = (door.listener.take(), door.last.take());
         let (rules, secure) = (door.rules, door.secure.clone());
@@ -809,7 +881,7 @@ fn welcome(
     if let Some(stream) = stream.tcp() {
         let _ = stream.set_nodelay(true);
     }
-    let (id, line) = desk.open();
+    let (id, line) = desk.open(None);
     if let Some(secure) = secure {
         let visitor = Visitor {
             id,
@@ -882,7 +954,9 @@ mod tests {
     use super::super::streams::{self, Stream};
     use super::super::tasks::Pool;
     use super::super::worker::Worker;
-    use super::{Connection, Desk, Door, Ending, Line, QUEUE, Said, Server, accept, connection};
+    use super::{
+        Connection, Desk, Door, Ending, Freeing, Line, QUEUE, Said, Server, accept, connection,
+    };
 
     /// Longer than any of it takes.
     const LONG: Duration = Duration::from_secs(30);
@@ -1121,7 +1195,7 @@ mod tests {
         line.write(vec![b'x'; SIZE], &site.held, false);
         line.answered(true);
         assert_eq!(site.target(), "/2");
-        line.free();
+        line.free(Freeing::Rest);
         (&client).write_all(b"rest").unwrap();
         thread::sleep(Duration::from_millis(50));
         assert!(site.desk.next().is_none());

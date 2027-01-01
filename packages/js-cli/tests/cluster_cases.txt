@@ -291,3 +291,50 @@ TypeError
 TypeError
 0 none undefined true constructor,destroy,disconnect,isConnected,isDead,kill,send
 nobody was there
+### sticky connections: a server of http hands what it accepted to workers that never listen
+if (isPrimary) {
+  // Who has the same id comes to the same worker, which may have to answer several requests.
+  const workers = [cluster.fork(), cluster.fork()];
+  const server = http.createServer().on("connection", (socket) => socket.once("data", (piece) => {
+    socket.pause();
+    const [, id] = /id=(\d+)/.exec(piece);
+    workers[id % 2].send(["connection", String(piece)], socket);
+  }));
+  Promise.all(workers.map((one) => told(one, "message"))).then(async () => {
+    const { port } = await listen(server, 0, "127.0.0.1");
+    for (const id of [1, 2, 3, 2, 1]) {
+      const agent = new http.Agent({ keepAlive: true });
+      const ask = (path, body) => new Promise((done, fail) => {
+        http.request({ port, host: "127.0.0.1", path, agent, method: "POST" }, async (response) => {
+          let text = "";
+          for await (const piece of response) text += piece;
+          done(text);
+        }).on("error", fail).end(body);
+      });
+      log(await ask(`/?id=${id}`, "a"), await ask("/again", "b".repeat(100_000)));
+      agent.destroy();
+    }
+    server.getConnections((error, count) => log(error, count));
+    server.close(() => { log("closed"); for (const one of workers) one.kill(); });
+  });
+} else {
+  let all = 0;
+  const server = http.createServer((request, response) => {
+    let size = 0;
+    request.on("data", (piece) => { size += piece.length; }).on("end", () => response.end(`${worker.id}: ${++all} ${request.url} ${size}`));
+  });
+  process.on("message", ([, piece], socket) => {
+    server.emit("connection", socket);
+    socket.emit("data", Buffer.from(piece));
+    socket.resume();
+  });
+  process.send("ready");
+}
+---
+2: 1 /?id=1 1 2: 2 /again 100000
+1: 1 /?id=2 1 1: 2 /again 100000
+2: 3 /?id=3 1 2: 4 /again 100000
+1: 3 /?id=2 1 1: 4 /again 100000
+2: 5 /?id=1 1 2: 6 /again 100000
+null 0
+closed

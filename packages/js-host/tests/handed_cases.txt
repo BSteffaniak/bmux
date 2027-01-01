@@ -1,0 +1,240 @@
+### a server that never listens
+const server = answers();
+for (const name of ["connection", "close", "listening", "clientError"]) server.on(name, () => log("server", name));
+through((socket) => {
+  for (const name of ["end", "close", "error"]) socket.on(name, () => log("socket", name));
+  server.once("request", (request, response) => log(request.url, request.socket === socket, response.socket === socket, socket.server === server));
+  log(server.listenerCount("connection"), server.emit("connection", socket), server.listening, server.address());
+  server.getConnections((error, count) => log(error, count));
+}, async (client) => {
+  client.socket.write(ask("/a", "Connection: close\r\n"));
+  await once(client.socket, "close");
+});
+---
+server connection
+2 true false null
+null 0
+/a true true true
+socket close
+HTTP/1.1 200 OK|Connection: close|Content-Length: 4||[/a]
+### several requests, one after the other and at once
+const server = answers();
+through((socket) => server.emit("connection", socket), async (client) => {
+  client.socket.write(ask("/a"));
+  await client.until("[/a]");
+  client.socket.write(ask("/b") + ask("/c"));
+  await client.until("[/c]");
+  client.socket.write(`POST /d HTTP/1.1\r\nHost: a\r\nContent-Length: 6\r\n\r\nabc`);
+  await new Promise(setImmediate);
+  client.socket.write("def");
+  await client.until("[/dabcdef]");
+});
+---
+HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 4||[/a]HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 4||[/b]HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 4||[/c]HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 10||[/dabcdef]
+### bytes that were read before
+const server = answers();
+through((socket) => socket.once("data", (first) => {
+  socket.pause();
+  log(server.emit("connection", socket), socket.emit("data", first));
+  socket.resume();
+}), async (client) => {
+  client.socket.write("GET /ha");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  client.socket.write("lf HTTP/1.1\r\nHost: a\r\n\r\n");
+  await client.until("[/half]");
+  client.socket.write(ask("/b"));
+  await client.until("[/b]");
+});
+---
+true true
+HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 7||[/half]HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 4||[/b]
+### what was written before comes first
+const server = answers();
+through((socket) => { socket.write("hello\r\n"); server.emit("connection", socket); }, async (client) => {
+  client.socket.write(ask("/a"));
+  await client.until("[/a]");
+});
+---
+hello|HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 4||[/a]
+### an upgrade gives the same socket
+const server = answers();
+through((socket) => {
+  server.on("upgrade", (request, same, head) => {
+    log(request.url, same === socket, String(head), socket.listenerCount("data"), socket.listenerCount("error"));
+    same.write("HTTP/1.1 101 S\r\n\r\n");
+    same.on("data", (piece) => same.write(`<${piece}>`));
+  });
+  server.emit("connection", socket);
+}, async (client) => {
+  client.socket.write(ask("/u", "Upgrade: x\r\nConnection: Upgrade\r\n") + "head");
+  await client.until("101");
+  client.socket.write("more");
+  await client.until("<more>");
+});
+---
+/u true head 0 0
+HTTP/1.1 101 S||<more>
+### what does not speak HTTP
+(async () => {
+  for (const text of ["bad\r\n\r\n", ask("/", `A: ${"a".repeat(20000)}\r\n`), "GET / HTTP/1.1\r\n\r\n"]) {
+    const server = answers();
+    await through((socket) => server.emit("connection", socket), async (client) => {
+      client.socket.write(text);
+      await client.until("HTTP/1.1 4");
+      await once(client.socket, "close");
+    });
+  }
+  const server = answers().on("clientError", (error, socket) => { log(error.code); socket.end("HTTP/1.1 400 Mine\r\n\r\n"); });
+  await through((socket) => server.emit("connection", socket), async (client) => {
+    client.socket.write("GET / BAD/1.1\r\n\r\n");
+    await client.until("Mine");
+  });
+})();
+---
+HTTP/1.1 400 Bad Request|Connection: close||
+HTTP/1.1 431 Request Header Fields Too Large|Connection: close||
+HTTP/1.1 400 Bad Request|Connection: close|Transfer-Encoding: chunked||0||
+HPE_INVALID_CONSTANT
+HTTP/1.1 400 Mine||
+### nothing comes for a while
+const server = answers({ keepAliveTimeout: 50 });
+through((socket) => server.emit("connection", socket), async (client) => {
+  client.socket.write(ask("/a"));
+  await once(client.socket, "close");
+});
+---
+HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=0|Content-Length: 4||[/a]
+### a server that closes does not wait for them
+const server = http.createServer((request, response) => {
+  server.close((error) => { log("closed", error); setImmediate(() => response.end("late")); });
+}).listen(0, "127.0.0.1", () => through((socket) => server.emit("connection", socket), async (client) => {
+  client.socket.write(ask("/a"));
+  await once(client.socket, "close");
+}));
+---
+closed undefined
+HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 4||late
+### a server that never listened does not close them
+const server = answers();
+through((socket) => server.emit("connection", socket), async (client) => {
+  client.socket.write(ask("/a"));
+  await client.until("[/a]");
+  await new Promise((resolve) => server.close((error) => { log(error.code); resolve(); }));
+  client.socket.write(ask("/b"));
+  await client.until("[/b]");
+});
+---
+ERR_SERVER_NOT_RUNNING
+HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 4||[/a]HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 4||[/b]
+### a stream of the program's own
+const server = answers();
+let out = "";
+const stream = new Duplex({ read() {}, write(piece, encoding, done) { out += piece; done(); if (out.includes("[/a]")) stream.push(null); } });
+stream.on("close", () => log(out.replace(/Date: [^\r]*\r\n/, "").replaceAll("\r\n", "|")));
+server.emit("connection", stream);
+stream.push(ask("/a"));
+---
+HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 4||[/a]
+### twice is as good as once
+const server = answers();
+through((socket) => { server.emit("connection", socket); server.emit("connection", socket); }, async (client) => {
+  client.socket.write(ask("/a"));
+  await client.until("[/a]");
+});
+---
+HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 4||[/a]
+### large answers and bodies
+const server = http.createServer((request, response) => {
+  let size = 0;
+  request.on("data", (piece) => { size += piece.length; }).on("end", () => {
+    response.write("x".repeat(1 << 20));
+    response.write(Buffer.alloc(1 << 20, "y"), () => response.end(`[${size}]`));
+  });
+});
+const front = net.createServer((socket) => server.emit("connection", socket)).listen(0, "127.0.0.1", () => {
+  const request = http.request({ port: front.address().port, host: "127.0.0.1", method: "POST", agent: false }, async (response) => {
+    let text = "";
+    for await (const piece of response) text += piece;
+    log(text.length, text.slice(-9));
+    front.close();
+  });
+  for (let i = 0; i < 20; i++) request.write(Buffer.alloc(100_000));
+  request.end();
+});
+---
+2097161 [2000000]
+### an answer that the client does not wait for
+const server = http.createServer((request, response) => {
+  request.on("close", () => log("request", request.destroyed, request.complete)).on("error", (error) => log(error.code));
+  response.on("close", () => log("response", response.writableFinished));
+});
+const front = net.createServer((socket) => { server.emit("connection", socket); front.close(); }).listen(0, "127.0.0.1", () => {
+  const client = net.connect(front.address().port, "127.0.0.1", () => client.write(ask("/a")));
+  server.on("request", () => client.destroy());
+});
+---
+response false
+ECONNRESET
+request true true
+### a listener that reads what the server accepts
+const server = answers().on("connection", (socket) => {
+  log(server.listenerCount("connection"));
+  socket.once("data", (piece) => log(String(piece).split("\r\n")[0], socket.bytesRead));
+}).listen(0, "127.0.0.1", async () => {
+  const client = await visit(server.address().port);
+  client.socket.write(ask("/a"));
+  await client.until("[/a]");
+  client.socket.write(ask("/b"));
+  await client.until("[/b]");
+  log(client.text);
+  server.close(() => log("closed"));
+});
+---
+2
+GET /a HTTP/1.1 28
+HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 4||[/a]HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 4||[/b]
+closed
+### a server whose own listener is gone
+const server = answers(), [own] = server.listeners("connection");
+server.removeAllListeners("connection").on("connection", (socket) => {
+  log(server.listenerCount("connection"));
+  socket.on("data", (piece) => socket.write(`<${piece}>`)).on("end", () => socket.end()).on("close", () => log("gone"));
+}).listen(0, "127.0.0.1", async () => {
+  const client = await visit(server.address().port);
+  client.socket.write("hello");
+  await client.until("<hello>");
+  log(client.text, typeof own, own.name);
+  await client.end();
+  server.close(() => log("closed"));
+});
+---
+1
+<hello> function connectionListener
+gone
+closed
+### a server that gives back what it accepted
+const server = answers(), [own] = server.listeners("connection");
+server.removeAllListeners("connection").on("connection", (socket) => socket.once("data", (piece) => {
+  own.call(server, socket);
+  socket.emit("data", piece);
+})).listen(0, "127.0.0.1", async () => {
+  const client = await visit(server.address().port);
+  client.socket.write(ask("/a"));
+  await client.until("[/a]");
+  log(client.text);
+  server.close(() => log("closed"));
+});
+---
+HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 4||[/a]
+closed
+### requests are of who handed the socket over
+const { AsyncLocalStorage } = require("async_hooks"), local = new AsyncLocalStorage();
+const server = http.createServer((request, response) => response.end(`[${request.url} ${local.getStore()}]`));
+through((socket) => local.run("one", () => server.emit("connection", socket)), async (client) => {
+  client.socket.write(ask("/a"));
+  await client.until("[/a one]");
+  client.socket.write(ask("/b"));
+  await client.until("[/b");
+});
+---
+HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 8||[/a one]HTTP/1.1 200 OK|Connection: keep-alive|Keep-Alive: timeout=5|Content-Length: 8||[/b one]

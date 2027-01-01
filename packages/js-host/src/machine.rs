@@ -9,6 +9,7 @@ pub mod children;
 pub mod datagrams;
 mod disk;
 pub mod exchange;
+mod feed;
 pub mod files;
 pub mod jobs;
 pub mod names;
@@ -731,6 +732,11 @@ impl Machine {
     ) -> Result<Server, Failure> {
         let door = self.door(spot, options)?;
         Ok(Server::new(self.sockets()?, door, rules, secure, signal)?)
+    }
+
+    /// The same for streams that the script has already, and hands over one by one. Needs nothing.
+    pub fn serve_streams(&self, rules: Rules, signal: Signal) -> Result<Server, Failure> {
+        Ok(Server::without_door(self.sockets()?, rules, signal))
     }
 
     fn may_listen(&self, port: u16) -> Result<(), Denied> {

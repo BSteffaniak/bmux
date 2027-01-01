@@ -6,7 +6,7 @@
   const { inherit } = require("internal/stand-ins");
   const { Readable, Stream } = require("internal/streams");
   const net = require("net");
-  const { Socket, kServe, kShutting, attach, calm } = require("internal/sockets");
+  const { TCP, Pipe, Socket, kServe, kShutting, kLeave, attach, calm } = require("internal/sockets");
   const { STATUS_CODES, validateHeaderName, validateHeaderValue } = require("http");
   const { nextTick } = process;
   const host = natives.sockets();
@@ -16,13 +16,13 @@
   const CHUNK = 1, LAST = 2, STAYS = 4, TELLS = 8;
   const IF_IDLE = 0, WHEN_SENT = 1, AT_ONCE = 2;
   // The kinds of what it says.
-  const OPEN = 0, REQUEST = 1, BODY = 2, END = 3, TROUBLE = 4, LEFT = 5, SENT = 6, CLOSED = 7, FREED = 8, HELLO = 9, FAILED = 10, SHUT = 11;
+  const OPEN = 0, REQUEST = 1, BODY = 2, END = 3, TROUBLE = 4, LEFT = 5, SENT = 6, CLOSED = 7, FREED = 8, HELLO = 9, FAILED = 10, SHUT = 11, ROOM = 12;
   const HIGH = 64 * 1024;
 
   const kLine = Symbol("connection"), kHeaders = Symbol("headers"), kTrailers = Symbol("trailers"), kDistinct = Symbol("headersDistinct"), kTrailersDistinct = Symbol("trailersDistinct");
   const kOut = Symbol("outHeaders"), kCorked = Symbol("corked"), kDrain = Symbol("needDrain"), kUnsent = Symbol("unsent"), kSocket = Symbol("socket"), kErrored = Symbol("errored"), kBytes = Symbol("bytesWritten"), kRejects = Symbol("rejectNonStandardBodyWrites");
   const kAsks = Symbol("requestCert"), kSecurity = Symbol("security");
-  const kLines = Symbol("connections"), kHandle = Symbol("handle"), kWork = Symbol("work");
+  const kLines = Symbol("connections"), kHandle = Symbol("handle"), kWork = Symbol("work"), kStreams = Symbol("streams"), kGuests = Symbol("guests"), kListened = Symbol("listened"), kListener = Symbol("listener");
 
   const sentAlready = (what) => fail(Error, "ERR_HTTP_HEADERS_SENT", `Cannot ${what} headers after they are sent to the client`);
   const reset = (message = "aborted") => Object.assign(new Error(message), { code: "ECONNRESET" });
@@ -107,7 +107,7 @@
       const line = this[kLine];
       if (!line) {
         if (this[kSocket]?.readable) this[kSocket].resume?.();
-      } else if (!this.complete) host.wantBody(line.server[kHandle], line.id);
+      } else if (!this.complete) host.wantBody(line.handle, line.id);
     },
     _destroy(error, callback) {
       if (!this.readableEnded || !this.complete) {
@@ -297,7 +297,7 @@
     if (tells) line.waiting.push(callback);
     const how = (isChunked ? CHUNK : 0) + (tells ? TELLS : 0);
     if (last) line.finish(message, head, body, how);
-    else host.send(line.server[kHandle], line.id, head, body, how);
+    else line.send(head, body, how);
     if (!tells) {
       // As good as sent.
       message[kUnsent] -= size;
@@ -557,7 +557,7 @@
   function inform(message, text, callback) {
     const line = message[kLine];
     if (line) {
-      host.send(line.server[kHandle], line.id, text, undefined, 0);
+      line.send(text, undefined, 0);
       if (callback) nextTick(callback);
     } else message[kSocket]?.write(text, "latin1", callback);
   }
@@ -645,6 +645,7 @@
   class Line {
     constructor(server, id, addresses) {
       this.server = server;
+      this.handle = server[kHandle];
       this.id = id;
       this.addresses = addresses;
       this.request = null;
@@ -661,6 +662,8 @@
       this.leaves = undefined;
       // What TLS tells of the client.
       this.facts = undefined;
+      // Whether it is the server's to answer.
+      this.isServed = false;
     }
 
     // Most programs never look at it.
@@ -668,7 +671,12 @@
 
     touch() { this.own?._refresh(); }
 
-    hangUp(how) { host.hangUp(this.server[kHandle], this.id, how); }
+    send(head, body, how, trailers) { host.send(this.handle, this.id, head, body, how, trailers); }
+
+    hangUp(how) { host.hangUp(this.handle, this.id, how); }
+
+    // Whether it ends after this answer, because the server closed.
+    get isLast() { return !this.server._handle; }
 
     destroy(error) {
       if (this.own || error) this.socket.destroy(error);
@@ -677,15 +685,15 @@
 
     // Sends the last of a response. Once it is finished, the connection is free for the next.
     finish(response, head, body, how) {
-      const { request, server, id } = this;
+      const { request } = this;
       const last = LAST + (response._last || response.maxRequestsOnConnectionReached ? 0 : STAYS);
       const trailers = response._trailer || undefined;
-      if (request.complete || !isRead(request)) host.send(server[kHandle], id, head, body, how + last, trailers);
+      if (request.complete || !isRead(request)) this.send(head, body, how + last, trailers);
       else {
         // Somebody still reads the request: that comes first, though the client has the answer.
-        host.send(server[kHandle], id, head, body, how);
-        if (how & CHUNK) host.send(server[kHandle], id, `0\r\n${response._trailer}\r\n`, undefined, 0);
-        this.answers = () => host.send(server[kHandle], id, undefined, undefined, last);
+        this.send(head, body, how);
+        if (how & CHUNK) this.send(`0\r\n${response._trailer}\r\n`, undefined, 0);
+        this.answers = () => this.send(undefined, undefined, last);
       }
       response.once("finish", () => this.free(request, response));
     }
@@ -705,7 +713,7 @@
       }
       if (!request._consuming) request._dump();
       // A server that closes waits for nobody who only might ask again.
-      if (!this.server._handle && !this.answers) this.hangUp(IF_IDLE);
+      if (this.isLast && !this.answers) this.hangUp(IF_IDLE);
       nextTick(() => {
         response[kLine] = null;
         emitClose(response);
@@ -761,13 +769,16 @@
     _read() {},
     _write(chunk, encoding, callback) {
       const line = this[kLine];
+      if (line.leaves === RAW) return void (line.delayed = () => this._write(chunk, encoding, callback));
       line.written += chunk.length;
-      host.send(line.server[kHandle], line.id, undefined, chunk, TELLS);
+      line.send(undefined, chunk, TELLS);
       line.waiting.push(callback);
     },
     _writev(chunks, callback) { this._write(Buffer.concat(chunks.map(({ chunk }) => chunk)), "buffer", callback); },
     _final(callback) {
-      this[kLine].hangUp(WHEN_SENT);
+      const line = this[kLine];
+      if (line.leaves === RAW) return void (line.delayed = () => this._final(callback));
+      line.hangUp(WHEN_SENT);
       callback();
     },
     _destroy(error, callback) {
@@ -813,7 +824,8 @@
   inherit(Server, net.Server);
 
   // Makes `server` one that speaks HTTP.
-  function setUp(server, options, listener) {
+  // `greet` is what it does with connections that do not speak HTTP right away.
+  function setUp(server, options, listener, greet) {
     if (options === undefined || options === null) options = {};
     else if (typeof options !== "object") throw invalidType("options", "Object", options);
     net.Server.call(server, { allowHalfOpen: true, noDelay: options.noDelay ?? true, keepAlive: options.keepAlive, keepAliveInitialDelay: options.keepAliveInitialDelay, highWaterMark: options.highWaterMark });
@@ -842,12 +854,18 @@
     if (shouldUpgradeCallback !== undefined) wantFunction(shouldUpgradeCallback, "options.shouldUpgradeCallback");
     server.shouldUpgradeCallback = shouldUpgradeCallback ?? function () { return this.listenerCount("upgrade") > 0; };
     if (listener) server.on("request", listener);
+    server[kListener] = greet ? function onConnection(socket) { if (!socket[kLine]) greet(this, socket); } : connectionListener;
+    server.on("connection", server[kListener]);
+    if (greet) server.on("secureConnection", connectionListener);
     server.httpAllowHalfOpen = false;
     server.timeout = 0;
     server.maxHeadersCount = null;
     server.maxRequestsPerSocket = 0;
     server[kLines] = new Map();
     server[kHandle] = undefined;
+    server[kStreams] = new Set();
+    server[kGuests] = 0;
+    server[kListened] = false;
     server[kAsks] = Boolean(options.requestCert);
   }
 
@@ -881,6 +899,7 @@
       const [id, handle, own, ownPort] = found;
       this[kHandle] = handle;
       this[kLines].clear();
+      this[kListened] = true;
       this[kWork] = id;
       return [id, handle, own, ownPort];
     },
@@ -891,10 +910,10 @@
       return this;
     },
     closeAllConnections() {
-      for (const line of this[kLines].values()) line.destroy();
+      for (const line of [...this[kLines].values(), ...this[kStreams]]) line.destroy();
     },
     closeIdleConnections() {
-      for (const line of this[kLines].values()) if (line.requests && !line.response) line.hangUp(IF_IDLE);
+      for (const line of [...this[kLines].values(), ...this[kStreams]]) if (line.requests && !line.response) line.hangUp(IF_IDLE);
     },
     // Of `net`: the door closes, but the connections go on.
     // If others have the socket, too, all are served that this one took: `SHUT` comes after them.
@@ -960,7 +979,11 @@
       return;
     }
     const line = server[kLines].get(id);
-    if (!line) return;
+    // (A connection that is to be a socket is told of again by that.)
+    if (line && (line.leaves !== RAW || kind === FREED || kind === SENT || kind === CLOSED)) act(server, line, kind, said);
+  }
+
+  function act(server, line, kind, said) {
     switch (kind) {
       case REQUEST: return come(server, line, said);
       case BODY: {
@@ -978,7 +1001,7 @@
         return;
       }
       case TROUBLE: return trouble(server, line, said[2], said[3]);
-      case FREED: return free(server, line, said[2], said[3], said[4]);
+      case FREED: return line.leaves === RAW ? itself(server, line, said[2], said[3]) : free(server, line, said[2], said[3], said[4]);
       case LEFT:
         // (Who gets the connection hears it by itself.)
         if (line.leaves) return;
@@ -993,20 +1016,198 @@
   function open(server, id, said) {
     const line = new Line(server, id, said.slice(3));
     line.facts = said[2];
-    const { maxConnections } = server;
-    if (typeof maxConnections === "number" && server._connections >= maxConnections) {
+    if (isFull(server)) {
       host.hangUp(server[kHandle], id, AT_ONCE);
-      const [localAddress, localPort, remoteAddress, remotePort] = line.addresses;
-      if (localAddress === undefined) return void server.emit("drop");
-      server.emit("drop", { localAddress, localPort, localFamily: family(localAddress), remoteAddress, remotePort, remoteFamily: family(remoteAddress) });
-      return;
+      return drop(server, line.addresses);
     }
     server[kLines].set(id, line);
     server._connections++;
     if (server._unref || !server._handle) settle(server);
     if (server.timeout) line.socket.setTimeout(server.timeout);
-    if (server.listenerCount("connection") > 0) server.emit("connection", line.socket);
-    if (line.facts && server.listenerCount("secureConnection") > 0) server.emit("secureConnection", line.socket);
+    const { connection, secureConnection } = server._events;
+    if (line.facts) {
+      if (connection && connection !== server[kListener]) server.emit("connection", line.socket);
+      if (secureConnection && secureConnection !== connectionListener) server.emit("secureConnection", line.socket);
+    } else if (connection !== connectionListener) {
+      if (connection) server.emit("connection", line.socket);
+      const { own } = line;
+      if (own?.destroyed) return;
+      if (line.isServed && !(own.listenerCount("data") > 0 || own.listenerCount("readable") > 0 || own.readableFlowing)) return;
+      // The program reads what comes, or is alone with the connection.
+      line.leaves = RAW;
+      host.free(server[kHandle], id, true);
+    }
+  }
+  const RAW = "raw";
+
+  function isFull(server) {
+    const { maxConnections } = server;
+    return typeof maxConnections === "number" && server._connections + server[kGuests] >= maxConnections;
+  }
+  function drop(server, [localAddress, localPort, remoteAddress, remotePort]) {
+    if (localAddress === undefined) server.emit("drop");
+    else server.emit("drop", { localAddress, localPort, localFamily: family(localAddress), remoteAddress, remotePort, remoteFamily: family(remoteAddress) });
+  }
+
+  // The socket of a connection is one like any other from here on, as if nobody had read.
+  function itself(server, line, native, bytes) {
+    const { socket } = line;
+    if (socket.destroyed) {
+      host.close(native, false);
+      return over(server, line);
+    }
+    become(server, line, socket, native, bytes.length);
+    if (line.isServed) take(server, socket, true);
+    settle(server);
+    if (bytes.length > 0) socket.push(Buffer.from(bytes.buffer, 0, bytes.length));
+    else if (socket._readableState.reading) socket._read();
+    if (!socket.isPaused()) socket.read(0);
+    line.delayed?.();
+  }
+
+  // ---------- streams that a program hands over ----------
+  // What the host has for them, with all there are by number.
+  let desk;
+  function openDesk(server) {
+    const all = new Map();
+    const tell = (error, said) => { if (said) all.get(said[0])?.hear(said); };
+    const [work, handle] = host.serveStreams(tell, ...rules(server));
+    desk = { work, handle, all, keeping: 0 };
+  }
+
+  // A connection whose bytes come from a stream of the program, and go there.
+  class StreamLine extends Line {
+    constructor(server, socket, isGuest) {
+      if (!desk) openDesk(server);
+      super(server, host.takeStream(desk.handle, ...rules(server)), []);
+      this.handle = desk.handle;
+      this.own = socket;
+      this.isGuest = isGuest;
+      this.sending = 0;
+      this.isWaiting = false;
+      this.keeps = false;
+      this.hasEnded = false;
+      this.within = require("async_hooks").AsyncLocalStorage.snapshot();
+      desk.all.set(this.id, this);
+      this.keep(true);
+      this.heard = {
+        data: (piece) => {
+          if (typeof piece === "string") piece = Buffer.from(piece, socket.readableEncoding ?? "utf8");
+          this.keep(true);
+          if (host.feed(this.handle, this.id, piece) || this.isWaiting) return;
+          this.isWaiting = true;
+          socket.pause();
+        },
+        end: () => {
+          this.hasEnded = true;
+          this.keep(true);
+          host.feed(this.handle, this.id, undefined);
+        },
+        close: () => { host.hangUp(this.handle, this.id, AT_ONCE); },
+        error: (error) => { server.emit("clientError", error, socket); },
+        timeout: late,
+      };
+    }
+
+    touch() {}
+
+    hear(said) { this.within(hearStream, this, said); }
+
+    // Whether the program goes on for it. (A socket does that by itself, but not while it is paused.)
+    keep(keeps) {
+      if (this.keeps === keeps) return;
+      this.keeps = keeps;
+      desk.keeping += keeps ? 1 : -1;
+      host.keepListening(desk.work, desk.keeping > 0);
+    }
+
+    send(head, body, how, trailers) {
+      const bytes = host.send(this.handle, this.id, head, body, how, trailers), { own } = this;
+      if (!bytes || !own.writable || (bytes.length === 0 && !(how & TELLS))) return;
+      const piece = Buffer.from(bytes.buffer, 0, bytes.length);
+      if (!(how & TELLS)) return void own.write(piece);
+      this.sending++;
+      own.write(piece, (error) => { if (--this.sending === 0 && !error) sent(this); });
+    }
+
+    hangUp(how) {
+      if (how === AT_ONCE) this.own.destroy();
+      else super.hangUp(how);
+    }
+
+    // (Who never listened does not close, either.)
+    get isLast() { return !this.server._handle && (!this.isGuest || this.server[kListened]); }
+
+    free(request, response) {
+      super.free(request, response);
+      // (After the end of the stream, its other side is yet to be ended.)
+      if (!this.request && !this.hasEnded && !(this.own instanceof Socket)) this.keep(false);
+    }
+
+    // Has nothing to do with the stream any more.
+    leave() {
+      const { own, server } = this;
+      for (const [name, heard] of Object.entries(this.heard)) own.off(name, heard);
+      own[kLine] = null;
+      own[kLeave] = undefined;
+      own._httpMessage = null;
+      if (server[kStreams].delete(this) && this.isGuest) server[kGuests]--;
+      desk.all.delete(this.id);
+      this.keep(false);
+    }
+  }
+
+  function hearStream(line, said) {
+    const { server, own } = line, [, kind] = said;
+    if (kind === ROOM) {
+      line.isWaiting = false;
+      own.resume();
+    } else if (kind === CLOSED) {
+      line.isOver = true;
+      line.leave();
+      if (!own.destroyed) {
+        // As Node: what was written is sent.
+        own.on("error", nothing);
+        if (typeof own.destroySoon === "function") own.destroySoon();
+        else own.end();
+      }
+      abandon(server, line);
+    } else act(server, line, kind, said);
+  }
+
+  // Serves `socket`, any stream with two sides, as if it had been accepted here.
+  function take(server, socket, isFirst) {
+    const isGuest = socket._server !== server;
+    if (isGuest && isFull(server)) {
+      drop(server, [socket.localAddress, socket.localPort, socket.remoteAddress, socket.remotePort]);
+      socket.destroy();
+      return;
+    }
+    const line = socket[kLine] = new StreamLine(server, socket, isGuest);
+    line.isServed = true;
+    server[kStreams].add(line);
+    if (isGuest) server[kGuests]++;
+    socket.server = server;
+    if (server.timeout && typeof socket.setTimeout === "function") socket.setTimeout(server.timeout);
+    // For who sends it to another program.
+    socket[kLeave] = () => {
+      line.leave();
+      line.request = line.response = null;
+      host.hangUp(line.handle, line.id, AT_ONCE);
+    };
+    for (const [name, heard] of Object.entries(line.heard)) {
+      if (isFirst) socket.prependListener(name, heard);
+      else socket.on(name, heard);
+    }
+    if (socket.destroyed) line.heard.close();
+    else if (socket.readableEnded) line.heard.end();
+  }
+
+  // What a server does with a connection. Programs may call it, by `emit` or themselves.
+  function connectionListener(socket) {
+    const line = socket[kLine];
+    if (line) line.isServed = true;
+    else take(this, socket, false);
   }
 
   // A client asks for the certificate of `name`.
@@ -1044,7 +1245,7 @@
     if (!answers) return;
     line.answers = undefined;
     answers();
-    if (!line.server._handle) line.hangUp(IF_IDLE);
+    if (line.isLast) line.hangUp(IF_IDLE);
   }
 
   function come(server, line, said) {
@@ -1068,7 +1269,8 @@
       request.complete = true;
       request.push(null);
       line.leaves = method === "CONNECT" ? "connect" : "upgrade";
-      host.free(server[kHandle], line.id);
+      if (line instanceof StreamLine) line.own.off("data", line.heard.data).pause();
+      host.free(line.handle, line.id, false);
       return;
     }
     const response = new server._response(request, { rejectNonStandardBodyWrites: server.rejectNonStandardBodyWrites });
@@ -1116,20 +1318,32 @@
     return upgrade !== undefined && connection !== undefined && /(?:^|[\s,])upgrade(?:$|[\s,])/i.test(connection) && Boolean(server.shouldUpgradeCallback(request));
   }
 
-  // The connection is only bytes from here on, and its socket like any other.
-  function free(server, line, native, rest, session) {
-    const { socket, request, leaves } = line;
+  // Makes `raw` the socket of a connection, which is only bytes from here on.
+  function become(server, line, raw, native, received) {
+    const { socket } = line;
     server[kLines].delete(line.id);
-    line.request = null;
     socket.off("timeout", late).off("error", broke);
     socket[kLine] = null;
-    const raw = session ? new Socket({ allowHalfOpen: true }) : Object.setPrototypeOf(socket, Socket.prototype);
+    Object.setPrototypeOf(raw, Socket.prototype);
     raw._server = server;
-    attach(raw, { native, reading: 0, keeps: true }, line.read + rest.length, line.written);
-    if (session) require("internal/secure").adopt(socket, raw, session);
+    attach(raw, line.addresses[0] === undefined ? new Pipe(native) : new TCP(native), received, line.written);
+  }
+
+  // Who asked for something else gets the connection.
+  function free(server, line, native, rest, session) {
+    const { socket, request, leaves } = line;
+    line.request = null;
     request.socket = socket;
-    settle(server);
-    if (socket._readableState.reading) socket._read();
+    if (line instanceof StreamLine) {
+      line.leave();
+      socket.readableFlowing = null;
+    } else {
+      const raw = session ? new Socket({ allowHalfOpen: true }) : socket;
+      become(server, line, raw, native, line.read + rest.length);
+      if (session) require("internal/secure").adopt(socket, raw, session);
+      settle(server);
+      if (socket._readableState.reading) socket._read();
+    }
     server.emit(leaves, request, socket, Buffer.from(rest.buffer, 0, rest.length));
   }
 
@@ -1168,7 +1382,7 @@
   function trouble(server, line, name, status) {
     if (name === "HostField") {
       // Node says this by itself.
-      host.send(server[kHandle], line.id, `HTTP/1.1 400 Bad Request\r\nConnection: close\r\nDate: ${now()}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n`, undefined, 0);
+      line.send(`HTTP/1.1 400 Bad Request\r\nConnection: close\r\nDate: ${now()}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n`, undefined, 0);
       line.hangUp(WHEN_SENT);
       return;
     }
@@ -1182,7 +1396,7 @@
     if (!line.response?._headerSent) {
       // (Node has no other answers.)
       if (status !== 431 && status !== 408) status = 400;
-      host.send(server[kHandle], line.id, `HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\n\r\n`, undefined, 0);
+      line.send(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\n\r\n`, undefined, 0);
     }
     line.hangUp(WHEN_SENT);
   }
@@ -1207,6 +1421,8 @@
     if (request && !request.destroyed) request.destroy(reset());
     if (response) emitClose(response);
     if (enders) for (const callback of enders) callback();
+    // (Those have sockets that count by themselves, or do not count.)
+    if (line instanceof StreamLine) return;
     settle(server);
     server._emitCloseIfDrained();
   }

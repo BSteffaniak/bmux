@@ -35,11 +35,11 @@
   function server() {
     if (Server) return Server;
     const { setUp, methods } = require("internal/http-server");
-    const { prepare, Server: Secure } = require("internal/secure");
+    const { prepare, welcome, Server: Secure } = require("internal/secure");
     Server = function Server(options, listener) {
       if (!(this instanceof Server)) return new Server(options, listener);
       if (typeof options === "function") [options, listener] = [{}, options];
-      setUp(this, options, listener);
+      setUp(this, options, listener, welcome);
       this.allowHalfOpen = false;
       prepare(this, options ?? {}, ["http/1.1"]);
     };

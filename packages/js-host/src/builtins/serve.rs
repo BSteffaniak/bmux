@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bmux_js::heap::StrUnits;
+use bmux_js::host::Rooted;
 use bmux_js::{JsResult, Runtime, Value};
 use switchy_http_wire::{Headers, Limits, Version};
 
@@ -16,7 +17,7 @@ use crate::host::State;
 use crate::machine::exchange::{Event, Rules, Trouble};
 use crate::machine::files::error_number;
 use crate::machine::replies::{Follows, Replies, Reply};
-use crate::machine::serve::{Ending, Said, Secure, Server};
+use crate::machine::serve::{Ending, Freeing, Said, Secure, Server};
 use crate::machine::tls::Side;
 
 /// The most fields of a head. Node drops those beyond as many.
@@ -72,7 +73,7 @@ fn narrow(rt: &mut Runtime, value: &Value) -> JsResult<Vec<u8>> {
 /// A list of values that are made one after the other.
 pub struct List<'a> {
     rt: &'a mut Runtime,
-    all: Vec<bmux_js::host::Rooted>,
+    all: Vec<Rooted>,
 }
 
 impl<'a> List<'a> {
@@ -106,7 +107,7 @@ impl<'a> List<'a> {
     }
 
     pub fn finish(self) -> Value {
-        let list = self.all.iter().map(bmux_js::host::Rooted::value).collect();
+        let list = self.all.iter().map(Rooted::value).collect();
         Value::Object(self.rt.new_array(list))
     }
 }
@@ -142,10 +143,11 @@ fn hear(
         Said::Hello(_) => 9,
         Said::Failed(_) => 10,
         Said::Shut => 11,
+        Said::Room => 12,
     };
     list.add(kind.into());
     match said {
-        Said::Open(..) | Said::Came(Event::Left) | Said::Sent | Said::Shut => {}
+        Said::Open(..) | Said::Came(Event::Left) | Said::Sent | Said::Shut | Said::Room => {}
         Said::Came(Event::Request(head)) => {
             // `method, target, whether HTTP/1.1, whether a body follows, whether it may stay`,
             // and the fields.
@@ -161,7 +163,9 @@ fn hear(
             list.add(piece);
         }
         Said::Freed(stream, session, rest) => {
-            let socket = objects.add(list.rt, Rc::new(server.socket(stream)));
+            let socket = stream.map_or(Value::Undefined, |stream| {
+                objects.add(list.rt, Rc::new(server.socket(stream)))
+            });
             list.add(socket);
             let rest = list.rt.new_uint8_array_of(rest)?;
             list.add(rest);
@@ -331,11 +335,74 @@ fn define_replies(define: &mut Define<'_>) {
     });
 }
 
+/// Defines what serves streams that the script has already.
+fn define_streams(define: &mut Define<'_>) {
+    // `(tell, ...rules)`: `[number, handle]`, as `serve` has them, of what takes such streams.
+    define.now("serveStreams", |rt, state, args| {
+        let tell = rt.root_table().root(given(args, 0));
+        let rules = rules(rt, args, 1)?;
+        let (id, signal) = state.works.signal();
+        let server = state.machine.serve_streams(rules, signal);
+        done(rt, state, server, |rt, state, server| {
+            Ok(opened(rt, state, id, tell, server))
+        })
+    });
+    // `(handle, ...rules)`: the number of a connection that the script feeds. What is sent there
+    // comes back from `send`.
+    define.now("takeStream", |rt, state, args| {
+        let rules = rules(rt, args, 1)?;
+        Ok(state
+            .held
+            .get::<Server>(rt, args.first())
+            .map_or(Value::Undefined, |server| {
+                server.set_rules(rules);
+                number_of(server.take())
+            }))
+    });
+    // `(handle, connection, bytes, or undefined at the end)`: whether more may come before it is
+    // told that there is room.
+    define.now("feed", |rt, state, args| {
+        let Some((server, line)) = line(rt, state, args)? else {
+            return Ok(Value::Bool(true));
+        };
+        let Some(feed) = line.feed() else {
+            return Ok(Value::Bool(true));
+        };
+        let goes_on = match args.get(2) {
+            None | Some(Value::Undefined) => {
+                feed.end();
+                true
+            }
+            bytes => {
+                let bytes = copied(rt, bytes)?;
+                rt.want_room(state.machine.unsent() + bytes.len())?;
+                feed.add(bytes, server.held())
+            }
+        };
+        Ok(Value::Bool(goes_on))
+    });
+}
+
+/// Has `tell(undefined, said)` hear of all that `hear` lists: `[number, handle, address, port]`,
+/// without the last two if it has none.
+fn opened(rt: &mut Runtime, state: &State, id: u64, tell: Rooted, server: Server) -> Value {
+    let address = server.address();
+    let server = Rc::new(server);
+    let (heard, objects) = (Rc::clone(&server), Rc::clone(&state.held));
+    state.works.last(rt, id, tell, move |rt| {
+        heard.next().map_or(Ok(Value::Undefined), |said| {
+            hear(rt, &objects, &heard, said)
+        })
+    });
+    let handle = state.held.add(rt, server);
+    shown(rt, address.as_slice(), vec![number_of(id), handle])
+}
+
 pub fn define(define: &mut Define<'_>) {
     define_replies(define);
+    define_streams(define);
     tls::define(define);
-    // `(tell, ...place, ...rules, ...secure)`: `[number, handle, address, port]`, without the last two
-    // if it has a path. `tell(undefined, said)` hears of all that `hear` lists.
+    // `(tell, ...place, ...rules, ...secure)`: see `opened`.
     define.now("serve", |rt, state, args| {
         let tell = rt.root_table().root(given(args, 0));
         let place = place(rt, state, args, 1)?;
@@ -346,16 +413,7 @@ pub fn define(define: &mut Define<'_>) {
         let server =
             place.and_then(|(spot, options)| machine.serve(&spot, options, rules, secure, signal));
         done(rt, state, server, |rt, state, server| {
-            let address = server.address();
-            let server = Rc::new(server);
-            let (heard, objects) = (Rc::clone(&server), Rc::clone(&state.held));
-            state.works.last(rt, id, tell, move |rt| {
-                heard.next().map_or(Ok(Value::Undefined), |said| {
-                    hear(rt, &objects, &heard, said)
-                })
-            });
-            let handle = state.held.add(rt, server);
-            Ok(shown(rt, address.as_slice(), vec![number_of(id), handle]))
+            Ok(opened(rt, state, id, tell, server))
         })
     });
     // `(handle, ...rules)`: for connections that come from now on.
@@ -391,7 +449,8 @@ pub fn define(define: &mut Define<'_>) {
     });
     // `(handle, connection, head or undefined, body or undefined, how, trailers or undefined)`, where
     // `how` adds up: 1 the body is a chunk, 2 the answer is complete, 4 another may follow, 8 it is
-    // to be told when all is sent.
+    // to be told when all is sent. Returns the bytes if the connection is a stream of the script's
+    // own, which then writes them.
     define.now("send", |rt, state, args| {
         let how = bits(rt, args, 4)?;
         let bytes = message(rt, args, how & 1 != 0, how & 2 != 0)?;
@@ -399,11 +458,16 @@ pub fn define(define: &mut Define<'_>) {
             return Ok(Value::Undefined);
         };
         rt.want_room(state.machine.unsent() + bytes.len())?;
-        line.write(bytes, server.held(), how & 8 != 0);
+        let own = if line.feed().is_some() {
+            rt.new_uint8_array_of(bytes)?
+        } else {
+            line.write(bytes, server.held(), how & 8 != 0);
+            Value::Undefined
+        };
         if how & 2 != 0 {
             line.answered(how & 4 != 0);
         }
-        Ok(Value::Undefined)
+        Ok(own)
     });
     // `(handle, connection)`: asks for the next piece of the body.
     define.now("wantBody", |rt, state, args| {
@@ -412,10 +476,16 @@ pub fn define(define: &mut Define<'_>) {
         }
         Ok(Value::Undefined)
     });
-    // `(handle, connection)`: asks for the connection itself, after what was sent.
+    // `(handle, connection, whether with all that came)`: asks for the connection itself, after what
+    // was sent.
     define.now("free", |rt, state, args| {
+        let what = if flag(args, 2) {
+            Freeing::All
+        } else {
+            Freeing::Rest
+        };
         if let Some((_, line)) = line(rt, state, args)? {
-            line.free();
+            line.free(what);
         }
         Ok(Value::Undefined)
     });
