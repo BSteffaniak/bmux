@@ -338,6 +338,8 @@ mod tests {
         // The thread wakes the waiter just after it lets `drain` return, and the wake is kept
         // for a waiter that starts after it.
         bmux_test_support::wait::until("the wake", || {
+            // Lets a simulated thread run, which a wait on the real clock does not.
+            switchy_thread::thread::yield_now();
             caught_up.notified().now_or_never().is_some()
         });
     }

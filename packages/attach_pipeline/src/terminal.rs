@@ -1395,7 +1395,8 @@ mod tests {
         assert_eq!(writer.0, b"frame");
     }
 
-    #[cfg(target_os = "linux")]
+    // Not in simulator builds: these read real terminals.
+    #[cfg(all(target_os = "linux", not(feature = "simulator")))]
     mod linux_raw_fenced_input_tests {
         use super::*;
         use bmux_terminal::event::KeyCode;
