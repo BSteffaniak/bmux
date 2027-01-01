@@ -649,6 +649,18 @@ and without the four settings (one run each, same base commit):
 
 The link nearly fills the runner (16 GB and 3 GB of swap) either way.
 
+Thin LTO would need far less memory, but the library gets much larger. Both at commit
+ebe7d249f, arm64, fat from the Android workflow and thin built locally:
+
+| | Fat LTO | Thin LTO |
+| --- | --- | --- |
+| Library | 73.38 MB | 90.37 MB (+23.2%) |
+| APK | 108.12 MB | 125.11 MB (+15.7%) |
+| Peak memory | 18.8 GB (RAM and swap in use on the runner) | 4.7 GB (largest compiler process) |
+
+The limit for a change was 3%, so `[profile.mobile]` stays at fat LTO, and frame times
+with thin LTO were not measured.
+
 Not measured: frame times in the app. The plan asked for them on an emulator, but
 an emulator draws in software, so they would say little about a phone, and none was
 run on a phone. The gains above are from x86-64 benchmarks; on arm64 only size and
