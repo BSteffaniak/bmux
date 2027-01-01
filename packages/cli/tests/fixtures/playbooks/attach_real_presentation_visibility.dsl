@@ -21,7 +21,9 @@ wait-rendered contains=' TABS ' timeout=60000
 send-attach key='ctrl+alt+s'
 # The first key after a pane's size changed can get lost in Git for Windows' shells:
 # here it is a space.
-send-keys keys=' clear; printf %s%s HIDDEN AGAIN_OK\r'
+# The marker has a line of its own: the pane gets wider when the sidebar goes, and macOS's shell
+# then draws its prompt's line again, which would clear the marker from it.
+send-keys keys=' clear; echo HIDDEN""AGAIN_OK\r'
 wait-rendered contains='HIDDENAGAIN_OK' timeout=60000
 # The text can be drawn before the sidebar is gone. Then the pane's border is wider than the
 # pane was beside it.
