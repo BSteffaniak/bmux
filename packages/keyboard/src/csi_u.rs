@@ -378,7 +378,12 @@ fn with_alternates(
                 .ok()?
                 .parse::<u32>()
                 .ok()
-                .and_then(char::from_u32)
+                .and_then(codepoint_to_keycode)
+                .and_then(|key| match key {
+                    KeyCode::Char(ch) => Some(ch),
+                    // A key of its own, such as Tab, is no character another key types.
+                    _ => None,
+                })
         });
     let shifted = codepoints.next().flatten();
     let alternates = KeyAlternates {
@@ -984,6 +989,25 @@ mod tests {
         assert_eq!(alternate.stroke.key, KeyCode::Char('a'));
         assert!(alternate.stroke.modifiers.shift);
         assert!(decode(b"\x1b[97;bad:1u").is_none());
+    }
+
+    /// Tab, Escape and F13 are keys, not what another key types with Shift, so the stroke is the
+    /// reported key's, which its own encoding decodes to again.
+    #[test]
+    fn a_key_that_types_nothing_is_no_shifted_character() {
+        for sequence in [
+            b"\x1b[2:9;6u".as_slice(),
+            b"\x1b[49:27;2u",
+            b"\x1b[49:57376;2u",
+        ] {
+            let stroke = decode(sequence).expect("a stroke").stroke;
+            assert!(
+                matches!(stroke.key, KeyCode::Char('\u{2}' | '1')),
+                "{stroke:?}"
+            );
+            let again = decode(&encode(&stroke).expect("encoded")).expect("decoded");
+            assert_eq!(again.stroke.binding(), stroke.binding());
+        }
     }
 
     #[test]
