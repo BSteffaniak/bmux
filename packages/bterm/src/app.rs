@@ -817,7 +817,12 @@ impl<W: AttachWorker> Application<W> {
         let now = std::time::Instant::now();
         // A wake comes once everything that waited was taken.
         let caught_up = matches!(event, PlatformEvent::Wake | PlatformEvent::FrameShown);
+        // Nothing need have woken the window while it was hidden.
+        let was_hidden = self.pacer.surely_hidden(now);
         if self.pacer.note(&event, context.unanswered_frame(), now) {
+            if was_hidden {
+                self.shaders.unseen();
+            }
             // Seen again: what it showed last, then what it missed.
             context.request_redraw();
             if self.pacer.take_told() {
@@ -1536,7 +1541,11 @@ impl<W: AttachWorker> Application<W> {
         free: bool,
     ) {
         let frame = self.frame_interval(context, now);
-        let visible = self.drawable(context) && !self.pacer.hidden(now);
+        let drawable = self.drawable(context);
+        let visible = drawable && !self.pacer.hidden(now);
+        if !drawable || self.pacer.surely_hidden(now) {
+            self.shaders.unseen();
+        }
         // One frame at a time: the answer to the last one wakes the window.
         let answered = context.unanswered_frame().is_none();
         match shader_turn(

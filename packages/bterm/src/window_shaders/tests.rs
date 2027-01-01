@@ -180,6 +180,39 @@ fn a_late_look_is_asked_about_and_the_answer_kept() {
     assert!(!large.control.entries()[0].is_lighter());
 }
 
+/// On Wayland a window looks hidden while its compositor waits for a slow frame. That does not
+/// keep the question away; being hidden does.
+#[test]
+fn a_very_slow_look_is_asked_about_though_the_window_seems_hidden_in_between() {
+    for hidden in [false, true] {
+        let mut shaders = shaders("stack = [{ shader = 'crt' }]");
+        settled(&mut shaders);
+        shaders.repaint = false;
+        let id = shaders.control.entries()[0].id;
+        let mut now = Instant::now();
+        shaders.time([1, 1], now);
+        shaders.lateness.restart();
+        for _ in 0..60 {
+            shaders.service(now + Duration::from_millis(300), FRAME, false);
+            if hidden {
+                shaders.unseen();
+            }
+            now += Duration::from_millis(350);
+            shaders.service(now, FRAME, true);
+            let late = shaders.lateness.drew(Frame {
+                at: now,
+                wanted: Some(FRAME),
+                frame: FRAME,
+                cost: None,
+            });
+            if late.is_some() {
+                shaders.ask(id, late);
+            }
+        }
+        assert_eq!(shaders.question.is_some(), !hidden);
+    }
+}
+
 #[test]
 fn a_shader_the_driver_failed_over_can_be_tried_again() {
     let mut shaders = shaders("stack = [{ shader = 'crt' }]");

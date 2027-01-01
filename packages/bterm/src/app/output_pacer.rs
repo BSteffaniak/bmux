@@ -18,6 +18,11 @@ const CALLBACK_LOST: Duration = Duration::from_secs(1);
 /// so stops what moves by itself: a compositor that was only busy is not to make it stutter.
 const TELL_AFTER: Duration = Duration::from_secs(1);
 
+/// How long a compositor is silent before nobody can have been waiting for the frame it owes:
+/// with shaders that ask too much of the GPU, a window that is seen may get its answers later
+/// than [`CALLBACK_LATE`], every time.
+const SURELY_HIDDEN: Duration = Duration::from_secs(2);
+
 /// How many frames may be shown at once after a pause, all told. Only two of them may look
 /// different: a new picture comes with frames that change nothing the window shows, or nothing
 /// yet, and a key's echo right behind those is not to wait for the display.
@@ -83,6 +88,16 @@ impl OutputPacer {
             || self
                 .silent_since()
                 .is_some_and(|since| now >= since + CALLBACK_LATE)
+    }
+
+    /// Whether nobody can see the window, and that is not just how it looks while a slow frame
+    /// is drawn.
+    pub(super) fn surely_hidden(&self, now: Instant) -> bool {
+        self.covered
+            || self.refused.is_some()
+            || self
+                .silent_since()
+                .is_some_and(|since| now >= since + SURELY_HIDDEN)
     }
 
     /// Since when nothing says that the window is seen, though its compositor should.
@@ -311,6 +326,31 @@ mod tests {
                 show
             })
             .collect()
+    }
+
+    /// A look that takes long to draw, in a window that is seen all the time.
+    #[test]
+    fn late_answers_do_not_make_a_window_hidden_for_sure() {
+        let start = Instant::now();
+        let mut pacer = OutputPacer::default();
+        for n in 0..40 {
+            let shown = start + ms(350 * n);
+            pacer.shown(shown, FRAME, true);
+            pacer.note(&PlatformEvent::Wake, Some(shown), shown + ms(1));
+            assert!(pacer.hidden(shown + ms(349)));
+            assert!(!pacer.surely_hidden(shown + ms(349)));
+            pacer.note(&PlatformEvent::FrameShown, None, shown + ms(350));
+            assert!(!pacer.hidden(shown + ms(350)));
+        }
+        let last = start + ms(350 * 40);
+        pacer.shown(last, FRAME, true);
+        pacer.note(&PlatformEvent::Wake, Some(last), last + ms(1));
+        assert!(pacer.surely_hidden(last + SURELY_HIDDEN));
+        pacer.note(&PlatformEvent::FrameShown, None, last + ms(9_000));
+        assert!(!pacer.surely_hidden(last + ms(9_000)));
+        // What the window system says itself holds at once.
+        pacer.note(&PlatformEvent::Occluded(true), None, last + ms(9_001));
+        assert!(pacer.surely_hidden(last + ms(9_001)));
     }
 
     #[test]

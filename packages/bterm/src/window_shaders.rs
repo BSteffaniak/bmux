@@ -1199,6 +1199,14 @@ impl WindowShaders {
         self.drawn_at.is_some_and(|drawn| drawn >= then)
     }
 
+    /// Notes that nobody can see the window, or could not until now: its frames came late for
+    /// that, and what fades or was kept of earlier pictures is gone when somebody looks again.
+    pub fn unseen(&mut self) {
+        self.lateness.restart();
+        self.motions.values_mut().for_each(Motion::hide);
+        self.absence.hide();
+    }
+
     /// Takes what came from elsewhere, and says when the window is to be drawn again for its shaders. `now` or earlier is at once.
     /// `frame` is how long the display shows one, which no shader outruns.
     pub fn service(&mut self, now: Instant, frame: Duration, visible: bool) -> Option<Instant> {
@@ -1206,12 +1214,6 @@ impl WindowShaders {
         self.frame = frame;
         self.wanted = None;
         self.due = None;
-        if !visible {
-            self.lateness.restart();
-            // What fades is gone when somebody looks again.
-            self.motions.values_mut().for_each(Motion::hide);
-            self.absence.hide();
-        }
         if self.repaint && visible {
             return Some(now);
         }
