@@ -1066,12 +1066,16 @@ async fn a_command_that_ended_before_a_kill_does_not_run_again() {
         // It ends, which is recorded at once, and saved with the panes a moment later.
         std::fs::write(&may_end, "").unwrap();
         let records = server.state_dir.join("application-resurrection");
+        // Not the file that is about to replace it: that is empty at first.
         let record = || {
             std::fs::read_dir(&records)
                 .unwrap()
                 .flatten()
                 .map(|entry| entry.path())
-                .find(|path| path.is_file())
+                .find(|path| {
+                    path.extension()
+                        .is_some_and(|extension| extension == "json")
+                })
                 .map(|path| std::fs::read_to_string(path).unwrap())
                 .unwrap()
         };
