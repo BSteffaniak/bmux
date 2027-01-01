@@ -6,9 +6,9 @@
 new-session name='bootstrap'
 # The attachment runs `cluster-up` on its kept cluster instance: the command
 # returns once the launch has started, and the launch reports its outcome
-# through the attachment's action port (`cluster-report`).
+# through the attachment's action port (`cluster-report`). That it is launching
+# is not waited for: the outcome can take its place before it was ever drawn.
 send-attach key='alt+u'
-wait-rendered contains='cluster up fleet: launching' timeout=60000
 wait-rendered contains='cluster up fleet: unreachable-member degraded' timeout=120000
 # `cluster-pane-retry` takes the same path: it starts probing, then reports
 # that the pane it was asked for does not exist.
