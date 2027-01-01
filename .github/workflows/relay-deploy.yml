@@ -36,7 +36,7 @@ jobs:
       - name: Analyze affected packages with Clippier
         id: affected
         if: github.event_name == 'push'
-        uses: MoosicBox/MoosicBox/.github/actions/clippier@5944f62e637d5938e9e3dbd6aa39c1aef944fb3c
+        uses: MoosicBox/MoosicBox/.github/actions/clippier@ca4d33294f201ca87a07d5ca6a9ad4903d95bede
         with:
           clippier-version: da5e373bf68f141a8689b3b51fb9d8a07062d3e6
           command: affected-packages
