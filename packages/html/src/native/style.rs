@@ -361,9 +361,29 @@ pub struct StyleAttributeGate {
     /// The document's loader, which records CSSOM writes as scripts make them.
     assets: Option<AssetLoader>,
     decisions: RefCell<BTreeMap<String, bool>>,
+    /// What the attributes of elements that are presentational hints say, by their text:
+    /// elements that say the same share it, and it is the same whenever it is asked for.
+    hints: RefCell<BTreeMap<String, Arc<PropertyDeclarationBlock>>>,
 }
 
+/// The most hints that are kept.
+const MAX_HINTS: usize = 4096;
+
 impl StyleAttributeGate {
+    /// The declarations of presentational hints.
+    fn hints(&self, css: String) -> Arc<PropertyDeclarationBlock> {
+        let mut hints = self.hints.borrow_mut();
+        if let Some(block) = hints.get(&css) {
+            return Arc::clone(block);
+        }
+        if hints.len() >= MAX_HINTS {
+            hints.clear();
+        }
+        let block = Arc::new(PropertyDeclarationBlock::parse_style_attribute(&css));
+        hints.insert(css, Arc::clone(&block));
+        block
+    }
+
     fn allows(&self, element: u64, text: &str) -> bool {
         let Some(list) = &self.list else {
             return true;
@@ -2361,7 +2381,7 @@ impl StyledElement for Hinted<'_> {
 
     fn presentational_hints(&self) -> Option<Arc<PropertyDeclarationBlock>> {
         let css = self.hint_css();
-        (!css.is_empty()).then(|| Arc::new(PropertyDeclarationBlock::parse_style_attribute(&css)))
+        (!css.is_empty()).then(|| self.gate.hints(css))
     }
 }
 

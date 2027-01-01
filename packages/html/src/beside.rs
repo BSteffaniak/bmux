@@ -147,6 +147,9 @@ mod tests {
     #[test]
     fn every_script_is_told_and_those_that_compile_are_kept() {
         const SCRIPTS: usize = 3 * MAX_WAITING;
+        let _alone = crate::native::sheets::ALONE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let before = code_cache_bytes();
         let (told, tells) = channel();
         for at in 0..SCRIPTS {
@@ -170,6 +173,9 @@ mod tests {
     #[test]
     fn a_long_stylesheet_is_there_when_its_page_is_told() {
         use bmux_css::stylesheet::{Origin, ParseOptions, Stylesheet};
+        let _alone = crate::native::sheets::ALONE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let rules = (0..20_000).map(|at| format!(".long{at}{{width:{at}px}}"));
         let text: String = rules.collect();
         assert!(Parts::of(text.clone()).is_ok_and(|parts| parts.count() > 4));

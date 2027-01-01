@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use self::carried::Differences;
 use crate::cascade::{
     ApplicableDeclaration, CascadeInputs, FontMetricsProvider, LayerPosition, cascade, cascade_rank,
 };
@@ -27,6 +28,7 @@ use crate::stylesheet::{
 use crate::values::length::ContainerSize;
 
 mod about;
+mod carried;
 mod changes;
 
 pub use about::Former;
@@ -135,9 +137,25 @@ impl<E> ContainerSizes<E> for NoContainers {
 /// The container conditions a rule is nested in.
 type ContainerConditions = Arc<[(Option<Arc<str>>, Arc<ContainerCondition>)]>;
 
+/// One of the selectors of a rule, in the list that the rule has: a page has thousands of them, and
+/// they are noted again with each of its sheets.
+#[derive(Debug, Clone)]
+struct RuleSelector {
+    list: SelectorList,
+    index: usize,
+}
+
+impl std::ops::Deref for RuleSelector {
+    type Target = Selector;
+
+    fn deref(&self) -> &Selector {
+        &self.list.0[self.index]
+    }
+}
+
 #[derive(Debug, Clone)]
 struct RuleEntry {
-    selector: Selector,
+    selector: RuleSelector,
     declarations: Arc<PropertyDeclarationBlock>,
     specificity: u32,
     order: u32,
@@ -825,6 +843,8 @@ struct CascadeData {
     entries: Vec<RuleEntry>,
     rules: RuleMap,
     pseudo_rules: BTreeMap<PseudoElement, RuleMap>,
+    /// Those of all pseudo-elements that there can be: most elements have none of them.
+    any_pseudo_rules: RuleMap,
     /// Those of both with `:has()`.
     has_rules: RuleMap,
     /// Whether there are others with `:has()`, that reach elements by way of a shadow tree.
@@ -1061,7 +1081,10 @@ impl Collector<'_> {
         }
         let root = self.layer_root(origin);
         let layer_node = layer.filter(|&node| node != root);
-        for selector in selectors.selectors() {
+        let sets_content = declarations
+            .iter()
+            .any(|(declaration, _)| declaration.id() == Some(LonghandId::Content));
+        for (place, selector) in selectors.selectors().iter().enumerate() {
             let index = u32::try_from(self.data.entries.len()).unwrap_or(u32::MAX);
             if !self.is_brief {
                 self.data
@@ -1088,16 +1111,21 @@ impl Collector<'_> {
                 (Some(0), None) => self.data.slotted_rules.push(index),
                 (Some(1), None) => self.data.part_rules.push(index),
                 (Some(_), None) => self.data.host_rules.push(index),
-                (None, Some(pseudo)) => self
-                    .data
-                    .pseudo_rules
-                    .entry(pseudo.clone())
-                    .or_default()
-                    .insert(selector, index, self.quirks),
+                (None, Some(pseudo)) => {
+                    let data = &mut *self.data;
+                    let rules = data.pseudo_rules.entry(pseudo.clone()).or_default();
+                    rules.insert(selector, index, self.quirks);
+                    if !matches!(pseudo, PseudoElement::Webkit(_)) {
+                        data.any_pseudo_rules.insert(selector, index, self.quirks);
+                    }
+                }
                 (None, None) => self.data.rules.insert(selector, index, self.quirks),
             }
             self.data.entries.push(RuleEntry {
-                selector: selector.clone(),
+                selector: RuleSelector {
+                    list: selectors.clone(),
+                    index: place,
+                },
                 declarations: declarations.clone(),
                 specificity: selector.specificity.0,
                 order: self.order,
@@ -1105,9 +1133,7 @@ impl Collector<'_> {
                 layer: LayerPosition::Unlayered,
                 layer_node,
                 containers: containers.cloned(),
-                sets_content: declarations
-                    .iter()
-                    .any(|(declaration, _)| declaration.id() == Some(LonghandId::Content)),
+                sets_content,
                 is_host: self.is_host,
             });
             self.order += 1;
@@ -1162,6 +1188,16 @@ fn same_or_other(
     }
 }
 
+/// Makes what is equal in `style` and `had` the same, so that it is cheap to see below.
+fn share_parts(style: &mut ComputedValues, had: &ComputedValues) {
+    if !Arc::ptr_eq(&style.inherited, &had.inherited) && style.inherited == had.inherited {
+        style.inherited = Arc::clone(&had.inherited);
+    }
+    if !Arc::ptr_eq(&style.reset, &had.reset) && style.reset == had.reset {
+        style.reset = Arc::clone(&had.reset);
+    }
+}
+
 /// Whether the styles are equal. (What they share is not compared.)
 fn are_equal(a: &ComputedValues, b: &ComputedValues) -> bool {
     a.inherits_reset == b.inherits_reset
@@ -1208,7 +1244,7 @@ fn hands_down_differently(old: &ComputedValues, new: &ComputedValues, is_asked: 
 type SharingKey = (usize, usize, usize, usize, bool);
 
 /// Such a style, and what the addresses of its key are of, kept alive.
-type SharingEntry = (Arc<ComputedValues>, Option<Arc<ComputedValues>>, Arc<[u32]>);
+type SharingEntry = (Arc<ComputedValues>, Inputs, Arc<[u32]>);
 
 /// Why an element is styled again though nothing of itself changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1225,14 +1261,42 @@ enum Forced {
 /// The style of the parent or of the root element, for elements that have one.
 type AboveStyle = Option<Arc<ComputedValues>>;
 
+/// What the style of an element is made of besides rules.
+#[derive(Debug, Clone)]
+struct Inputs {
+    /// The style of the parent.
+    parent: AboveStyle,
+    /// That of the root element.
+    root: AboveStyle,
+    style_attribute: Option<Arc<PropertyDeclarationBlock>>,
+    hints: Option<Arc<PropertyDeclarationBlock>>,
+}
+
+impl Inputs {
+    /// Whether both have the same declarations of the element itself.
+    fn has_blocks_of(&self, other: &Self) -> bool {
+        let is_one = |a: &Option<Arc<_>>, b: &Option<Arc<_>>| match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        is_one(&self.style_attribute, &other.style_attribute) && is_one(&self.hints, &other.hints)
+    }
+
+    /// Whether both are the same, not only equal.
+    fn is(&self, other: &Self) -> bool {
+        is_one(self.parent.as_ref(), other.parent.as_ref())
+            && is_one(self.root.as_ref(), other.root.as_ref())
+            && self.has_blocks_of(other)
+    }
+}
+
 /// The rules that matched an element, of the stylist's that have the ID.
 #[derive(Debug, Clone)]
 struct Matched {
     rules_id: u64,
     rules: Arc<[u32]>,
-    /// The styles of the parent and of the root element that the style was made with, if it is
-    /// made of nothing else than these and the rules.
-    of: Option<(AboveStyle, AboveStyle)>,
+    /// What the style was made of, if it is nothing else than this and the rules.
+    of: Option<Inputs>,
 }
 
 /// The computed styles of an element.
@@ -1297,10 +1361,15 @@ impl StyleMap {
         std::mem::take(&mut self.restyled)
     }
 
-    /// The rules that match an element, if they are known and those of `rules_id`.
-    fn matched_mut(&mut self, id: u64, rules_id: u64) -> Option<&mut Matched> {
-        let matched = self.styles.get_mut(&id)?.matched.as_mut()?;
-        (matched.rules_id == rules_id).then_some(matched)
+    /// The rules that match an element, if they are known and those of `rules_id`, and its style.
+    fn matched_mut(
+        &mut self,
+        id: u64,
+        rules_id: u64,
+    ) -> Option<(&mut Matched, &Arc<ComputedValues>)> {
+        let styles = self.styles.get_mut(&id)?;
+        let matched = styles.matched.as_mut()?;
+        (matched.rules_id == rules_id).then_some((matched, &styles.primary))
     }
 
     /// Records an invalidation for an element.
@@ -1357,10 +1426,12 @@ impl StyleMap {
 /// Counters from a restyle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RestyleStats {
-    /// Elements whose rules were matched and cascaded.
+    /// Elements whose rules were cascaded.
     pub cascaded: usize,
     /// Elements that reused a cached style with identical inputs.
     pub shared: usize,
+    /// Elements that kept their style, with the custom properties that changed above them.
+    pub carried: usize,
     /// Elements left untouched.
     pub skipped: usize,
 }
@@ -1978,6 +2049,17 @@ impl Stylist {
         let quirks = self.quirks_mode == QuirksMode::Quirks;
         let mut candidates = Vec::new();
         map.candidates(element, quirks, &mut candidates);
+        Self::matching(data, element, candidates, context, containers)
+    }
+
+    /// Those of the `candidates` that match, in their order.
+    fn matching<E: StyledElement>(
+        data: &CascadeData,
+        element: &E,
+        mut candidates: Vec<u32>,
+        context: &MatchingContext<'_, E>,
+        containers: &dyn Fn(&RuleEntry) -> bool,
+    ) -> Vec<u32> {
         candidates.retain(|&index| {
             let entry = &data.entries[index as usize];
             matches_selector(&entry.selector, element, context)
@@ -2242,9 +2324,10 @@ impl Stylist {
         let memo = MatchMemo::default();
         // Styles by their cascade inputs, shared by every element of this restyle with the
         // same inputs (parent style, matched rules, style attribute, hints, rootness).
-        // Each entry keeps the parent style and the rules its key points at alive, so the
+        // Each entry keeps what its key points at alive, so the
         // addresses cannot be reused by others during the restyle.
         let mut cache: BTreeMap<SharingKey, SharingEntry> = BTreeMap::new();
+        let mut differences = Differences::default();
         // The lists of rules that matched, each once.
         let mut lists: BTreeSet<Arc<[u32]>> = BTreeSet::new();
         // Pseudo-element styles by pseudo-element, originating style and matched rules.
@@ -2430,9 +2513,13 @@ impl Stylist {
                 let has_sized_containers = containers.any() && self.has_container_rules();
                 // (Which container rules hold is in the key, but not the size of the container
                 // that lengths may be relative to.)
-                let cacheable =
-                    style_attribute.is_none() && hints.is_none() && !has_sized_containers;
-                let cached = if cacheable {
+                let of = (!has_sized_containers).then(|| Inputs {
+                    parent: parent_style.clone(),
+                    root: root_style.clone(),
+                    style_attribute: style_attribute.clone(),
+                    hints: hints.clone(),
+                });
+                let cached = of.as_ref().and_then(|of| {
                     let cached = cache.get(&key).map(|(style, ..)| style.clone());
                     // The same rules and the same styles above give the same style. (What is
                     // below sees that it is the same one.) Not when all is styled again: then what
@@ -2442,18 +2529,13 @@ impl Stylist {
                             return None;
                         }
                         let styles = map.styles.get(&id)?;
-                        let (of, before) = (parent_style.as_ref(), styles.matched.as_ref()?);
-                        let (parent, root) = before.of.as_ref()?;
+                        let before = styles.matched.as_ref()?;
                         let is_same = before.rules_id == self.rules_id
                             && before.rules == matched
-                            && is_one(parent.as_ref(), of)
-                            && is_one(root.as_ref(), root_style.as_ref());
+                            && before.of.as_ref()?.is(of);
                         is_same.then(|| Arc::clone(&styles.primary))
                     })
-                } else {
-                    None
-                };
-                let of = cacheable.then(|| (parent_style.clone(), root_style.clone()));
+                });
                 // Where the host's rules say nothing, neither here nor above, the style with
                 // them is the one without them.
                 let with_the_host = with_host.filter(|_| cached.is_none()).and_then(|styled| {
@@ -2472,8 +2554,23 @@ impl Stylist {
                             .any(|&index| self.data.entries[index as usize].is_host);
                     is_same.then(|| above(Some(id)).cloned()).flatten()
                 });
+                let carried = (!full && cached.is_none() && with_the_host.is_none())
+                    .then(|| {
+                        let inputs = of.as_ref()?;
+                        let with_host = with_host.is_none();
+                        let had = map.styles.get(&id)?;
+                        self.carried(had, &matched, with_host, inputs, &mut differences)
+                    })
+                    .flatten();
                 let mut primary = if let Some(style) = cached.or(with_the_host) {
                     stats.shared += 1;
+                    style
+                } else if let Some(style) = carried {
+                    stats.carried += 1;
+                    let style = Arc::new(style);
+                    if let Some(of) = of.clone().filter(|_| cache.len() < SHARING_CACHE_LIMIT) {
+                        cache.insert(key, (style.clone(), of, Arc::clone(&matched)));
+                    }
                     style
                 } else {
                     stats.cascaded += 1;
@@ -2484,7 +2581,7 @@ impl Stylist {
                         hints.as_ref(),
                     );
                     let container = Self::nearest_container_size(&element, map, containers);
-                    let style = Arc::new(cascade(
+                    let mut style = cascade(
                         &declarations,
                         &self.inputs(
                             parent_style.as_deref(),
@@ -2493,26 +2590,44 @@ impl Stylist {
                             false,
                             container,
                         ),
-                    ));
-                    if cacheable && cache.len() < SHARING_CACHE_LIMIT {
-                        cache.insert(key, (style.clone(), parent_style, Arc::clone(&matched)));
+                    );
+                    if let Some(had) = old.as_ref().filter(|_| !full) {
+                        share_parts(&mut style, had);
+                    }
+                    let style = Arc::new(style);
+                    if let Some(of) = of.clone().filter(|_| cache.len() < SHARING_CACHE_LIMIT) {
+                        cache.insert(key, (style.clone(), of, Arc::clone(&matched)));
                     }
                     style
                 };
                 let mut pseudos = BTreeMap::new();
-                let pseudo_rules = with_host.is_none().then_some(&self.data.pseudo_rules);
-                for (pseudo, pseudo_map) in pseudo_rules.into_iter().flatten() {
-                    if pseudo_map.is_empty() || !pseudo_applies(pseudo, &element, &primary) {
-                        continue;
-                    }
-                    let matched = self.matched_entries(&element, pseudo_map, &context, &|_| true);
+                let mut candidates = Vec::new();
+                if with_host.is_none() {
+                    let quirks = self.quirks_mode == QuirksMode::Quirks;
+                    let rules = &self.data.any_pseudo_rules;
+                    rules.candidates(&element, quirks, &mut candidates);
+                }
+                let pseudo_kinds = (!candidates.is_empty()).then(|| self.data.pseudo_rules.keys());
+                for pseudo in pseudo_kinds.into_iter().flatten() {
+                    let entry = |index: &u32| &self.data.entries[*index as usize];
+                    let its = |index: &&u32| {
+                        entry(index).selector.pseudo_element.as_ref() == Some(pseudo)
+                    };
                     // `::before` / `::after` without a `content` declaration compute to
                     // `content: normal` and generate nothing: skip their cascade.
-                    if matches!(pseudo, PseudoElement::Before | PseudoElement::After)
-                        && !matched
-                            .iter()
-                            .any(|&index| self.data.entries[index as usize].sets_content)
+                    let has_content = |rules: &[u32]| {
+                        !matches!(pseudo, PseudoElement::Before | PseudoElement::After)
+                            || rules.iter().any(|index| entry(index).sets_content)
+                    };
+                    let among: Vec<u32> = candidates.iter().filter(its).copied().collect();
+                    if among.is_empty()
+                        || !has_content(&among)
+                        || !pseudo_applies(pseudo, &element, &primary)
                     {
+                        continue;
+                    }
+                    let matched = Self::matching(&self.data, &element, among, &context, &|_| true);
+                    if !has_content(&matched) {
                         continue;
                     }
                     let pseudo_key = (pseudo.clone(), Arc::as_ptr(&primary) as usize, matched);

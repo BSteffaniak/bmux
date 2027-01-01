@@ -115,6 +115,16 @@ impl CustomProperties {
         self.shared.iter().filter(is_kept).chain(changed)
     }
 
+    /// What is shared with others.
+    pub(crate) const fn shared(&self) -> &Arc<NameMap<Arc<CustomValue>>> {
+        &self.shared
+    }
+
+    /// The names that are not as in [`Self::shared`].
+    pub(crate) fn changed(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.changed.iter().map(|(name, _)| name)
+    }
+
     /// How many are there.
     fn len(&self) -> usize {
         let was = |name: &str| self.shared.contains(name);
@@ -400,7 +410,12 @@ pub fn compute_custom_properties(
     let is_kept =
         |name: &Arc<str>, rule: &Arc<PropertyRule>| rule.inherits || parent.get(name).is_none();
     let is_inherited = registered.iter().all(|(name, rule)| is_kept(name, rule));
-    if declarations.is_empty() && is_inherited {
+    // (Sheets set properties to what they are for every element: it keeps those of its parent.)
+    if is_inherited
+        && declarations
+            .iter()
+            .all(|(name, value)| changes_nothing(name, value, parent))
+    {
         return parent.clone();
     }
     let mut map: CustomProperties = (**parent).clone();
@@ -442,6 +457,26 @@ pub fn compute_custom_properties(
     }
     map.settle();
     Arc::new(map)
+}
+
+/// Whether an element whose custom properties are `known` without the declaration has the same
+/// with it.
+#[must_use]
+pub fn changes_nothing(
+    name: &str,
+    value: &CustomDeclarationValue,
+    known: &CustomProperties,
+) -> bool {
+    match value {
+        CustomDeclarationValue::Value(value) => {
+            !value.has_references
+                && known
+                    .get(name)
+                    .is_some_and(|known| Arc::ptr_eq(known, value) || known == value)
+        }
+        CustomDeclarationValue::CssWide(CssWideKeyword::Initial) => known.get(name).is_none(),
+        CustomDeclarationValue::CssWide(_) => false,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

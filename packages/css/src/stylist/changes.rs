@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::{
-    CascadeData, Collector, RestyleHint, RuleMap, StyleMap, StyledElement, Stylist, push_hashes,
+    CascadeData, Collector, Inputs, RestyleHint, RuleMap, StyleMap, StyledElement, Stylist,
+    push_hashes,
 };
+use crate::cascade::change_nothing;
 use crate::properties::custom::{CustomDeclarationValue, mentions};
 use crate::properties::{PropertyDeclaration, PropertyDeclarationBlock};
 use crate::selectors::{BloomFilter, MatchMemo, MatchingContext, QuirksMode, matches_selector};
@@ -101,6 +103,9 @@ impl Stylist {
     ) -> Vec<u64> {
         let reached = self.elements_reached(root, changed);
         let mut lists: BTreeSet<Arc<[u32]>> = BTreeSet::new();
+        // Whether rules that came change a style, by its address and that of the one above. (None
+        // goes meanwhile.)
+        let mut changing: BTreeMap<(usize, usize, &[u32]), bool> = BTreeMap::new();
         for (id, came) in &reached {
             let Some(first) = changed.first else {
                 map.invalidate(*id, RestyleHint::SELF);
@@ -108,9 +113,22 @@ impl Stylist {
             };
             // What matched before still does: only what came is added to it.
             map.invalidate(*id, RestyleHint::STYLE);
-            let Some(matched) = map.matched_mut(*id, self.rules_id) else {
+            let Some((matched, style)) = map.matched_mut(*id, self.rules_id) else {
                 continue;
             };
+            // (What its style attribute refers to can have got another initial value.)
+            let refers = |of: &Inputs| {
+                of.style_attribute
+                    .as_ref()
+                    .is_some_and(|block| block_mentions(block, &changed.registered))
+            };
+            if !changed.registered.is_empty() && matched.of.as_ref().is_some_and(refers) {
+                matched.of = None;
+            }
+            if came.is_empty() {
+                // They are for its pseudo-elements.
+                continue;
+            }
             let is_simple =
                 |&index: &u32| changed.data.entries[index as usize].containers.is_none();
             if !came.iter().all(is_simple) {
@@ -121,7 +139,30 @@ impl Stylist {
             rules.extend(came.iter().map(|index| first + index));
             rules.sort_unstable_by_key(|&index| self.data.entries[index as usize].order);
             rules.dedup();
-            matched.of = None;
+            // Sheets often say again what others did, for every element.
+            if let Some(Inputs { parent, root, .. }) = &matched.of {
+                let above = parent
+                    .as_ref()
+                    .map_or(0, |parent| Arc::as_ptr(parent) as usize);
+                let key = (Arc::as_ptr(style) as usize, above, came.as_slice());
+                let is_changed = *changing.entry(key).or_insert_with(|| {
+                    let inputs = self.inputs(
+                        parent.as_deref(),
+                        root.as_deref(),
+                        parent.is_none(),
+                        false,
+                        None,
+                    );
+                    let declarations = came
+                        .iter()
+                        .flat_map(|&index| changed.data.entries[index as usize].declarations.iter())
+                        .map(|(declaration, _)| declaration);
+                    !change_nothing(declarations, style, &inputs)
+                });
+                if is_changed {
+                    matched.of = None;
+                }
+            }
             matched.rules = lists.get(rules.as_slice()).cloned().unwrap_or_else(|| {
                 let list: Arc<[u32]> = rules.into();
                 lists.insert(Arc::clone(&list));

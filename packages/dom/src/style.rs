@@ -424,6 +424,24 @@ impl StyledElement for ElementRef<'_> {
     }
 }
 
+/// States that take a look at the values of controls.
+const VALIDITY: ElementState = ElementState(
+    ElementState::VALID.0
+        | ElementState::INVALID.0
+        | ElementState::USER_VALID.0
+        | ElementState::USER_INVALID.0,
+);
+
+/// States that are noted at the element. (What hovers is asked of most.)
+const NOTED: ElementState = ElementState(
+    ElementState::HOVER.0
+        | ElementState::ACTIVE.0
+        | ElementState::FOCUS.0
+        | ElementState::FOCUS_WITHIN.0
+        | ElementState::FOCUS_VISIBLE.0
+        | ElementState::DEFINED.0,
+);
+
 impl Dom {
     /// The element `id` as a `bmux_css` element.
     #[must_use]
@@ -454,12 +472,6 @@ impl Dom {
     /// Those of the `wanted` states that an element has (and maybe others): what takes a walk
     /// over the document is found only if it is wanted.
     fn state_among(&self, element: NodeId, wanted: ElementState) -> ElementState {
-        const VALIDITY: ElementState = ElementState(
-            ElementState::VALID.0
-                | ElementState::INVALID.0
-                | ElementState::USER_VALID.0
-                | ElementState::USER_INVALID.0,
-        );
         let wants = |flags: ElementState| wanted.0 & flags.0 != 0;
         let Some(data) = self.element_data(element) else {
             return ElementState::EMPTY;
@@ -468,6 +480,9 @@ impl Dom {
         let mut add = |flag: ElementState| state |= flag.0;
         if data.defined {
             add(ElementState::DEFINED);
+        }
+        if NOTED.contains(wanted) {
+            return ElementState(state);
         }
         if data.name.ns != Ns::Html {
             add(ElementState::READ_ONLY);
@@ -485,10 +500,13 @@ impl Dom {
                 add(ElementState::ENABLED);
             }
         }
-        if self.is_read_write(element) {
-            add(ElementState::READ_WRITE);
-        } else {
-            add(ElementState::READ_ONLY);
+        // (It may depend on all that the element is in.)
+        if wants(ElementState::READ_WRITE.union(ElementState::READ_ONLY)) {
+            add(if self.is_read_write(element) {
+                ElementState::READ_WRITE
+            } else {
+                ElementState::READ_ONLY
+            });
         }
         match local {
             "input" => {

@@ -707,6 +707,15 @@ fn a_change_of_sheets_restyles_as_much_as_it_has_to() {
         "@layer one, two; @layer two { p { margin-left: 2px } em { height: 2px } }",
         "@layer two.deep, one; @layer one { p { margin-left: 1px } em { height: 1px } }",
         "@layer three { p { margin-left: 3px } .x { height: 3px } } @layer one.deep { em { height: 5px } }",
+        "html { --b: 5px; --c: var(--a) }",
+        "html { --b: 6px; --d: 1px } .z { --b: 2px } #e { padding-right: var(--none, var(--b)) }",
+        "body { --c: 3px } span { padding-right: var(--c, 1px) } #a { border-top-color: inherit }",
+        "*, *::before { --w: initial; box-sizing: border-box } p { border-top-style: solid }",
+        "* { box-sizing: border-box; --w: 1px } #a, #s { --w: var(--b) } em { width: var(--w) }",
+        "* { margin: 0; padding-top: 0; border-top-width: 2px } div { overflow-x: hidden }",
+        "#p, .z { margin-left: 2px; float: left } .y { position: absolute } * { overflow-y: auto }",
+        "* { display: block; padding-top: 1em } .x { padding-top: revert-layer; float: none }",
+        "html { --d: 2px; display: flex } body { --b: 5px; display: flex } p { display: inherit }",
     ];
     let tree = Tree::parse(DOC);
     let common = sheet(COMMON, Origin::Author);
@@ -720,7 +729,8 @@ fn a_change_of_sheets_restyles_as_much_as_it_has_to() {
     let mut s = Stylist::new(Device::with_viewport(800.0, 600.0));
     let mut map = StyleMap::new();
     let mut kinds = [0; 3];
-    for step in 0..1200 {
+    let mut carried = 0;
+    for step in 0..2000 {
         match next(4) {
             0 if !current.is_empty() => {
                 current.remove(next(current.len()));
@@ -755,7 +765,7 @@ fn a_change_of_sheets_restyles_as_much_as_it_has_to() {
                 map.invalidate_all();
             }
         }
-        s.restyle(&tree.node(0), &mut map, &NoContainers);
+        carried += s.restyle(&tree.node(0), &mut map, &NoContainers).carried;
         let mut fresh = Stylist::new(Device::with_viewport(800.0, 600.0));
         fresh.set_stylesheets(all);
         let mut expected = StyleMap::new();
@@ -767,6 +777,68 @@ fn a_change_of_sheets_restyles_as_much_as_it_has_to() {
         }
     }
     assert!(kinds.iter().all(|&kind| kind > 40), "{kinds:?}");
+    assert!(carried > 20, "{carried}");
+}
+
+/// Elements that only inherit the custom properties that changed are not cascaded again.
+#[test]
+fn custom_properties_that_nothing_refers_to_change_no_style() {
+    let tree = Tree::parse(DOC);
+    let first = sheet(
+        "html { --a: 1px } p { padding-top: var(--a) } .z { color: red } em { --own: 1 }",
+        Origin::Author,
+    );
+    let late = sheet(
+        "html { --b: 2px } #s { padding-top: var(--b) }",
+        Origin::Author,
+    );
+    let mut s = Stylist::without_user_agent_sheet(Device::with_viewport(800.0, 600.0));
+    s.set_stylesheets(vec![first.clone()]);
+    let mut map = StyleMap::new();
+    let root = tree.node(0);
+    s.restyle(&root, &mut map, &NoContainers);
+    let SheetsChange::Rules(rules) = s.replace_stylesheets(vec![first, late]) else {
+        panic!("only some elements are reached");
+    };
+    s.invalidate_reached(&root, &rules, &mut map);
+    let stats = s.restyle(&root, &mut map, &NoContainers);
+    // (The root element and `#s` are.)
+    assert_eq!((stats.cascaded, stats.carried), (2, 5), "{stats:?}");
+    let style = |id: &str| map.primary(tree.by_id(id).index as u64).unwrap();
+    for id in ["body", "a", "p", "b", "e", "s"] {
+        assert!(style(id).custom.get("--b").is_some(), "{id}");
+    }
+    assert_eq!(style("e").custom.get("--own").unwrap().to_css(), "1");
+    assert!(Arc::ptr_eq(&style("a").inherited, &style("root").inherited));
+}
+
+/// Sheets that say again what another did, for every element, change no style.
+#[test]
+fn a_sheet_that_says_what_is_so_changes_nothing() {
+    let tree = Tree::parse(DOC);
+    let first = sheet(
+        "* { box-sizing: border-box } .x { padding-top: 1em } p { padding-top: 2px }",
+        Origin::Author,
+    );
+    let late = sheet(
+        "*, ::before { box-sizing: border-box; --tw-x: initial } .x { padding-top: 16px }
+         #e { padding-top: 0 } #p { padding-top: 3px }",
+        Origin::Author,
+    );
+    let mut s = Stylist::without_user_agent_sheet(Device::with_viewport(800.0, 600.0));
+    s.set_stylesheets(vec![first.clone()]);
+    let mut map = StyleMap::new();
+    let root = tree.node(0);
+    s.restyle(&root, &mut map, &NoContainers);
+    let SheetsChange::Rules(rules) = s.replace_stylesheets(vec![first, late]) else {
+        panic!("it has rules for elements");
+    };
+    s.invalidate_reached(&root, &rules, &mut map);
+    let stats = s.restyle(&root, &mut map, &NoContainers);
+    // (`#p` is another.)
+    assert_eq!(stats.cascaded, 1, "{stats:?}");
+    let p = map.primary(tree.by_id("p").index as u64).unwrap();
+    assert_eq!(*p.padding_top(), ComputedLengthPercentage::Length(3.0));
 }
 
 /// Styles that know which rules matched, with and without a host's sheet, are those that

@@ -8,7 +8,8 @@ use std::sync::Arc;
 use crate::media::{ColorScheme, Device};
 use crate::names::NameMap;
 use crate::properties::custom::{
-    CustomDeclarationValue, Registered, WithInitial, compute_custom_properties, substitute,
+    CustomDeclarationValue, CustomProperties, Registered, WithInitial, changes_nothing,
+    compute_custom_properties, substitute,
 };
 use crate::properties::declaration::{PropertyDeclarationBlock, parse_substituted};
 use crate::properties::keywords::{BorderStyle, Direction, Float, Overflow, Position, WritingMode};
@@ -19,7 +20,7 @@ use crate::properties::longhands::{
 use crate::properties::values::{Display, FontFamily, FontFamilyList, FontStyle, GenericFamily};
 use crate::properties::{
     ComputeContext, ComputedValues, CssWideKeyword, InheritedValues, LonghandId,
-    PropertyDeclaration,
+    PropertyDeclaration, ResetValues,
 };
 use crate::stylesheet::Origin;
 use crate::values::color::AbsoluteColor;
@@ -261,21 +262,10 @@ fn metrics_for(
     metrics
 }
 
-/// Runs the cascade for one element. `declarations` must be sorted by ascending
-/// [`ApplicableDeclaration::sort_key`].
-#[must_use]
-#[allow(clippy::too_many_lines)]
-// The cascade is one ordered algorithm; splitting it would scatter its invariants.
-pub fn cascade(
+/// The declarations of custom properties that win, and those of `writing-mode` and `direction`.
+fn first_winners(
     declarations: &[ApplicableDeclaration],
-    inputs: &CascadeInputs<'_>,
-) -> ComputedValues {
-    let device = inputs.device;
-    let default_font_size = crate::properties::f64_to_f32(device.default_font_size);
-    let initial = ComputedValues::initial(default_font_size);
-    let parent = inputs.parent.unwrap_or(&initial);
-
-    // Pass 1: custom properties, writing-mode and direction.
+) -> (Vec<(Arc<str>, &CustomDeclarationValue)>, [Slot<'_>; 2]) {
     let mut custom_slots: NameMap<Slot<'_>> = NameMap::default();
     let mut early_slots = [Slot::default(); 2];
     for (declaration, entry) in descending(declarations) {
@@ -294,13 +284,112 @@ pub fn cascade(
             },
         }
     }
-    let custom_winners: Vec<(Arc<str>, &CustomDeclarationValue)> = custom_slots
+    let custom_winners = custom_slots
         .iter()
         .filter_map(|(name, slot)| match slot.winner {
             Some(PropertyDeclaration::Custom(_, value)) => Some((name.clone(), value)),
             _ => None,
         })
         .collect();
+    (custom_winners, early_slots)
+}
+
+/// The custom properties of an element, as [`cascade`] gives them.
+pub(crate) fn cascade_custom(
+    declarations: &[ApplicableDeclaration],
+    parent: &Arc<CustomProperties>,
+    registered: &Registered,
+) -> Arc<CustomProperties> {
+    compute_custom_properties(parent, &first_winners(declarations).0, registered)
+}
+
+/// Whether an element that has `style` without `declarations` has it with them too, whatever
+/// their place among its others is: what each says is what is there, if it wins or not.
+/// (`false` also when that is not easily told.) `inputs` are those that `style` was made with.
+pub(crate) fn change_nothing<'d>(
+    declarations: impl Iterator<Item = &'d PropertyDeclaration>,
+    style: &ComputedValues,
+    inputs: &CascadeInputs<'_>,
+) -> bool {
+    if style.inherits_reset {
+        return false;
+    }
+    let size = crate::properties::f64_to_f32(inputs.device.default_font_size);
+    let initial = inputs
+        .parent
+        .is_none()
+        .then(|| ComputedValues::initial(size));
+    let Some(parent) = inputs.parent.or(initial.as_ref()) else {
+        return false;
+    };
+    let (writing_mode, direction) = (style.inherited.writing_mode, style.inherited.direction);
+    let mut scratch: Option<(ComputeContext<'_>, ResetValues)> = None;
+    for declaration in declarations {
+        let physical = match declaration {
+            PropertyDeclaration::Custom(name, value) => {
+                if changes_nothing(name, value, &style.custom) {
+                    continue;
+                }
+                return false;
+            }
+            PropertyDeclaration::WithVariables(..) => return false,
+            other => other.clone().to_physical(writing_mode, direction),
+        };
+        let Some(id) = physical.id().filter(|id| !id.is_inherited()) else {
+            return false;
+        };
+        let (cx, reset) = scratch.get_or_insert_with(|| {
+            let font = metrics_for(&style.inherited, inputs.font_metrics);
+            let root_font = inputs.root.map_or_else(
+                || FontMetrics::approximate(inputs.device.default_font_size),
+                |root| metrics_for(&root.inherited, inputs.font_metrics),
+            );
+            let cx = ComputeContext {
+                device: inputs.device,
+                length: LengthContext {
+                    font,
+                    root_font,
+                    viewport_width: inputs.device.viewport_width,
+                    viewport_height: inputs.device.viewport_height,
+                    vertical: writing_mode.is_vertical(),
+                    container: inputs.container,
+                },
+                current_color: style.inherited.color,
+                dark: used_dark_scheme(&style.inherited, inputs.device),
+                is_root: inputs.is_root,
+            };
+            (cx, (*style.reset).clone())
+        });
+        match &physical {
+            PropertyDeclaration::CssWide(_, CssWideKeyword::Initial | CssWideKeyword::Unset) => {
+                initial_reset(id, reset);
+            }
+            PropertyDeclaration::CssWide(..) => return false,
+            value => apply_reset(value, reset, cx, &parent.inherited),
+        }
+        if *reset != *style.reset {
+            return false;
+        }
+    }
+    true
+}
+
+/// Runs the cascade for one element. `declarations` must be sorted by ascending
+/// [`ApplicableDeclaration::sort_key`].
+#[must_use]
+#[allow(clippy::too_many_lines)]
+// The cascade is one ordered algorithm; splitting it would scatter its invariants.
+pub fn cascade(
+    declarations: &[ApplicableDeclaration],
+    inputs: &CascadeInputs<'_>,
+) -> ComputedValues {
+    let device = inputs.device;
+    let default_font_size = crate::properties::f64_to_f32(device.default_font_size);
+    let initial = ComputedValues::initial(default_font_size);
+    let parent = inputs.parent.unwrap_or(&initial);
+
+    // Pass 1: custom properties, writing-mode and direction.
+    let (custom_winners, early_slots) = first_winners(declarations);
     let custom = compute_custom_properties(&parent.custom, &custom_winners, inputs.registered);
 
     // Resolves `var()` in a winning declaration; `None` means "unset" (invalid at

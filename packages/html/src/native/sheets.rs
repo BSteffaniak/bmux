@@ -198,6 +198,11 @@ pub fn is_viewport_dependent(text: &str) -> bool {
     .any(|needle| text.contains(needle))
 }
 
+/// Held by tests that fill what the process shares or look for what they put there: they run at
+/// the same time otherwise.
+#[cfg(test)]
+pub static ALONE: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +230,7 @@ mod tests {
 
     #[test]
     fn sheets_are_shared_by_text_and_not_without_end() {
+        let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
         let sheet = |at: usize| format!("p{{color:red}}/*{at}{}*/", "x".repeat(1024 * 1024));
         parse_ahead(&sheet(0));
         let first = parsed(&sheet(0), None);
