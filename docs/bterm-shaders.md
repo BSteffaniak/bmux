@@ -308,11 +308,11 @@ adds noise, flicker and what shakes.
 
 These keys of a `[[pass]]` say more about when and where it draws:
 
-| Key         | Meaning                                                                                      |
-| ----------- | -------------------------------------------------------------------------------------------- |
-| `warped`    | It reads what `fx_warp` has at a pixel, not the pixel itself; `reach` counts from there      |
+| Key         | Meaning                                                                                     |
+| ----------- | ------------------------------------------------------------------------------------------- |
+| `warped`    | It reads what `fx_warp` has at a pixel, not the pixel itself; `reach` counts from there     |
 | `settle_ms` | For a pass that writes feedback: how long after its last new input its result still changes |
-| `every_ms`  | For a pass that writes feedback: it runs at most this often, for averages over a long time   |
+| `every_ms`  | For a pass that writes feedback: it runs at most this often, for averages over a long time  |
 
 Without `settle_ms`, a pass that writes feedback is drawn in every frame that moves, and so is
 whatever reads it. With it, the pass rests once it has settled, and `reach` limits it to the parts
