@@ -689,42 +689,8 @@ impl Default for ConfigPaths {
 #[cfg(test)]
 mod tests {
     use super::{ConfigPaths, resolve_first_existing, stable_fnv1a64};
-    use std::ffi::OsString;
+    use crate::test_environment::{EnvVarGuard, env_lock};
     use std::path::PathBuf;
-
-    fn env_lock() -> &'static std::sync::Mutex<()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
-    }
-
-    struct EnvVarGuard {
-        key: &'static str,
-        previous: Option<OsString>,
-    }
-
-    impl EnvVarGuard {
-        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var_os(key);
-            unsafe { std::env::set_var(key, value) };
-            Self { key, previous }
-        }
-
-        fn unset(key: &'static str) -> Self {
-            let previous = std::env::var_os(key);
-            unsafe { std::env::remove_var(key) };
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            if let Some(previous) = self.previous.as_ref() {
-                unsafe { std::env::set_var(self.key, previous) };
-            } else {
-                unsafe { std::env::remove_var(self.key) };
-            }
-        }
-    }
 
     /// Build a `ConfigPaths` with a custom candidate chain for testing.
     fn paths_with_candidates(candidates: Vec<PathBuf>) -> ConfigPaths {
@@ -741,11 +707,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn runtime_default_is_user_scoped_and_xdg_is_unchanged() {
+        #[cfg(feature = "simulator")]
+        let uid = switchy_fs::sync::current_uid().unwrap();
         // SAFETY: geteuid has no preconditions.
+        #[cfg(not(feature = "simulator"))]
         let uid = unsafe { libc::geteuid() };
         assert_eq!(
             super::default_runtime_root(None),
-            std::env::temp_dir().join(format!("bmux-{uid}"))
+            switchy_env::temp_dir().join(format!("bmux-{uid}"))
         );
         assert_eq!(
             super::default_runtime_root(Some(std::ffi::OsStr::new("/run/user/123"))),
@@ -760,8 +729,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn runtime_creation_and_managed_legacy_migration() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let root = std::env::temp_dir().join(format!(
+        let root = switchy_env::temp_dir().join(format!(
             "bmux-config-runtime-mode-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -773,46 +741,59 @@ mod tests {
         let mut paths = ConfigPaths::new(root.clone(), runtime.clone(), root.clone(), root.clone());
         paths.ensure_runtime_dir().unwrap();
         assert_eq!(
-            std::fs::metadata(&runtime).unwrap().permissions().mode() & 0o777,
+            switchy_fs::sync::metadata(&runtime)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o700
         );
-        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+        switchy_fs::sync::set_permissions(&runtime, switchy_fs::Permissions::from_mode(0o755))
+            .unwrap();
         assert!(
             paths.ensure_runtime_dir().is_err(),
             "custom roots must not migrate"
         );
         assert_eq!(
-            std::fs::metadata(&runtime).unwrap().permissions().mode() & 0o777,
+            switchy_fs::sync::metadata(&runtime)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o755
         );
         paths.managed_runtime_dir = Some(runtime.clone());
-        std::fs::write(runtime.join("retained-state"), b"unchanged").unwrap();
+        switchy_fs::sync::write(runtime.join("retained-state"), b"unchanged").unwrap();
         paths.ensure_runtime_dir().unwrap();
         paths.ensure_runtime_dir().unwrap();
         assert_eq!(
-            std::fs::metadata(&runtime).unwrap().permissions().mode() & 0o777,
+            switchy_fs::sync::metadata(&runtime)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o700
         );
         assert_eq!(
-            std::fs::read(runtime.join("retained-state")).unwrap(),
+            switchy_fs::sync::read(runtime.join("retained-state")).unwrap(),
             b"unchanged"
         );
         let replacement = root.join("replacement");
         paths.runtime_dir = replacement.clone();
         paths.ensure_runtime_dir().unwrap();
-        std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o755)).unwrap();
+        switchy_fs::sync::set_permissions(&replacement, switchy_fs::Permissions::from_mode(0o755))
+            .unwrap();
         assert!(
             paths.ensure_runtime_dir().is_err(),
             "public path mutation cannot transfer migration authority"
         );
-        std::fs::remove_dir_all(root).unwrap();
+        switchy_fs::sync::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn local_runtime_preparation_preserves_shared_ancestor_and_private_child() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let root = std::env::temp_dir().join(format!(
+        let root = switchy_env::temp_dir().join(format!(
             "bmux-shared-runtime-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -820,20 +801,30 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir(&root).unwrap();
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o777)).unwrap();
+        switchy_fs::sync::create_dir_all(&root).unwrap();
+        switchy_fs::sync::set_permissions(&root, switchy_fs::Permissions::from_mode(0o777))
+            .unwrap();
         let runtime = root.join("runtime");
         let mut paths = ConfigPaths::new(root.clone(), runtime.clone(), root.clone(), root.clone());
         paths.ensure_runtime_dir().unwrap();
-        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+        switchy_fs::sync::set_permissions(&runtime, switchy_fs::Permissions::from_mode(0o755))
+            .unwrap();
         paths.managed_runtime_dir = Some(runtime.clone());
         paths.ensure_runtime_dir().unwrap();
         assert_eq!(
-            std::fs::metadata(&runtime).unwrap().permissions().mode() & 0o777,
+            switchy_fs::sync::metadata(&runtime)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o700
         );
         assert_eq!(
-            std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            switchy_fs::sync::metadata(&root)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o777
         );
         assert!(!ConfigPaths::local_ipc_policy().trusted_ancestors);
@@ -841,7 +832,7 @@ mod tests {
             ConfigPaths::local_ipc_policy().peer,
             bmux_ipc::transport::IdentityPolicy::EffectiveUser
         );
-        std::fs::remove_dir_all(root).unwrap();
+        switchy_fs::sync::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -962,109 +953,109 @@ mod tests {
 
     #[test]
     fn resolve_first_existing_returns_primary_when_none_exist() {
-        let tmp = std::env::temp_dir().join("bmux_test_resolve_first_existing");
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = switchy_env::temp_dir().join("bmux_test_resolve_first_existing");
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
         let primary = tmp.join("primary");
         let fallback = tmp.join("fallback");
 
         let result = resolve_first_existing(&[primary.clone(), fallback]);
         assert_eq!(result, primary);
 
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
     }
 
     #[test]
     fn resolve_first_existing_returns_fallback_when_primary_absent() {
-        let tmp = std::env::temp_dir().join("bmux_test_resolve_fallback");
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = switchy_env::temp_dir().join("bmux_test_resolve_fallback");
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
         let primary = tmp.join("primary");
         let fallback = tmp.join("fallback");
 
-        std::fs::create_dir_all(&fallback).unwrap();
+        switchy_fs::sync::create_dir_all(&fallback).unwrap();
         let result = resolve_first_existing(&[primary, fallback.clone()]);
         assert_eq!(result, fallback);
 
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
     }
 
     #[test]
     fn resolve_first_existing_prefers_primary_when_both_exist() {
-        let tmp = std::env::temp_dir().join("bmux_test_resolve_both");
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = switchy_env::temp_dir().join("bmux_test_resolve_both");
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
         let primary = tmp.join("primary");
         let fallback = tmp.join("fallback");
 
-        std::fs::create_dir_all(&primary).unwrap();
-        std::fs::create_dir_all(&fallback).unwrap();
+        switchy_fs::sync::create_dir_all(&primary).unwrap();
+        switchy_fs::sync::create_dir_all(&fallback).unwrap();
         let result = resolve_first_existing(&[primary.clone(), fallback]);
         assert_eq!(result, primary);
 
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
     }
 
     // -- ConfigPaths::resolve (file-level candidate chain) --
 
     #[test]
     fn resolve_returns_primary_path_when_no_candidate_has_file() {
-        let tmp = std::env::temp_dir().join("bmux_test_resolve_none");
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = switchy_env::temp_dir().join("bmux_test_resolve_none");
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
         let primary = tmp.join("primary");
         let fallback = tmp.join("fallback");
 
-        std::fs::create_dir_all(&primary).unwrap();
-        std::fs::create_dir_all(&fallback).unwrap();
+        switchy_fs::sync::create_dir_all(&primary).unwrap();
+        switchy_fs::sync::create_dir_all(&fallback).unwrap();
 
         let paths = paths_with_candidates(vec![primary.clone(), fallback]);
         assert_eq!(paths.resolve("bmux.toml"), primary.join("bmux.toml"));
 
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
     }
 
     #[test]
     fn resolve_finds_file_in_fallback_when_primary_lacks_it() {
-        let tmp = std::env::temp_dir().join("bmux_test_resolve_fallback_file");
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = switchy_env::temp_dir().join("bmux_test_resolve_fallback_file");
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
         let primary = tmp.join("primary");
         let fallback = tmp.join("fallback");
 
-        std::fs::create_dir_all(&primary).unwrap();
-        std::fs::create_dir_all(&fallback).unwrap();
-        std::fs::write(fallback.join("bmux.toml"), "# fallback").unwrap();
+        switchy_fs::sync::create_dir_all(&primary).unwrap();
+        switchy_fs::sync::create_dir_all(&fallback).unwrap();
+        switchy_fs::sync::write(fallback.join("bmux.toml"), "# fallback").unwrap();
 
         let paths = paths_with_candidates(vec![primary, fallback.clone()]);
         assert_eq!(paths.resolve("bmux.toml"), fallback.join("bmux.toml"));
 
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
     }
 
     #[test]
     fn resolve_prefers_primary_when_both_have_file() {
-        let tmp = std::env::temp_dir().join("bmux_test_resolve_primary_file");
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = switchy_env::temp_dir().join("bmux_test_resolve_primary_file");
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
         let primary = tmp.join("primary");
         let fallback = tmp.join("fallback");
 
-        std::fs::create_dir_all(&primary).unwrap();
-        std::fs::create_dir_all(&fallback).unwrap();
-        std::fs::write(primary.join("bmux.toml"), "# primary").unwrap();
-        std::fs::write(fallback.join("bmux.toml"), "# fallback").unwrap();
+        switchy_fs::sync::create_dir_all(&primary).unwrap();
+        switchy_fs::sync::create_dir_all(&fallback).unwrap();
+        switchy_fs::sync::write(primary.join("bmux.toml"), "# primary").unwrap();
+        switchy_fs::sync::write(fallback.join("bmux.toml"), "# fallback").unwrap();
 
         let paths = paths_with_candidates(vec![primary.clone(), fallback]);
         assert_eq!(paths.resolve("bmux.toml"), primary.join("bmux.toml"));
 
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
     }
 
     #[test]
     fn resolve_works_for_nested_paths() {
-        let tmp = std::env::temp_dir().join("bmux_test_resolve_nested");
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = switchy_env::temp_dir().join("bmux_test_resolve_nested");
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
         let primary = tmp.join("primary");
         let fallback = tmp.join("fallback");
 
-        std::fs::create_dir_all(primary.join("profiles")).unwrap();
-        std::fs::create_dir_all(fallback.join("profiles")).unwrap();
-        std::fs::write(fallback.join("profiles").join("dev.toml"), "name='dev'").unwrap();
+        switchy_fs::sync::create_dir_all(primary.join("profiles")).unwrap();
+        switchy_fs::sync::create_dir_all(fallback.join("profiles")).unwrap();
+        switchy_fs::sync::write(fallback.join("profiles").join("dev.toml"), "name='dev'").unwrap();
 
         let paths = paths_with_candidates(vec![primary.clone(), fallback.clone()]);
         assert_eq!(
@@ -1073,30 +1064,30 @@ mod tests {
         );
 
         // Now also create in primary; primary should win.
-        std::fs::write(primary.join("profiles").join("dev.toml"), "name='dev'").unwrap();
+        switchy_fs::sync::write(primary.join("profiles").join("dev.toml"), "name='dev'").unwrap();
         assert_eq!(
             paths.resolve("profiles/dev.toml"),
             primary.join("profiles").join("dev.toml")
         );
 
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
     }
 
     #[test]
     fn config_file_uses_resolve() {
-        let tmp = std::env::temp_dir().join("bmux_test_config_file_resolve");
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = switchy_env::temp_dir().join("bmux_test_config_file_resolve");
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
         let primary = tmp.join("primary");
         let fallback = tmp.join("fallback");
 
-        std::fs::create_dir_all(&primary).unwrap();
-        std::fs::create_dir_all(&fallback).unwrap();
-        std::fs::write(fallback.join("bmux.toml"), "# config").unwrap();
+        switchy_fs::sync::create_dir_all(&primary).unwrap();
+        switchy_fs::sync::create_dir_all(&fallback).unwrap();
+        switchy_fs::sync::write(fallback.join("bmux.toml"), "# config").unwrap();
 
         let paths = paths_with_candidates(vec![primary, fallback.clone()]);
         assert_eq!(paths.config_file(), fallback.join("bmux.toml"));
 
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = switchy_fs::sync::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1224,20 +1215,36 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn config_dir_candidates_includes_xdg_fallback_on_macos() {
-        let paths = ConfigPaths::default();
-        let candidates = paths.config_dir_candidates();
-        assert!(
-            candidates.len() >= 2,
-            "macOS should have at least 2 candidates (native + XDG), got {candidates:?}"
-        );
-        let xdg = switchy::fs::directories::home_dir()
-            .unwrap()
-            .join(".config")
-            .join("bmux");
-        assert!(
-            candidates.contains(&xdg),
-            "candidates should include XDG path {xdg:?}, got {candidates:?}"
-        );
+        let check = || {
+            let paths = ConfigPaths::default();
+            let candidates = paths.config_dir_candidates();
+            assert!(
+                candidates.len() >= 2,
+                "macOS should have at least 2 candidates (native + XDG), got {candidates:?}"
+            );
+            let xdg = switchy::fs::directories::home_dir()
+                .unwrap()
+                .join(".config")
+                .join("bmux");
+            assert!(
+                candidates.contains(&xdg),
+                "candidates should include XDG path {xdg:?}, got {candidates:?}"
+            );
+        };
+        #[cfg(not(feature = "simulator"))]
+        check();
+        // The user of simulated files has the directories they are made with, or none.
+        #[cfg(feature = "simulator")]
+        {
+            use switchy_fs::{directories::DirectoryLocations, simulator};
+            let home = PathBuf::from("/Users/me");
+            let files = simulator::Filesystem::with_directory_locations(DirectoryLocations {
+                config: Some(home.join("Library/Application Support")),
+                home: Some(home),
+                ..DirectoryLocations::default()
+            });
+            simulator::with_filesystem(&std::sync::Arc::new(files), check);
+        }
     }
 
     #[test]

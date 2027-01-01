@@ -438,18 +438,18 @@ mod tests {
         impl Dir {
             pub fn new() -> Self {
                 static NEXT: AtomicU32 = AtomicU32::new(0);
-                let path = std::env::temp_dir().join(format!(
+                let path = switchy_env::temp_dir().join(format!(
                     "bmux-live-config-{}-{}",
                     std::process::id(),
                     NEXT.fetch_add(1, Ordering::Relaxed)
                 ));
-                std::fs::create_dir_all(&path).unwrap();
-                Self(path.canonicalize().unwrap())
+                switchy_fs::sync::create_dir_all(&path).unwrap();
+                Self(switchy_fs::sync::canonicalize(path).unwrap())
             }
         }
         impl Drop for Dir {
             fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
+                let _ = switchy_fs::sync::remove_dir_all(&self.0);
             }
         }
     }
@@ -460,9 +460,9 @@ mod tests {
             let at = |name: &str| dir.0.join(name);
             let paths = ConfigPaths::new(at("config"), at("runtime"), at("data"), at("state"));
             for file in [paths.config_file(), paths.state_config_file()] {
-                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                switchy_fs::sync::create_dir_all(file.parent().unwrap()).unwrap();
             }
-            std::fs::write(paths.config_file(), text).unwrap();
+            switchy_fs::sync::write(paths.config_file(), text).unwrap();
             let source = BmuxConfigSource::isolated(&paths, &ConfigLoadOverrides::default());
             let settings = source.live_settings();
             Self {
@@ -475,7 +475,7 @@ mod tests {
         }
 
         fn save(&mut self, text: &str) {
-            std::fs::write(self.paths.config_file(), text).unwrap();
+            switchy_fs::sync::write(self.paths.config_file(), text).unwrap();
             self.settle();
         }
 
@@ -725,9 +725,13 @@ mod tests {
 
     #[test]
     fn the_layers_are_those_of_loading() {
+        // Both loads read the overrides of this process, which other tests set.
+        let _guard = crate::test_environment::env_lock()
+            .lock()
+            .expect("env lock");
         let bench = Bench::new("[behavior.mouse]\nscroll_lines_per_tick = 2\n");
         let base = bench.paths.state_config_file().with_file_name("base.toml");
-        std::fs::write(
+        switchy_fs::sync::write(
             &base,
             "[behavior.mouse]\nscroll_lines_per_tick = 1\nenabled = false\n",
         )
@@ -754,12 +758,12 @@ mod tests {
         let mut bench = Bench::new("");
         let file = bench.paths.config_file();
         let target = file.with_file_name("generation-1.toml");
-        std::fs::write(&target, "[behavior.mouse]\nscroll_lines_per_tick = 6\n").unwrap();
-        std::fs::remove_file(&file).unwrap();
-        std::os::unix::fs::symlink(&target, &file).unwrap();
+        switchy_fs::sync::write(&target, "[behavior.mouse]\nscroll_lines_per_tick = 6\n").unwrap();
+        switchy_fs::sync::remove_file(&file).unwrap();
+        switchy_fs::sync::symlink(&target, &file).unwrap();
         bench.settle();
         let live = bench.reloader.live();
-        std::fs::remove_file(&target).unwrap();
+        switchy_fs::sync::remove_file(&target).unwrap();
         bench.settle();
         assert_eq!(live.current().behavior.mouse.scroll_lines_per_tick, 6);
         assert!(bench.problem().ends_with("it is a link that leads nowhere"));
@@ -771,7 +775,7 @@ mod tests {
     #[test]
     fn the_state_overlay_may_appear_later() {
         let mut bench = Bench::new("[behavior.mouse]\nscroll_lines_per_tick = 2\n");
-        std::fs::write(
+        switchy_fs::sync::write(
             bench.paths.state_config_file(),
             "[behavior.mouse]\nscroll_lines_per_tick = 6\n",
         )
@@ -779,7 +783,7 @@ mod tests {
         bench.settle();
         let live = bench.reloader.live();
         assert_eq!(live.current().behavior.mouse.scroll_lines_per_tick, 6);
-        std::fs::remove_file(bench.paths.state_config_file()).unwrap();
+        switchy_fs::sync::remove_file(bench.paths.state_config_file()).unwrap();
         bench.settle();
         assert_eq!(live.current().behavior.mouse.scroll_lines_per_tick, 2);
     }

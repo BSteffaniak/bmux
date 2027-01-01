@@ -202,7 +202,7 @@ fn explicit_errors_redact_composition_typed_values_and_validation_values() {
 
 #[test]
 fn malformed_source_diagnostics_keep_only_the_source_path() {
-    let root = std::env::temp_dir().join(format!(
+    let root = switchy_env::temp_dir().join(format!(
         "bmux-config-redaction-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
@@ -210,9 +210,9 @@ fn malformed_source_diagnostics_keep_only_the_source_path() {
             .unwrap()
             .as_nanos()
     ));
-    std::fs::create_dir(&root).unwrap();
+    switchy_fs::sync::create_dir_all(&root).unwrap();
     let path = root.join("source.toml");
-    std::fs::write(&path, "secret = 'SECRET-CANARY' ! invalid TOML").unwrap();
+    switchy_fs::sync::write(&path, "secret = 'SECRET-CANARY' ! invalid TOML").unwrap();
     let error = ConfigFamily::capture(&[ConfigSource {
         path: path.clone(),
         required: true,
@@ -221,7 +221,7 @@ fn malformed_source_diagnostics_keep_only_the_source_path() {
     let message = format!("{error:?} {error}");
     assert!(message.contains(&path.to_string_lossy().into_owned()));
     assert!(!message.contains("SECRET-CANARY"));
-    std::fs::remove_dir_all(root).unwrap();
+    switchy_fs::sync::remove_dir_all(root).unwrap();
 }
 
 #[test]

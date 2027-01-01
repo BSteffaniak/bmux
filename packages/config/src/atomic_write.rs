@@ -402,7 +402,8 @@ fn link_target(path: &Path) -> io::Result<PathBuf> {
     Err(io::Error::other("too many levels of symbolic links"))
 }
 
-#[cfg(test)]
+// These replace, lock and link real files; the files of a simulator build are in memory.
+#[cfg(all(test, not(feature = "simulator")))]
 mod tests {
     use super::*;
 

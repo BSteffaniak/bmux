@@ -133,6 +133,7 @@ pub(crate) fn sync_directory(directory: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use switchy_thread::sync::{Condvar, Mutex};
 
     fn paths(root: &Path) -> ConfigPaths {
         ConfigPaths::new(
@@ -147,8 +148,8 @@ mod tests {
         let root = switchy_fs::tempdir().unwrap();
         let paths = paths(root.path());
         let file = paths.principal_id_file();
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, contents).unwrap();
+        switchy_fs::sync::create_dir_all(file.parent().unwrap()).unwrap();
+        switchy_fs::sync::write(file, contents).unwrap();
         (root, paths)
     }
 
@@ -159,7 +160,10 @@ mod tests {
         let id = load_or_create(&paths).unwrap();
         assert_eq!(load_or_create(&paths).unwrap(), id);
         let directory = paths.principal_id_file().parent().unwrap().to_path_buf();
-        assert_eq!(std::fs::read_dir(directory).unwrap().count(), 1);
+        assert_eq!(
+            switchy_fs::sync::read_dir_sorted(directory).unwrap().len(),
+            1
+        );
     }
 
     #[test]
@@ -174,7 +178,7 @@ mod tests {
         let (_root, paths) = with_contents("not-a-uuid");
         let error = load_or_create(&paths).unwrap_err();
         assert!(error.to_string().contains("invalid principal id"));
-        let kept = std::fs::read_to_string(paths.principal_id_file()).unwrap();
+        let kept = switchy_fs::sync::read_to_string(paths.principal_id_file()).unwrap();
         assert_eq!(kept, "not-a-uuid");
     }
 
@@ -182,12 +186,17 @@ mod tests {
     fn programs_that_start_at_once_agree() {
         let root = switchy_fs::tempdir().unwrap();
         let paths = paths(root.path());
-        let start = std::sync::Barrier::new(8);
-        let ids: std::collections::BTreeSet<_> = std::thread::scope(|scope| {
+        let (started, all) = (Mutex::new(0), Condvar::new());
+        let ids: std::collections::BTreeSet<_> = switchy_thread::thread::scope(|scope| {
             let programs: Vec<_> = (0..8)
                 .map(|_| {
                     scope.spawn(|| {
-                        start.wait();
+                        *started.lock().unwrap() += 1;
+                        all.notify_all();
+                        drop(
+                            all.wait_while(started.lock().unwrap(), |count| *count < 8)
+                                .unwrap(),
+                        );
                         load_or_create(&paths).unwrap()
                     })
                 })

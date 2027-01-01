@@ -371,8 +371,10 @@ fn discarded_invalid_bmux_profile_cannot_hide_an_application_field() {
 
 #[test]
 fn capture_freezes_documents_and_host_discovery_keeps_layer_order() {
-    let _lock = crate::tests::env_lock().lock().expect("env lock");
-    let root = std::env::temp_dir().join(format!(
+    let _lock = crate::test_environment::env_lock()
+        .lock()
+        .expect("env lock");
+    let root = switchy_env::temp_dir().join(format!(
         "bmux-application-capture-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
@@ -386,19 +388,19 @@ fn capture_freezes_documents_and_host_discovery_keeps_layer_order() {
         root.join("data"),
         root.join("state"),
     );
-    std::fs::create_dir_all(&paths.config_dir).unwrap();
+    switchy_fs::sync::create_dir_all(&paths.config_dir).unwrap();
     let state = paths.state_config_file();
-    std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+    switchy_fs::sync::create_dir_all(state.parent().unwrap()).unwrap();
     let env = root.join("environment.toml");
     let cli = root.join("cli.toml");
-    std::fs::write(
+    switchy_fs::sync::write(
         paths.config_file(),
         "[general]\ndefault_shell = 'primary'\n[web]\nport = 1000",
     )
     .unwrap();
-    std::fs::write(&state, "[web]\nport = 2000").unwrap();
-    std::fs::write(&env, "[web]\nport = 3000").unwrap();
-    std::fs::write(&cli, "[web]\nport = 0").unwrap();
+    switchy_fs::sync::write(&state, "[web]\nport = 2000").unwrap();
+    switchy_fs::sync::write(&env, "[web]\nport = 3000").unwrap();
+    switchy_fs::sync::write(&cli, "[web]\nport = 0").unwrap();
     let family = capture_host_configuration(
         &paths,
         &ConfigLoadOverrides {
@@ -411,7 +413,7 @@ fn capture_freezes_documents_and_host_discovery_keeps_layer_order() {
     )
     .unwrap();
     assert_eq!(family.documents.len(), 4);
-    std::fs::write(&cli, "this is now malformed TOML").unwrap();
+    switchy_fs::sync::write(&cli, "this is now malformed TOML").unwrap();
     let result =
         resolve_application_configuration(&ConfigFamily::default(), &family, None, None).unwrap();
     assert_eq!(result.bmux.web.port, 0);
@@ -430,34 +432,18 @@ fn capture_freezes_documents_and_host_discovery_keeps_layer_order() {
         }])
         .is_err()
     );
-    std::fs::remove_dir_all(root).unwrap();
+    switchy_fs::sync::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn explicit_sources_ignore_process_overrides_and_record_missing_inputs() {
-    struct RestoreEnv(Option<std::ffi::OsString>);
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            // SAFETY: this guard is dropped before the shared env lock.
-            unsafe {
-                if let Some(previous) = &self.0 {
-                    std::env::set_var(super::super::BMUX_CONFIG_ENV, previous);
-                } else {
-                    std::env::remove_var(super::super::BMUX_CONFIG_ENV);
-                }
-            }
-        }
-    }
-    let _lock = crate::tests::env_lock().lock().expect("env lock");
-    let previous = std::env::var_os(super::super::BMUX_CONFIG_ENV);
-    // SAFETY: configuration environment tests share the crate's env lock.
-    unsafe {
-        std::env::set_var(
-            super::super::BMUX_CONFIG_ENV,
-            "/nonexistent/ambient-env-config.toml",
-        );
-    }
-    let _restore = RestoreEnv(previous);
+    let _lock = crate::test_environment::env_lock()
+        .lock()
+        .expect("env lock");
+    let _environment = crate::test_environment::EnvVarGuard::set(
+        super::super::BMUX_CONFIG_ENV,
+        "/nonexistent/ambient-env-config.toml",
+    );
     let _guard = super::super::push_process_config_overrides(ConfigLoadOverrides {
         env_config_path: Some(PathBuf::from("/nonexistent/ambient-bmux-config.toml")),
         ..ConfigLoadOverrides::default()
@@ -479,7 +465,8 @@ fn explicit_sources_ignore_process_overrides_and_record_missing_inputs() {
     );
 }
 
-#[cfg(unix)]
+// A simulator build takes every file for the user's own: see `ancestor_document_is_trusted`.
+#[cfg(all(unix, not(feature = "simulator")))]
 #[test]
 fn ancestor_documents_writable_by_other_users_are_skipped() {
     use std::os::unix::fs::PermissionsExt as _;

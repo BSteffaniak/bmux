@@ -7,7 +7,7 @@ fn inline_environment_merges_without_files_and_is_secret_safe() {
         ("defaults".into(), ConfigLayer::Text("[general]\nscrollback_limit=11\nserver_timeout=7".into())),
         ("environment".into(), ConfigLayer::EnvironmentText { variable: "INLINE".into() }),
         ("cli".into(), ConfigLayer::Text("[general]\nserver_timeout=99".into())),
-    ], std::env::temp_dir(), std::collections::BTreeMap::from([
+    ], switchy_env::temp_dir(), std::collections::BTreeMap::from([
         ("INLINE".into(), "[general]\nscrollback_limit=42\nserver_timeout=8\n[plugins.settings.\"bmux.connections\".remote]\nauto_start=false".into()),
     ])).unwrap();
     let resolved = resolve_application_configuration_with_context(
@@ -37,10 +37,10 @@ fn inline_environment_merges_without_files_and_is_secret_safe() {
 
 #[test]
 fn repeated_selected_file_paths_preserve_every_document() {
-    let root = std::env::temp_dir().join(format!("bmux-config-repeat-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = switchy_env::temp_dir().join(format!("bmux-config-repeat-{}", std::process::id()));
+    switchy_fs::sync::create_dir_all(&root).unwrap();
     let path = root.join("config.toml");
-    std::fs::write(&path, "[general]\nscrollback_limit=42").unwrap();
+    switchy_fs::sync::write(&path, "[general]\nscrollback_limit=42").unwrap();
     let family = ConfigFamily::capture(&[
         ConfigSource {
             path: path.clone(),
@@ -59,8 +59,8 @@ fn repeated_selected_file_paths_preserve_every_document() {
             .iter()
             .all(|document| document.value.is_some())
     );
-    std::fs::remove_file(path).unwrap();
-    std::fs::remove_dir(root).unwrap();
+    switchy_fs::sync::remove_file(path).unwrap();
+    switchy_fs::sync::remove_dir(root).unwrap();
 }
 
 fn value(text: &str) -> bmux_toml::Value {
@@ -70,7 +70,7 @@ fn value(text: &str) -> bmux_toml::Value {
 #[cfg(unix)]
 #[test]
 fn capture_preserves_symlink_parent_path_semantics_and_freezes_contents() {
-    let root = std::env::temp_dir().join(format!(
+    let root = switchy_env::temp_dir().join(format!(
         "bmux-engine-capture-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
@@ -79,13 +79,13 @@ fn capture_preserves_symlink_parent_path_semantics_and_freezes_contents() {
             .as_nanos(),
     ));
     let nested = root.join("target/child");
-    std::fs::create_dir_all(&nested).unwrap();
+    switchy_fs::sync::create_dir_all(&nested).unwrap();
     let lexical = root.join("config.toml");
     let physical = root.join("target/config.toml");
-    std::fs::write(&lexical, "[bterm]\nanswer = 111").unwrap();
-    std::fs::write(&physical, "[bterm]\nanswer = 222").unwrap();
+    switchy_fs::sync::write(&lexical, "[bterm]\nanswer = 111").unwrap();
+    switchy_fs::sync::write(&physical, "[bterm]\nanswer = 222").unwrap();
     let link = root.join("link");
-    std::os::unix::fs::symlink(&nested, &link).unwrap();
+    switchy_fs::sync::symlink(&nested, &link).unwrap();
     let selected = link.join("../config.toml");
     let captured = ConfigFamily::capture(&[ConfigSource {
         path: selected.clone(),
@@ -93,7 +93,7 @@ fn capture_preserves_symlink_parent_path_semantics_and_freezes_contents() {
     }])
     .unwrap();
     assert_eq!(captured.documents[0].source.path, selected);
-    std::fs::write(&physical, "[bterm]\nanswer = 333").unwrap();
+    switchy_fs::sync::write(&physical, "[bterm]\nanswer = 333").unwrap();
     let resolved = resolve_application_configuration_with_context(
         &captured,
         &ConfigFamily::default(),
@@ -103,12 +103,12 @@ fn capture_preserves_symlink_parent_path_semantics_and_freezes_contents() {
     )
     .unwrap();
     assert_eq!(resolved.application["answer"].as_integer(), Some(222));
-    std::fs::remove_file(link).unwrap();
-    std::fs::remove_file(lexical).unwrap();
-    std::fs::remove_file(physical).unwrap();
-    std::fs::remove_dir(nested).unwrap();
-    std::fs::remove_dir(root.join("target")).unwrap();
-    std::fs::remove_dir(root).unwrap();
+    switchy_fs::sync::remove_file(link).unwrap();
+    switchy_fs::sync::remove_file(lexical).unwrap();
+    switchy_fs::sync::remove_file(physical).unwrap();
+    switchy_fs::sync::remove_dir(nested).unwrap();
+    switchy_fs::sync::remove_dir(root.join("target")).unwrap();
+    switchy_fs::sync::remove_dir(root).unwrap();
 }
 
 #[test]

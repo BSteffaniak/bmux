@@ -23,6 +23,8 @@ mod rebound;
 
 #[cfg(test)]
 mod compatibility_tests;
+#[cfg(test)]
+mod test_environment;
 
 pub use application::{
     ApplicationConfiguration, ConfigDocument, ConfigEvaluationContext, ConfigFamily,
@@ -4288,6 +4290,7 @@ mod tests {
         push_process_config_overrides,
     };
     use crate::ConfigPaths;
+    use crate::test_environment::{EnvVarGuard, env_lock};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_config_path() -> std::path::PathBuf {
@@ -4301,8 +4304,8 @@ mod tests {
                 .as_nanos(),
             NEXT_DIRECTORY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
-        let dir = std::env::temp_dir().join(unique);
-        std::fs::create_dir_all(&dir).expect("failed to create temp test directory");
+        let dir = switchy_env::temp_dir().join(unique);
+        switchy_fs::sync::create_dir_all(&dir).expect("failed to create temp test directory");
         DIRECTORIES.with_borrow_mut(|directories| directories.0.push(dir.clone()));
         dir.join("bmux.toml")
     }
@@ -4319,45 +4322,7 @@ mod tests {
         fn drop(&mut self) {
             for directory in self.0.drain(..) {
                 // Many tests remove theirs themselves.
-                let _ = std::fs::remove_dir_all(directory);
-            }
-        }
-    }
-
-    pub fn env_lock() -> &'static std::sync::Mutex<()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
-    }
-
-    struct EnvVarGuard {
-        key: &'static str,
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl EnvVarGuard {
-        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var_os(key);
-            // SAFETY: test-scoped env mutation guarded by env_lock.
-            unsafe { std::env::set_var(key, value) };
-            Self { key, previous }
-        }
-
-        fn unset(key: &'static str) -> Self {
-            let previous = std::env::var_os(key);
-            // SAFETY: test-scoped env mutation guarded by env_lock.
-            unsafe { std::env::remove_var(key) };
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            if let Some(previous) = self.previous.as_ref() {
-                // SAFETY: restoring process env in test teardown.
-                unsafe { std::env::set_var(self.key, previous) };
-            } else {
-                // SAFETY: restoring process env in test teardown.
-                unsafe { std::env::remove_var(self.key) };
+                let _ = switchy_fs::sync::remove_dir_all(directory);
             }
         }
     }
@@ -4477,7 +4442,7 @@ mod tests {
         let config = BmuxConfig::load_from_path(&path).expect("failed loading missing config");
         let defaults = BmuxConfig::default();
 
-        assert!(!path.exists());
+        assert!(!switchy_fs::exists(&path));
         assert_eq!(
             config.general.scrollback_limit,
             defaults.general.scrollback_limit
@@ -4497,14 +4462,14 @@ mod tests {
         );
         assert_eq!(config.plugins.disabled, [] as [std::string::String; 0]);
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
     fn load_parses_plugin_disabled_list() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             "[plugins]\nenabled = ['bmux.tabs']\ndisabled = ['bmux.permissions']\n",
         )
@@ -4517,14 +4482,14 @@ mod tests {
             vec!["bmux.permissions".to_string()]
         );
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
     fn load_parses_plugin_routing_policy_claims() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             "[plugins.routing]\nconflict_mode = 'fail_startup'\n[[plugins.routing.required_namespaces]]\nnamespace = 'logs'\nowner = 'third.party.logs'\n[[plugins.routing.required_paths]]\npath = ['playbook','run']\n",
         )
@@ -4544,13 +4509,13 @@ mod tests {
             vec!["playbook".to_string(), "run".to_string()]
         );
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
     fn load_parses_connection_targets_and_refuses_removed_transports() {
         let path = temp_config_path();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             "[connections]\ndefault_target = 'here'\n[connections.targets.here]\ntransport = 'local'\n[connections.targets.prod]\ntransport = 'ssh'\nhost = 'prod.example.com'\nport = 2222\n",
         )
@@ -4575,7 +4540,7 @@ mod tests {
     #[test]
     fn composition_active_profile_applies_full_config_patch() {
         let path = temp_config_path();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             r#"
 [composition]
@@ -4599,7 +4564,7 @@ pane_term = "xterm-256color"
     #[test]
     fn composition_multiple_parent_rightmost_wins() {
         let path = temp_config_path();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             r#"
 [composition]
@@ -4624,7 +4589,7 @@ extends = ["left", "right"]
     #[test]
     fn composition_built_in_vim_profile_loads_file_backed_modes() {
         let path = temp_config_path();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             r#"
 [composition]
@@ -4661,7 +4626,7 @@ active_profile = "vim"
     #[test]
     fn composition_user_profile_can_extend_built_in_profiles() {
         let path = temp_config_path();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             r#"
 [composition]
@@ -4691,7 +4656,7 @@ extends = ["zellij_compat", "tmux_compat"]
         for profile in ["tmux_compat", "zellij_compat"] {
             let path = temp_config_path();
             let text = format!("[composition]\nactive_profile = \"{profile}\"\n");
-            std::fs::write(&path, text).expect("write temp config");
+            switchy_fs::sync::write(&path, text).expect("write temp config");
             let bindings = BmuxConfig::load_from_path(&path)
                 .expect("failed loading config")
                 .keybindings;
@@ -4725,7 +4690,7 @@ extends = ["zellij_compat", "tmux_compat"]
     #[test]
     fn composition_built_in_zellij_uses_passthrough_defaults() {
         let path = temp_config_path();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             r#"
 [composition]
@@ -4785,7 +4750,7 @@ active_profile = "zellij_compat"
     #[test]
     fn composition_layer_order_is_configurable() {
         let path = temp_config_path();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             r#"
 [composition]
@@ -4808,7 +4773,7 @@ server_timeout = 900
     #[test]
     fn composition_rejects_inheritance_cycles() {
         let path = temp_config_path();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             r#"
 [composition]
@@ -4836,7 +4801,7 @@ extends = ["a"]
     #[test]
     fn composition_arrays_replace_instead_of_append() {
         let path = temp_config_path();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             r#"
 [composition]
@@ -4859,7 +4824,7 @@ enabled = ["three"]
     #[test]
     fn composition_auto_select_uses_first_matching_rule() {
         let path = temp_config_path();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             format!(
                 r#"
@@ -4895,7 +4860,7 @@ server_timeout = 222
     #[test]
     fn composition_forced_profile_overrides_auto_select() {
         let path = temp_config_path();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             r#"
 [composition]
@@ -4928,7 +4893,7 @@ server_timeout = 222
     #[test]
     fn composition_explain_reports_changed_paths_per_layer() {
         let path = temp_config_path();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             r#"
 [composition]
@@ -4978,7 +4943,7 @@ server_timeout = 1234
 
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             "[plugins]\nsearch_paths = ['$HOME/.local/share/bmux/plugins', '~/bmux/plugins']\n",
         )
@@ -4996,7 +4961,7 @@ server_timeout = 1234
             ]
         );
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
@@ -5033,7 +4998,7 @@ server_timeout = 1234
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
 
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             "[general]\nscrollback_limit = 0\nserver_timeout = 0\n",
         )
@@ -5043,11 +5008,12 @@ server_timeout = 1234
         assert_eq!(config.general.scrollback_limit, 10_000);
         assert_eq!(config.general.server_timeout, 5_000);
 
-        let persisted = std::fs::read_to_string(&path).expect("failed reading config file");
+        let persisted =
+            switchy_fs::sync::read_to_string(&path).expect("failed reading config file");
         assert!(persisted.contains("scrollback_limit = 0"));
         assert!(persisted.contains("server_timeout = 0"));
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
@@ -5055,7 +5021,7 @@ server_timeout = 1234
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
 
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             r#"[general]
 scrollback_limit = 0
@@ -5097,7 +5063,8 @@ fast = 10
         assert_eq!(config.behavior.damage.max_area_percent, 60);
         assert_eq!(config.behavior.event_coalescing.max_events_per_frame, 64);
 
-        let persisted = std::fs::read_to_string(&path).expect("failed reading config file");
+        let persisted =
+            switchy_fs::sync::read_to_string(&path).expect("failed reading config file");
         assert!(persisted.contains("scrollback_limit = 0"));
         assert!(persisted.contains("prefix = \"\""));
         assert!(persisted.contains("timeout_profile = \"warp\""));
@@ -5107,7 +5074,7 @@ fast = 10
         assert!(persisted.contains("max_events_per_frame = 0"));
         assert!(persisted.contains("pane_term = \"xterm-256color\""));
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
@@ -5150,7 +5117,7 @@ fast = 10
     fn invalid_profile_repairs_to_indefinite_without_persisting() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             r#"[keybindings]
 timeout_profile = "missing"
@@ -5168,36 +5135,37 @@ timeout_profile = "missing"
         );
         assert_eq!(config.keybindings.timeout_profile, None);
 
-        let persisted = std::fs::read_to_string(&path).expect("failed reading config file");
+        let persisted =
+            switchy_fs::sync::read_to_string(&path).expect("failed reading config file");
         assert!(persisted.contains("timeout_profile = \"missing\""));
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
     fn load_parses_warn_stale_build_action() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(&path, "[behavior]\nstale_build_action = \"warn\"\n")
+        switchy_fs::sync::write(&path, "[behavior]\nstale_build_action = \"warn\"\n")
             .expect("failed writing config fixture");
 
         let config = BmuxConfig::load_from_path(&path).expect("failed loading config");
         assert_eq!(config.behavior.stale_build_action, StaleBuildAction::Warn);
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
     fn load_parses_ignore_stale_build_action() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(&path, "[behavior]\nstale_build_action = \"ignore\"\n")
+        switchy_fs::sync::write(&path, "[behavior]\nstale_build_action = \"ignore\"\n")
             .expect("failed writing config fixture");
 
         let config = BmuxConfig::load_from_path(&path).expect("failed loading config");
         assert_eq!(config.behavior.stale_build_action, StaleBuildAction::Ignore);
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
@@ -5213,7 +5181,7 @@ timeout_profile = "missing"
     fn load_preserves_zero_hover_delay_and_repairs_invalid_mouse_values_without_persisting() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             "[behavior.mouse]\nhover_delay_ms = 0\nscroll_lines_per_tick = 0\n",
         )
@@ -5223,11 +5191,12 @@ timeout_profile = "missing"
         assert_eq!(config.behavior.mouse.hover_delay_ms, 0);
         assert_eq!(config.behavior.mouse.scroll_lines_per_tick, 3);
 
-        let persisted = std::fs::read_to_string(&path).expect("failed reading config file");
+        let persisted =
+            switchy_fs::sync::read_to_string(&path).expect("failed reading config file");
         assert!(persisted.contains("hover_delay_ms = 0"));
         assert!(persisted.contains("scroll_lines_per_tick = 0"));
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
@@ -5268,20 +5237,20 @@ timeout_profile = "missing"
     fn load_parses_mouse_resize_borders_toggle() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(&path, "[behavior.mouse]\nresize_borders = false\n")
+        switchy_fs::sync::write(&path, "[behavior.mouse]\nresize_borders = false\n")
             .expect("failed writing config fixture");
 
         let config = BmuxConfig::load_from_path(&path).expect("failed loading config");
         assert!(!config.behavior.mouse.resize_borders);
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
     fn load_parses_mouse_propagation_modes() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             "[behavior.mouse]\nclick_propagation = \"forward_only\"\nwheel_propagation = \"forward_and_scrollback\"\nalternate_screen_wheel = \"scrollback_only\"\nselection_release = \"copy_and_exit\"\n",
         )
@@ -5305,7 +5274,7 @@ timeout_profile = "missing"
             MouseSelectionReleaseBehavior::CopyAndExit
         );
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
@@ -5376,7 +5345,7 @@ timeout_profile = "missing"
     fn load_parses_recording_dir_override() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(&path, "[recording]\ndir = 'recordings/custom'\n")
+        switchy_fs::sync::write(&path, "[recording]\ndir = 'recordings/custom'\n")
             .expect("failed writing config fixture");
 
         let config = BmuxConfig::load_from_path(&path).expect("failed loading config");
@@ -5385,7 +5354,7 @@ timeout_profile = "missing"
             Some(std::path::PathBuf::from("recordings/custom"))
         );
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
@@ -5396,7 +5365,7 @@ timeout_profile = "missing"
 
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             "[recording]\ndir = '~/bmux-recordings'\nauto_export = true\nauto_export_dir = '${HOME}/bmux-gifs'\n",
         )
@@ -5409,7 +5378,7 @@ timeout_profile = "missing"
             Some(home.join("bmux-gifs"))
         );
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
@@ -5417,7 +5386,7 @@ timeout_profile = "missing"
         let mut suffix = 0usize;
         let missing = loop {
             let candidate = format!("BMUX_CONFIG_TEST_MISSING_{}_{}", std::process::id(), suffix);
-            if std::env::var_os(&candidate).is_none() {
+            if switchy_env::var_os(&candidate).is_none() {
                 break candidate;
             }
             suffix += 1;
@@ -5484,7 +5453,7 @@ timeout_profile = "missing"
     fn load_parses_recording_auto_export_settings() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             "[recording]\nauto_export = true\nauto_export_dir = 'exports/gif'\n",
         )
@@ -5497,7 +5466,7 @@ timeout_profile = "missing"
             Some(std::path::PathBuf::from("exports/gif"))
         );
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
@@ -5512,7 +5481,7 @@ timeout_profile = "missing"
     fn load_parses_sandbox_cleanup_defaults() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             "[sandbox.cleanup]\nfailed_only = true\nolder_than_secs = 42\nsource = 'playbook'\n",
         )
@@ -5526,7 +5495,7 @@ timeout_profile = "missing"
             SandboxCleanupSource::Playbook
         );
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
@@ -5584,7 +5553,7 @@ timeout_profile = "missing"
     fn load_parses_recording_export_cursor_defaults() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             "[recording.export]\nfps = 30\ncursor = 'on'\ncursor_shape = 'underline'\ncursor_blink = 'off'\ncursor_blink_period_ms = 650\ncursor_color = '#44aaee'\ncursor_profile = 'ghostty'\ncursor_solid_after_activity_ms = 900\ncursor_solid_after_input_ms = 910\ncursor_solid_after_output_ms = 920\ncursor_solid_after_cursor_ms = 930\ncursor_paint_mode = 'fill'\ncursor_text_mode = 'swap_fg_bg'\ncursor_bar_width_pct = 14\ncursor_underline_height_pct = 11\npalette_source = 'recording'\npalette_foreground = '#d0d0d0'\npalette_background = '#101010'\npalette_colors = ['5=#bb78d9', '9=#ff6655']\n",
         )
@@ -5653,7 +5622,7 @@ timeout_profile = "missing"
             vec!["5=#bb78d9".to_string(), "9=#ff6655".to_string()]
         );
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
@@ -5675,33 +5644,33 @@ timeout_profile = "missing"
     fn pane_shell_integration_deserializes_false() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(&path, "[behavior]\npane_shell_integration = false\n")
+        switchy_fs::sync::write(&path, "[behavior]\npane_shell_integration = false\n")
             .expect("failed writing config fixture");
 
         let config = BmuxConfig::load_from_path(&path).expect("failed loading config");
         assert!(!config.behavior.pane_shell_integration);
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
     fn pane_shell_integration_defaults_when_missing_from_config() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(&path, "[behavior]\nexit_empty = true\n")
+        switchy_fs::sync::write(&path, "[behavior]\nexit_empty = true\n")
             .expect("failed writing config fixture");
 
         let config = BmuxConfig::load_from_path(&path).expect("failed loading config");
         assert!(config.behavior.pane_shell_integration);
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
     fn pane_restore_method_deserializes_snapshot() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(&path, "[behavior]\npane_restore_method = \"snapshot\"\n")
+        switchy_fs::sync::write(&path, "[behavior]\npane_restore_method = \"snapshot\"\n")
             .expect("failed writing config fixture");
 
         let config = BmuxConfig::load_from_path(&path).expect("failed loading config");
@@ -5710,14 +5679,14 @@ timeout_profile = "missing"
             crate::PaneRestoreMethod::Snapshot
         );
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
     fn pane_restore_method_deserializes_retain() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(&path, "[behavior]\npane_restore_method = \"retain\"\n")
+        switchy_fs::sync::write(&path, "[behavior]\npane_restore_method = \"retain\"\n")
             .expect("failed writing config fixture");
 
         let config = BmuxConfig::load_from_path(&path).expect("failed loading config");
@@ -5726,14 +5695,14 @@ timeout_profile = "missing"
             crate::PaneRestoreMethod::Retain
         );
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
     fn pane_restore_method_defaults_when_missing_from_config() {
         let path = temp_config_path();
         let dir = path.parent().expect("temp dir").to_path_buf();
-        std::fs::write(&path, "[behavior]\nexit_empty = true\n")
+        switchy_fs::sync::write(&path, "[behavior]\nexit_empty = true\n")
             .expect("failed writing config fixture");
 
         let config = BmuxConfig::load_from_path(&path).expect("failed loading config");
@@ -5742,7 +5711,7 @@ timeout_profile = "missing"
             crate::PaneRestoreMethod::Snapshot
         );
 
-        std::fs::remove_dir_all(&dir).expect("failed cleaning temp test directory");
+        switchy_fs::sync::remove_dir_all(&dir).expect("failed cleaning temp test directory");
     }
 
     #[test]
@@ -5752,13 +5721,14 @@ timeout_profile = "missing"
         let dir = base_path.parent().expect("temp dir").to_path_buf();
         let env_path = dir.join("env-layer.toml");
         let cli_path = dir.join("cli-layer.toml");
-        std::fs::write(
+        switchy_fs::sync::write(
             &base_path,
             "[general]\nserver_timeout = 100\n[keybindings.global]\n\"alt+1\" = \"focus_left_pane\"\n",
         )
         .expect("write base config");
-        std::fs::write(&env_path, "[general]\nserver_timeout = 200\n").expect("write env config");
-        std::fs::write(
+        switchy_fs::sync::write(&env_path, "[general]\nserver_timeout = 200\n")
+            .expect("write env config");
+        switchy_fs::sync::write(
             &cli_path,
             "[general]\nserver_timeout = 300\n[keybindings.global]\n\"alt+2\" = \"focus_right_pane\"\n",
         )
@@ -5785,21 +5755,26 @@ timeout_profile = "missing"
             Some(&"focus_right_pane".to_string())
         );
 
-        std::fs::remove_dir_all(&dir).expect("cleanup temp dir");
+        switchy_fs::sync::remove_dir_all(&dir).expect("cleanup temp dir");
     }
 
     #[test]
     fn load_resolves_relative_env_and_cli_config_paths_from_cwd() {
         let _guard = env_lock().lock().expect("env lock");
-        let base_path = temp_config_path();
-        let dir = base_path.parent().expect("temp dir").to_path_buf();
-        let env_path = dir.join("relative-env.toml");
-        let cli_path = dir.join("relative-cli.toml");
-        std::fs::write(&base_path, "[general]\nserver_timeout = 100\n").expect("write base");
-        std::fs::write(&env_path, "[general]\nserver_timeout = 150\n").expect("write env");
-        std::fs::write(&cli_path, "[general]\nserver_timeout = 175\n").expect("write cli");
-
+        let dir = temp_config_path().parent().expect("temp dir").to_path_buf();
+        // The working directory is a real one in a simulator build as well.
+        std::fs::create_dir_all(&dir).expect("real directory");
         let cwd_guard = CwdGuard::set(&dir);
+        let real = std::env::current_dir().expect("current dir");
+        switchy_fs::sync::create_dir_all(&real).expect("the same directory for the files");
+        let base_path = real.join("bmux.toml");
+        let env_path = real.join("relative-env.toml");
+        let cli_path = real.join("relative-cli.toml");
+        switchy_fs::sync::write(&base_path, "[general]\nserver_timeout = 100\n")
+            .expect("write base");
+        switchy_fs::sync::write(&env_path, "[general]\nserver_timeout = 150\n").expect("write env");
+        switchy_fs::sync::write(&cli_path, "[general]\nserver_timeout = 175\n").expect("write cli");
+
         let _config_dir_guard = EnvVarGuard::set("BMUX_CONFIG_DIR", ".");
         let _override_guard = push_process_config_overrides(ConfigLoadOverrides {
             base_config_path: None,
@@ -5813,14 +5788,15 @@ timeout_profile = "missing"
 
         // Windows cannot remove the current directory.
         drop(cwd_guard);
-        std::fs::remove_dir_all(&dir).expect("cleanup temp dir");
+        switchy_fs::sync::remove_dir_all(&real).expect("cleanup temp dir");
+        let _ = std::fs::remove_dir_all(&real);
     }
 
     #[test]
     fn load_fails_when_config_override_path_is_missing() {
         let _guard = env_lock().lock().expect("env lock");
         let _config_dir_guard = EnvVarGuard::unset("BMUX_CONFIG_DIR");
-        let missing = std::env::temp_dir().join(format!(
+        let missing = switchy_env::temp_dir().join(format!(
             "bmux-missing-config-override-{}-{}.toml",
             std::process::id(),
             SystemTime::now()
@@ -5847,7 +5823,7 @@ timeout_profile = "missing"
         let _env_guard = EnvVarGuard::unset(BMUX_CONFIG_ENV);
         let _no_base_guard = EnvVarGuard::unset("BMUX_NO_BASE_CONFIG");
 
-        let dir = std::env::temp_dir().join(format!(
+        let dir = switchy_env::temp_dir().join(format!(
             "bmux-base-layer-test-{}-{}",
             std::process::id(),
             SystemTime::now()
@@ -5855,17 +5831,17 @@ timeout_profile = "missing"
                 .expect("system time")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&dir).expect("mkdir");
+        switchy_fs::sync::create_dir_all(&dir).expect("mkdir");
 
         let base_path = dir.join("base.toml");
-        std::fs::write(
+        switchy_fs::sync::write(
             &base_path,
             "[general]\nserver_timeout = 999\nscrollback_limit = 555\n",
         )
         .expect("write base");
 
         let primary_path = dir.join("bmux.toml");
-        std::fs::write(&primary_path, "[general]\nscrollback_limit = 1234\n")
+        switchy_fs::sync::write(&primary_path, "[general]\nscrollback_limit = 1234\n")
             .expect("write primary");
 
         // Use the "explicit overrides" path: pass a non-empty overrides set
@@ -5891,26 +5867,26 @@ timeout_profile = "missing"
             .expect("load without base");
         assert_ne!(config_no_base.general.server_timeout, 999);
 
-        std::fs::remove_dir_all(&dir).ok();
+        switchy_fs::sync::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn removed_status_position_is_rejected_with_plugin_migration() {
         let path = temp_config_path();
-        std::fs::write(&path, "[appearance]\nstatus_position = 'TOP'\n")
+        switchy_fs::sync::write(&path, "[appearance]\nstatus_position = 'TOP'\n")
             .expect("write removed setting");
 
         let error = BmuxConfig::load_from_path(&path).expect_err("removed setting must fail");
         let message = error.to_string();
         assert!(message.contains("appearance.status_position"));
         assert!(message.contains("bmux.tab_bar"));
-        std::fs::remove_dir_all(path.parent().expect("config parent")).ok();
+        switchy_fs::sync::remove_dir_all(path.parent().expect("config parent")).ok();
     }
 
     #[test]
     fn removed_scoped_status_position_is_rejected_with_plugin_migration() {
         let path = temp_config_path();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             "[bmux.scopes.pane.config.appearance]\nstatus_position = 'TOP'\n",
         )
@@ -5926,7 +5902,7 @@ timeout_profile = "missing"
         let message = error.to_string();
         assert!(message.contains("status_position"));
         assert!(message.contains("bmux.tab_bar"));
-        std::fs::remove_dir_all(path.parent().expect("config parent")).ok();
+        switchy_fs::sync::remove_dir_all(path.parent().expect("config parent")).ok();
     }
 
     #[test]
@@ -5934,10 +5910,10 @@ timeout_profile = "missing"
         let global_path = temp_config_path();
         let dir = global_path.parent().expect("temp config parent");
         let project = dir.join("project");
-        std::fs::create_dir_all(&project).expect("create project dir");
-        std::fs::write(&global_path, "[appearance]\npane_border_style = 'SINGLE'\n")
+        switchy_fs::sync::create_dir_all(&project).expect("create project dir");
+        switchy_fs::sync::write(&global_path, "[appearance]\npane_border_style = 'SINGLE'\n")
             .expect("write global config");
-        std::fs::write(
+        switchy_fs::sync::write(
             project.join("bmux.toml"),
             "[appearance]\npane_border_style = 'DOUBLE'\n",
         )
@@ -5955,7 +5931,7 @@ timeout_profile = "missing"
             config.appearance.pane_border_style,
             super::BorderStyle::Double
         ));
-        std::fs::remove_dir_all(dir).ok();
+        switchy_fs::sync::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -5963,10 +5939,10 @@ timeout_profile = "missing"
         let global_path = temp_config_path();
         let dir = global_path.parent().expect("temp config parent");
         let project = dir.join("project");
-        std::fs::create_dir_all(&project).expect("create project dir");
-        std::fs::write(&global_path, "[appearance]\npane_border_style = 'SINGLE'\n")
+        switchy_fs::sync::create_dir_all(&project).expect("create project dir");
+        switchy_fs::sync::write(&global_path, "[appearance]\npane_border_style = 'SINGLE'\n")
             .expect("write global config");
-        std::fs::write(
+        switchy_fs::sync::write(
             project.join("bmux.toml"),
             "[appearance]\npane_border_style = 'DOUBLE'\n",
         )
@@ -5997,7 +5973,7 @@ timeout_profile = "missing"
             new_pane_config.appearance.pane_border_style,
             super::BorderStyle::Double
         ));
-        std::fs::remove_dir_all(dir).ok();
+        switchy_fs::sync::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -6005,10 +5981,10 @@ timeout_profile = "missing"
         let global_path = temp_config_path();
         let dir = global_path.parent().expect("temp config parent");
         let project = dir.join("project");
-        std::fs::create_dir_all(&project).expect("create project dir");
-        std::fs::write(&global_path, "[appearance]\npane_border_style = 'SINGLE'\n")
+        switchy_fs::sync::create_dir_all(&project).expect("create project dir");
+        switchy_fs::sync::write(&global_path, "[appearance]\npane_border_style = 'SINGLE'\n")
             .expect("write global config");
-        std::fs::write(
+        switchy_fs::sync::write(
             project.join("bmux.toml"),
             "[bmux.config]\ndefault_scope = ['new-pane']\n\n[appearance]\npane_border_style = 'DOUBLE'\n",
         )
@@ -6039,7 +6015,7 @@ timeout_profile = "missing"
             new_pane_config.appearance.pane_border_style,
             super::BorderStyle::Double
         ));
-        std::fs::remove_dir_all(dir).ok();
+        switchy_fs::sync::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -6059,11 +6035,11 @@ timeout_profile = "missing"
     fn log_limits_fall_back_to_the_common_ones_and_then_to_their_defaults() {
         let limits = |toml: &str| {
             let path = temp_config_path();
-            std::fs::write(&path, toml).expect("write logs config");
+            switchy_fs::sync::write(&path, toml).expect("write logs config");
             let logs = BmuxConfig::load_from_path(&path)
                 .expect("load logs config")
                 .logs;
-            std::fs::remove_dir_all(path.parent().expect("temp config parent")).ok();
+            switchy_fs::sync::remove_dir_all(path.parent().expect("temp config parent")).ok();
             [
                 logs.server_limits(),
                 logs.client_limits(),
@@ -6087,7 +6063,7 @@ timeout_profile = "missing"
     #[test]
     fn scrollback_behavior_parses_frozen_mode_and_preserves_zero_sentinels() {
         let path = temp_config_path();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             "[behavior.scrollback]\nmode = 'frozen'\nmax_frozen_panes = 0\nauto_unfreeze_after = 0\npersist_pane_modes = true\n\n[[behavior.scrollback.pane_rules]]\nmatch_command = 'journal*'\nmatch_name = 'logs*'\nmatch_shell = '*/fish'\nmode = 'frozen'\n",
         )
@@ -6103,7 +6079,7 @@ timeout_profile = "missing"
         assert_eq!(rule.match_name.as_deref(), Some("logs*"));
         assert_eq!(rule.match_shell.as_deref(), Some("*/fish"));
         assert_eq!(rule.mode, ScrollbackMode::Frozen);
-        std::fs::remove_dir_all(path.parent().expect("temp config parent")).ok();
+        switchy_fs::sync::remove_dir_all(path.parent().expect("temp config parent")).ok();
     }
 
     #[test]
@@ -6111,10 +6087,10 @@ timeout_profile = "missing"
         let global_path = temp_config_path();
         let dir = global_path.parent().expect("temp config parent");
         let project = dir.join("project");
-        std::fs::create_dir_all(&project).expect("create project dir");
-        std::fs::write(&global_path, "[appearance]\npane_border_style = 'SINGLE'\n")
+        switchy_fs::sync::create_dir_all(&project).expect("create project dir");
+        switchy_fs::sync::write(&global_path, "[appearance]\npane_border_style = 'SINGLE'\n")
             .expect("write global config");
-        std::fs::write(
+        switchy_fs::sync::write(
             project.join("bmux.toml"),
             "[bmux.config]\ndefault_scope = []\n\n[bmux.scopes.pane.config.appearance]\npane_border_style = 'DOUBLE'\n",
         )
@@ -6145,7 +6121,7 @@ timeout_profile = "missing"
             new_pane_config.appearance.pane_border_style,
             super::BorderStyle::Single
         ));
-        std::fs::remove_dir_all(dir).ok();
+        switchy_fs::sync::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -6180,7 +6156,7 @@ timeout_profile = "missing"
     #[test]
     fn scheduling_config_parses_overrides_and_clamps_nice_adjustment() {
         let path = temp_config_path();
-        std::fs::write(
+        switchy_fs::sync::write(
             &path,
             "[performance.scheduling]\nmode = 'os_default'\nnice_adjustment = -5\nisolate_pane_children = false\nsystemd_scope = false\n",
         )
@@ -6195,16 +6171,16 @@ timeout_profile = "missing"
         assert!(!config.performance.scheduling.isolate_pane_children);
         assert!(!config.performance.scheduling.systemd_scope);
 
-        std::fs::write(&path, "[performance.scheduling]\nnice_adjustment = -99\n")
+        switchy_fs::sync::write(&path, "[performance.scheduling]\nnice_adjustment = -99\n")
             .expect("write too-low nice config");
         let low = BmuxConfig::load_from_path(&path).expect("clamp low nice");
         assert_eq!(low.performance.scheduling.nice_adjustment, -20);
 
-        std::fs::write(&path, "[performance.scheduling]\nnice_adjustment = 15\n")
+        switchy_fs::sync::write(&path, "[performance.scheduling]\nnice_adjustment = 15\n")
             .expect("write positive nice config");
         let high = BmuxConfig::load_from_path(&path).expect("clamp positive nice");
         assert_eq!(high.performance.scheduling.nice_adjustment, 0);
 
-        std::fs::remove_dir_all(path.parent().expect("temp config parent")).ok();
+        switchy_fs::sync::remove_dir_all(path.parent().expect("temp config parent")).ok();
     }
 }

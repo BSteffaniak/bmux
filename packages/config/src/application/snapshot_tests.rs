@@ -46,7 +46,7 @@ fn snapshot() -> bmux_toml::Value {
 #[test]
 fn ordinary_loader_preserves_captured_literal_tokens_in_marked_snapshot() {
     let snapshot = snapshot();
-    let root = std::env::temp_dir().join(format!(
+    let root = switchy_env::temp_dir().join(format!(
         "bmux-marked-snapshot-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
@@ -54,9 +54,9 @@ fn ordinary_loader_preserves_captured_literal_tokens_in_marked_snapshot() {
             .unwrap()
             .as_nanos()
     ));
-    std::fs::create_dir(&root).unwrap();
+    switchy_fs::sync::create_dir_all(&root).unwrap();
     let path = root.join("snapshot.toml");
-    std::fs::write(&path, bmux_toml::to_string(&snapshot).unwrap()).unwrap();
+    switchy_fs::sync::write(&path, bmux_toml::to_string(&snapshot).unwrap()).unwrap();
     let config = BmuxConfig::load_from_path(&path).unwrap();
     assert_eq!(
         config.plugins.search_paths,
@@ -77,7 +77,7 @@ fn ordinary_loader_preserves_captured_literal_tokens_in_marked_snapshot() {
         snapshot["unknown_extension"]["token"].as_str(),
         Some("private-value")
     );
-    std::fs::remove_dir_all(root).unwrap();
+    switchy_fs::sync::remove_dir_all(root).unwrap();
 }
 
 #[test]

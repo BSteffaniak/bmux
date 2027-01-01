@@ -1088,14 +1088,14 @@ mod tests {
 
     #[test]
     fn a_profile_that_turns_off_the_prefix_of_another_is_named() {
-        let dir = switchy_fs::standard::temp_dir::tempdir().unwrap();
+        let dir = switchy_fs::tempdir().unwrap();
         let file = dir.path().join("bmux.toml");
         let cleared = |extends: &str, own: &str| {
             let text = format!(
                 "{own}[composition]\nactive_profile = \"mine\"\n\
                  [composition.profiles.mine]\nextends = [{extends}]\n"
             );
-            std::fs::write(&file, text).unwrap();
+            switchy_fs::sync::write(&file, text).unwrap();
             cleared_prefix(&file, &ConfigLoadOverrides::default()).unwrap()
         };
         let both = Some(("tmux_compat".to_owned(), "zellij_compat".to_owned()));

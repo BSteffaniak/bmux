@@ -58,7 +58,9 @@ fn closed_schema_and_runtime_isolation() {
     }
     assert!(ArtifactApprovalStore::parse_for_runtime(&text, &runtime("b")).is_err());
 }
-#[cfg(unix)]
+// Simulated files have no owners to check, so a simulator build approves nothing: see
+// `open_protected`. What follows is about those checks.
+#[cfg(all(unix, not(feature = "simulator")))]
 #[test]
 fn user_ancestor_and_final_directory_symlinks_and_regular_ancestors_reject() {
     use std::{
@@ -97,7 +99,7 @@ fn user_ancestor_and_final_directory_symlinks_and_regular_ancestors_reject() {
     fs::remove_dir_all(root).unwrap();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "simulator")))]
 #[test]
 fn protected_system_aliases_preserve_absence_and_valid_approval() {
     use std::{fs, os::unix::fs::PermissionsExt};
@@ -129,7 +131,7 @@ fn protected_system_aliases_preserve_absence_and_valid_approval() {
     fs::remove_dir_all(alias_root).unwrap();
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "simulator")))]
 #[test]
 fn absent_invalid_insecure_and_repository_overlay_are_distinct() {
     use std::{
@@ -185,7 +187,7 @@ fn absent_invalid_insecure_and_repository_overlay_are_distinct() {
     fs::remove_dir_all(root).unwrap();
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "simulator")))]
 #[test]
 fn rejected_paths_report_path_owner_and_mode() {
     use std::{fs, os::unix::fs::PermissionsExt};
