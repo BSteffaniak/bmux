@@ -353,6 +353,9 @@ impl ServerEnv {
     pub fn isolate_shell_config(&mut self) {
         let home = self.root().join("home");
         std::fs::create_dir_all(home.join(".config")).unwrap();
+        // Ubuntu's /etc/zsh/zshrc loads completions for everybody, and where others may write to
+        // their directories (as on GitHub's machines) zsh asks about it before its first prompt.
+        std::fs::write(home.join(".zshenv"), "skip_global_compinit=1\n").unwrap();
         self.shell_home = Some(home);
     }
 
