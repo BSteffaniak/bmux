@@ -111,6 +111,10 @@ fn labelled(label: &str) -> String {
 /// Make the parts of the plugin in `directories` the selected version, or
 /// none.
 fn select(root: &Path, directories: &[PathBuf], compatibility: &str) {
+    select_of(PLUGIN, root, directories, compatibility);
+}
+
+fn select_of(plugin: &str, root: &Path, directories: &[PathBuf], compatibility: &str) {
     let installed = bmux_plugin::discover_installed_artifacts(root).expect("installed artifacts");
     let mut current: Option<bmux_plugin::SelectedVersion> = None;
     for directory in directories {
@@ -132,12 +136,12 @@ fn select(root: &Path, directories: &[PathBuf], compatibility: &str) {
     }
     let selection = bmux_plugin::PluginSelection {
         format: bmux_plugin::PLUGIN_SELECTION_FORMAT,
-        plugin_id: PLUGIN.to_string(),
+        plugin_id: plugin.to_string(),
         current,
         previous: None,
         staged: None,
     };
-    let path = root.join(PLUGIN).join(bmux_plugin::PLUGIN_SELECTION_FILE);
+    let path = root.join(plugin).join(bmux_plugin::PLUGIN_SELECTION_FILE);
     std::fs::write(path, serde_json::to_vec(&selection).unwrap()).expect("select version");
 }
 
@@ -281,6 +285,11 @@ async fn bump(client: &mut BmuxClient) -> u64 {
     )
     .await
     .expect("bump")
+}
+
+#[derive(serde::Serialize)]
+struct ChangePlugins {
+    plugin_id: &'static str,
 }
 
 #[derive(serde::Serialize)]
@@ -497,6 +506,67 @@ async fn only_plugins_that_handle_events_get_them() {
         .filter(|line| !line.contains("bmux.pane_runtime") && !line.contains(PLUGIN))
         .collect();
     assert!(needless.is_empty(), "{needless:#?}");
+    drop(client);
+    fixture.server.finish();
+}
+
+/// Changing which plugins run is for the owner, and for what the host was built with. What a plugin
+/// declares that it needs does not change that.
+#[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_installed_plugin_cannot_change_which_plugins_run() {
+    const OTHER: &str = "example.hello";
+    let mut fixture = Fixture::new("live-plugin-asks");
+    let one = package("one", &fixture.editions);
+    fixture.install(&one);
+    fixture.server.start();
+    let mut client = fixture.connect("live-plugin-test").await;
+    let runs = |plugins: Vec<RunningPlugin>| plugins.iter().any(|plugin| plugin.id == OTHER);
+    // What there is to change: a plugin installed meanwhile, which starts once somebody asks.
+    let root = fixture.server.data_dir.join("installed-plugins");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("workspace root")
+        .join("examples/hello-plugin/Cargo.toml");
+    let other =
+        packaging::package_plugin_component_with(&manifest, "hello", "backend", &[], Some(&root));
+    select_of(OTHER, &root, &[other], bmux_plugin::HOST_BUILD);
+    assert!(!runs(running(&mut client).await));
+    let asked: Result<String, String> = invoke(
+        &mut client,
+        (
+            "example.live.use",
+            InvokeServiceKind::Command,
+            "live-commands/v1",
+            "change-plugins",
+        ),
+        &ChangePlugins { plugin_id: OTHER },
+    )
+    .await;
+    let started = runs(running(&mut client).await);
+    let refusal = asked.expect_err(&format!("a plugin did that; {OTHER} runs: {started}"));
+    assert!(
+        refusal.contains("may not change which plugins run"),
+        "{refusal}"
+    );
+    assert!(!started);
+    let change: Change = invoke(
+        &mut client,
+        (
+            "bmux.plugins.manage",
+            InvokeServiceKind::Command,
+            host_plugins_commands::INTERFACE_ID_STR,
+            host_plugins_commands::OP_SYNC.as_str(),
+        ),
+        &host_plugins_commands::client::SyncRequest {
+            plugin_id: OTHER.to_string(),
+            reload: false,
+        },
+    )
+    .await
+    .expect("the owner's client may");
+    assert_eq!(change, Change::Started);
+    assert!(runs(running(&mut client).await));
     drop(client);
     fixture.server.finish();
 }

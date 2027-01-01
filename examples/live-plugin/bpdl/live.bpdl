@@ -23,6 +23,10 @@ interface live-commands {
     /// Answer with the edition after `millis`, on the instance that took the
     /// call.
     command hold(millis: u64) -> string;
+    /// Ask the host to bring `plugin-id` in line with what is installed, and
+    /// answer what that did. It refuses: only a plugin it was built with may
+    /// ask that.
+    command change-plugins(plugin-id: string) -> string;
 }
 
 /// The count, retained for clients that attach later.
@@ -40,6 +44,7 @@ world live {
     provide live-commands;
     provide live-events capability example.live.use;
     provide capability example.live.input;
+    require capability bmux.plugins.manage;
     publish "example.live/live-events" state forward;
 }
 

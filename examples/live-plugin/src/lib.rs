@@ -44,6 +44,7 @@ use bmux_plugin::layout::{LayoutEdge, LayoutExtent, PluginLayoutId, PluginLayout
 use bmux_plugin::surface::PluginSurfaceTarget;
 use bmux_plugin_sdk::PluginEvent;
 use bmux_plugin_sdk::author::{self, Activation, Call, Deactivation, Declarations, Plugin};
+use bmux_plugin_sdk::host_points::host_plugins_commands;
 use bmux_plugin_ui::{Effects, Element, Mount, MountedUi, PluginUi, ViewCx};
 use declaration::commands::{EDITION as EDITION_COMMAND, EditionArgs};
 use declaration::provides::{live_commands, live_events, live_state};
@@ -184,6 +185,14 @@ impl live_commands::v1::LiveCommands for Live {
     async fn hold(&self, _cx: &Call, millis: u64) -> author::Result<String> {
         bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(millis)).await;
         Ok(EDITION.to_owned())
+    }
+
+    async fn change_plugins(&self, cx: &Call, plugin_id: String) -> author::Result<String> {
+        let host = cx.require_host("change-plugins")?.clone();
+        let change = host_plugins_commands::v1::Client::remote(host)
+            .sync(plugin_id, false)
+            .await?;
+        Ok(format!("{change:?}"))
     }
 }
 
