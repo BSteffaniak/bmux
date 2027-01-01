@@ -1157,6 +1157,8 @@ impl ProductionPlugin {
                 .await;
                 if activated.is_ok() {
                     self.set_own_calls(calls);
+                    self.active
+                        .store(true, switchy_thread::sync::atomic::Ordering::Release);
                 }
                 activated
             }
@@ -1297,6 +1299,35 @@ impl ProductionPlugin {
             Backend::Scoped(execution) => execution.drain_background_tasks().await,
         }
     }
+    /// Whether there is an activation to end: one that succeeded, or failed
+    /// without being cleaned up.
+    pub(in crate::runtime) fn needs_deactivation(&self) -> bool {
+        use bmux_plugin_runtime::LifecycleState;
+        match &self.backend {
+            Backend::Process(_) => self
+                .active
+                .load(switchy_thread::sync::atomic::Ordering::Acquire),
+            Backend::Scoped(execution) => !matches!(
+                execution.scope().state(),
+                Ok(LifecycleState::Created | LifecycleState::Destroyed)
+            ),
+        }
+    }
+
+    /// Whether nothing of this instance is left to stop.
+    pub(in crate::runtime) fn is_released(&self) -> bool {
+        matches!(&self.backend, Backend::Scoped(execution) if execution.is_destroyed())
+    }
+
+    /// Let go of an instance without an activation, and of the runtime it
+    /// holds. Once more does nothing.
+    pub(in crate::runtime) async fn release_unactivated(&self) -> bmux_plugin_sdk::Result<()> {
+        match &self.backend {
+            Backend::Process(_) => Ok(()),
+            Backend::Scoped(execution) => execution.destroy().await,
+        }
+    }
+
     pub(in crate::runtime) async fn deactivate_async(
         &self,
         context: &NativeLifecycleContext,
@@ -1307,6 +1338,10 @@ impl ProductionPlugin {
                     on_blocking_worker(plugin, context, bmux_plugin::LoadedPlugin::deactivate)
                         .await;
                 self.set_own_calls(None);
+                if deactivated.is_ok() {
+                    self.active
+                        .store(false, switchy_thread::sync::atomic::Ordering::Release);
+                }
                 deactivated
             }
             Backend::Scoped(execution) => {

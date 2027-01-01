@@ -2569,6 +2569,75 @@ pub(super) async fn deactivate_loaded_plugins(
     .await
 }
 
+/// What a server that starts has loaded so far. A start that fails has to
+/// [give it up](Self::give_up): each loaded plugin keeps the runtime alive,
+/// and the process ends only after the runtime.
+#[derive(Default)]
+pub(super) struct StartingPlugins(Option<Starting>);
+
+struct Starting {
+    live: LivePlugins,
+    /// Plugins that stop still call it.
+    server: bmux_server::BmuxServer,
+    /// No other server starts before these plugins stopped.
+    _ownership: Option<Arc<super::startup_ownership::StartupOwnership>>,
+    config: BmuxConfig,
+    paths: ConfigPaths,
+}
+
+impl StartingPlugins {
+    pub(super) fn loaded(
+        &mut self,
+        server: &bmux_server::BmuxServer,
+        ownership: Option<&Arc<super::startup_ownership::StartupOwnership>>,
+        live: &LivePlugins,
+        config: &BmuxConfig,
+        paths: &ConfigPaths,
+    ) {
+        self.0 = Some(Starting {
+            live: live.clone(),
+            server: server.clone(),
+            _ownership: ownership.cloned(),
+            config: config.clone(),
+            paths: paths.clone(),
+        });
+    }
+
+    /// The server tears its plugins down itself from here on.
+    pub(super) fn leave(&mut self) {
+        self.0 = None;
+    }
+
+    /// Stop the plugins of a server that did not start, those that never
+    /// activated included.
+    pub(super) async fn give_up(self) {
+        // Also when a later plugin did not load: the first ones are here.
+        LOADED_PLUGIN_CACHE.with(|cache| cache.borrow_mut().clear());
+        let Some(starting) = self.0 else { return };
+        // It saves nothing, so all waits share the bound of a process that ends.
+        bmux_plugin_runtime::begin_shutdown();
+        let loaded = starting.live.snapshot();
+        // A failed activation has already ended that of the others.
+        let stopping: Vec<_> = loaded
+            .iter()
+            .filter(|plugin| !plugin.is_released())
+            .cloned()
+            .collect();
+        if let Err(error) = deactivate_loaded_plugins(
+            &stopping,
+            &loaded,
+            &starting.server.extension_points(),
+            &starting.config,
+            &starting.paths,
+            &bmux_plugin_runtime::shutdown_progress::ShutdownProgress::default(),
+        )
+        .await
+        {
+            warn!("plugins of a server that did not start: {error:#}");
+        }
+    }
+}
+
 /// One plugin's part in server shutdown, as [`tear_down_plugins`] drives it.
 trait PluginTeardown: Sync {
     fn plugin_id(&self) -> &str;
@@ -2576,7 +2645,8 @@ trait PluginTeardown: Sync {
     fn cancel(&self) -> bmux_plugin_sdk::Result<()>;
     /// Wait for the plugin's background work to settle.
     fn drain(&self) -> impl std::future::Future<Output = bmux_plugin_sdk::Result<()>> + Send;
-    /// Whether the plugin was activated, so must be deactivated.
+    /// Whether the plugin has something to end: its activation, or without
+    /// one the instance itself.
     fn deactivates(&self) -> bool;
     fn deactivate(&self) -> impl std::future::Future<Output = Result<()>> + Send;
 }
@@ -2669,10 +2739,17 @@ impl PluginTeardown for LoadedPluginTeardown<'_> {
     }
 
     fn deactivates(&self) -> bool {
-        self.plugin.declaration.lifecycle.activate_on_startup
+        self.plugin.declaration.lifecycle.activate_on_startup || !self.plugin.needs_deactivation()
     }
 
     async fn deactivate(&self) -> Result<()> {
+        if !self.plugin.needs_deactivation() {
+            return self
+                .plugin
+                .release_unactivated()
+                .await
+                .with_context(|| format!("failed releasing plugin '{}'", self.plugin_id()));
+        }
         let context = plugin_lifecycle_context(
             self.config,
             self.paths,

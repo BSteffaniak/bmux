@@ -521,6 +521,7 @@ fn server_start_child_arguments(
 #[cfg(test)]
 #[test]
 fn server_start_future_size_diagnostic() {
+    let mut starting = super::plugin_runtime::StartingPlugins::default();
     switchy_process::eprintln!(
         "server_start_inner bytes={}",
         super::dispatch::future_size(|| {
@@ -532,6 +533,7 @@ fn server_start_future_size_diagnostic() {
                 None,
                 None,
                 None,
+                &mut starting,
             )
         })
     );
@@ -561,6 +563,7 @@ pub(super) fn run_server_start(
     startup_recording: Option<ManualRecordingStartOptions>,
     runtime_owner: Option<crate::runtime_owner::RuntimeOwner>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<u8>> + Send>> {
+    let mut starting = super::plugin_runtime::StartingPlugins::default();
     super::dispatch::startup_future_marker(
         "server_start.before_construct",
         super::dispatch::future_size(|| {
@@ -572,18 +575,27 @@ pub(super) fn run_server_start(
                 pane_shell_integration_override,
                 startup_recording.clone(),
                 runtime_owner.clone(),
+                &mut starting,
             )
         }),
     );
-    Box::pin(run_server_start_inner(
-        daemon,
-        foreground_internal,
-        rolling_enabled_override,
-        rolling_options,
-        pane_shell_integration_override,
-        startup_recording,
-        runtime_owner,
-    ))
+    Box::pin(async move {
+        let result = Box::pin(run_server_start_inner(
+            daemon,
+            foreground_internal,
+            rolling_enabled_override,
+            rolling_options,
+            pane_shell_integration_override,
+            startup_recording,
+            runtime_owner,
+            &mut starting,
+        ))
+        .await;
+        if result.is_err() {
+            Box::pin(starting.give_up()).await;
+        }
+        result
+    })
 }
 
 /// Unknown and dynamically supplied plugins cannot opt into an unmediated
@@ -599,7 +611,8 @@ fn keeps_a_local_shell(plugin: &super::plugin_runtime::ProductionPlugin) -> bool
             .any(|f| f.as_str() == "core.local_terminal.compatible.v1")
 }
 
-#[allow(clippy::too_many_lines)]
+// `run_server_start`'s arguments, one per command-line option, and what it gives up.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 async fn run_server_start_inner(
     daemon: bool,
     foreground_internal: bool,
@@ -608,6 +621,7 @@ async fn run_server_start_inner(
     pane_shell_integration_override: Option<bool>,
     startup_recording: Option<ManualRecordingStartOptions>,
     runtime_owner: Option<crate::runtime_owner::RuntimeOwner>,
+    starting: &mut super::plugin_runtime::StartingPlugins,
 ) -> Result<u8> {
     super::dispatch::startup_future_marker("server_start.first_poll", 0);
     let local_connection_context = ConnectionContext::new(Some("local"));
@@ -649,7 +663,7 @@ async fn run_server_start_inner(
         let ownership = super::startup_ownership::StartupOwnership::acquire(&paths)?;
         ownership.prepare_endpoint().await?;
         cleanup_stale_pid_file().await?;
-        Some(ownership)
+        Some(std::sync::Arc::new(ownership))
     };
     let startup_recording = match startup_recording {
         Some(options) => Some(options),
@@ -847,6 +861,13 @@ async fn run_server_start_inner(
     let live_plugins = super::plugin_runtime::LivePlugins::new(load_enabled_plugins(
         &config, &paths, &registry, &loading,
     )?);
+    starting.loaded(
+        &server,
+        startup_ownership.as_ref(),
+        &live_plugins,
+        &config,
+        &paths,
+    );
     let facts = super::plugin_runtime::LiveFacts::new(super::plugin_kernel::HostFacts::new(
         &config,
         &paths,
@@ -1107,6 +1128,7 @@ async fn run_server_start_inner(
     let loaded_plugins = live_plugins.snapshot();
     dispatch_stopping_event(&loaded_plugins).await;
     switchy_log::info!("shutdown plugin teardown started");
+    starting.leave();
     // The run ended with what the lifecycle participants saved, or failed.
     let saved = run_result.is_ok();
     bmux_plugin_runtime::begin_shutdown();
