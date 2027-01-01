@@ -109,6 +109,91 @@ fn a_definition_says_whether_the_plugin_handles_events() {
     assert!(!unknown.declarations().unwrap().ignores_events);
 }
 
+/// Notes what it hears: an event's kind, or how many it missed.
+struct Noting<const TOLD: bool>(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+impl<const TOLD: bool> Noting<TOLD> {
+    fn note(&self, heard: String) {
+        self.0.lock().unwrap().push(heard);
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // As handlers are written.
+    async fn heard(&self, event: crate::PluginEvent) -> Result<()> {
+        self.note(event.kind.as_str().to_owned());
+        Ok(())
+    }
+
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // As handlers are written.
+    async fn missed(&self, count: u64) -> Result<()> {
+        self.note(format!("missed {count}"));
+        Ok(())
+    }
+}
+impl<const TOLD: bool> Plugin for Noting<TOLD> {
+    fn declare(d: &mut Declarations<Self>) {
+        d.on_event(Self::heard);
+        if TOLD {
+            d.on_events_missed(Self::missed);
+        }
+    }
+}
+
+struct OnlyMissed;
+impl OnlyMissed {
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)] // As handlers are written.
+    async fn missed(&self, _: u64) -> Result<()> {
+        Ok(())
+    }
+}
+impl Plugin for OnlyMissed {
+    fn declare(d: &mut Declarations<Self>) {
+        d.on_events_missed(Self::missed);
+    }
+}
+
+#[test]
+fn a_handler_of_missed_events_needs_one_of_events() {
+    let error = declarations::<OnlyMissed>(HEADER).err().unwrap();
+    assert!(error.contains("no `on_event`"), "{error}");
+}
+
+/// What a plugin hears of `events`.
+fn hears<const TOLD: bool>(events: Vec<crate::PluginEvent>) -> Vec<String> {
+    use crate::definition::PluginInstance as _;
+    use std::task::{Context, Poll, Waker};
+    let notes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let plugin = Noting::<TOLD>(std::sync::Arc::clone(&notes));
+    let instance = super::DeclaredInstance::new(plugin, HEADER, &[]).unwrap();
+    for event in events {
+        let mut handled = instance.event(event);
+        // These handlers never wait.
+        let answer = handled
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        assert!(matches!(answer, Poll::Ready(Ok(()))));
+    }
+    drop(instance);
+    std::sync::Arc::into_inner(notes)
+        .expect("the instance is gone")
+        .into_inner()
+        .unwrap()
+}
+
+#[test]
+fn missed_events_reach_their_handler_or_that_of_events() {
+    let events = || {
+        let other = crate::PluginEventKind::from_static("acme.host/opened");
+        vec![
+            crate::PluginEvent::typed(other, &()).unwrap(),
+            crate::PluginEvent::events_missed(3),
+        ]
+    };
+    assert_eq!(hears::<true>(events()), ["acme.host/opened", "missed 3"]);
+    assert_eq!(
+        hears::<false>(events()),
+        ["acme.host/opened", "bmux.core/events_missed"]
+    );
+}
+
 #[test]
 fn a_contribution_takes_the_manifest_data() {
     let data = payload("files");

@@ -140,6 +140,23 @@ where
     }
 }
 
+/// A handler of missed host events: `async fn(&self, u64) -> Result<()>`.
+pub trait MissedEventsHandler<'a, P: 'a>: Send + Sync {
+    type Future: Future<Output = Result<()>> + Send + 'a;
+    fn call(&self, plugin: &'a P, count: u64) -> Self::Future;
+}
+
+impl<'a, P: 'a, F, Fut> MissedEventsHandler<'a, P> for F
+where
+    F: Fn(&'a P, u64) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<()>> + Send + 'a,
+{
+    type Future = Fut;
+    fn call(&self, plugin: &'a P, count: u64) -> Fut {
+        self(plugin, count)
+    }
+}
+
 type Dispatch<P> =
     for<'a> fn(&'a P, Call, NativeServiceContext) -> BoxFuture<'a, Result<ServiceResponse>>;
 type DispatchStreaming<P> = for<'a> fn(
@@ -160,6 +177,7 @@ type SettingsFn<P> =
     Box<dyn for<'a> Fn(&'a P, Option<bmux_toml::Value>) -> BoxFuture<'a, Result<()>> + Send + Sync>;
 type EventFn<P> =
     Box<dyn for<'a> Fn(&'a P, PluginEvent) -> BoxFuture<'a, Result<()>> + Send + Sync>;
+type MissedEventsFn<P> = Box<dyn for<'a> Fn(&'a P, u64) -> BoxFuture<'a, Result<()>> + Send + Sync>;
 /// Registers typed handles for interfaces whose providers are not generated
 /// author bindings, with the host's registration context.
 pub type TypedServicesFn<P> =
@@ -281,6 +299,7 @@ pub struct Declarations<P> {
     commands: Vec<Command<P>>,
     contributions: Vec<Contribution<P>>,
     events: Option<EventFn<P>>,
+    events_missed: Option<MissedEventsFn<P>>,
     settings: Option<SettingsFn<P>>,
     emitted: Vec<(PluginEventKind, EventDelivery)>,
     subscribed: Vec<PluginEventKind>,
@@ -297,6 +316,7 @@ impl<P> Default for Declarations<P> {
             commands: Vec::new(),
             contributions: Vec::new(),
             events: None,
+            events_missed: None,
             settings: None,
             emitted: Vec::new(),
             subscribed: Vec::new(),
@@ -503,6 +523,59 @@ impl<P: Send + Sync + 'static> Declarations<P> {
         self
     }
 
+    /// Hear that host events were lost, with how many at most. The host drops
+    /// the oldest events of a plugin that is far behind. This is called where
+    /// they are missing and means: read again whatever you keep. Events that
+    /// happened since may repeat what was read. Without this handler
+    /// [`Declarations::on_event`]'s gets the event
+    /// ([`PluginEvent::missed_events`]).
+    ///
+    /// ```
+    /// use bmux_plugin_sdk::PluginEvent;
+    /// use bmux_plugin_sdk::author::{Declarations, Plugin, Result};
+    /// use std::collections::BTreeSet;
+    /// use std::sync::Mutex;
+    ///
+    /// /// Keeps the names of what is open.
+    /// #[derive(Default)]
+    /// struct Open(Mutex<BTreeSet<String>>);
+    ///
+    /// impl Open {
+    ///     /// Ask whoever owns the list for all of it.
+    ///     async fn read(&self) -> Result<BTreeSet<String>> {
+    ///         Ok(BTreeSet::new())
+    ///     }
+    ///
+    ///     async fn changed(&self, event: PluginEvent) -> Result<()> {
+    ///         if let Some(name) = event.payload["opened"].as_str() {
+    ///             self.0.lock().unwrap().insert(name.to_owned());
+    ///         }
+    ///         Ok(())
+    ///     }
+    ///
+    ///     async fn missed(&self, _count: u64) -> Result<()> {
+    ///         let open = self.read().await?;
+    ///         *self.0.lock().unwrap() = open;
+    ///         Ok(())
+    ///     }
+    /// }
+    ///
+    /// impl Plugin for Open {
+    ///     fn declare(d: &mut Declarations<Self>) {
+    ///         d.on_event(Self::changed).on_events_missed(Self::missed);
+    ///     }
+    /// }
+    /// ```
+    pub fn on_events_missed<F>(&mut self, handler: F) -> &mut Self
+    where
+        F: for<'a> MissedEventsHandler<'a, P> + Copy + 'static,
+    {
+        self.events_missed = Some(Box::new(move |plugin, count| {
+            Box::pin(async move { handler.call(plugin, count).await })
+        }));
+        self
+    }
+
     /// Take changed settings while the plugin runs. A plugin that declares
     /// `live-settings` in its BPDL component is called with what
     /// [`Activation::settings`] would give now. When it refuses them with an
@@ -585,6 +658,11 @@ impl<P: Send + Sync + 'static> Declarations<P> {
         if manifest.live_settings && self.settings.is_none() {
             return Err(Error::failed(
                 "the manifest declares `live-settings` but declare() has no `on_settings`",
+            ));
+        }
+        if self.events_missed.is_some() && self.events.is_none() {
+            return Err(Error::failed(
+                "declare() has `on_events_missed` but no `on_event`, so there is nothing to miss",
             ));
         }
         let mut provided = BTreeSet::new();
@@ -1331,6 +1409,11 @@ impl<P: Plugin> PluginInstance for DeclaredInstance<P> {
                         "this plugin takes no settings while it runs",
                     )),
                 };
+            }
+            if let Some(count) = event.missed_events()
+                && let Some(handler) = &self.declarations.events_missed
+            {
+                return handler(&self.plugin, count).await;
             }
             match &self.declarations.events {
                 Some(handler) => handler(&self.plugin, event).await,

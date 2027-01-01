@@ -1556,6 +1556,7 @@ impl LoadedPlugin {
     pub fn receives_event(&self, event: &PluginEvent) -> bool {
         self.declaration.event_subscriptions.is_empty()
             || event.is_settings_changed()
+            || event.missed_events().is_some()
             || self
                 .declaration
                 .event_subscriptions

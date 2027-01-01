@@ -2,7 +2,8 @@
 //!
 //! Every plugin instance has a queue of its own: it gets its events in order,
 //! one at a time, and one that is slow, hangs or fails concerns no other and
-//! not the host. A plugin that falls too far behind misses its oldest events.
+//! not the host. A plugin that falls too far behind misses its oldest events and is
+//! told so.
 use super::{RuntimeCommandState, current_command_state, dispatch_plugin_callback};
 use bmux_error::Result;
 use bmux_plugin_sdk::PluginEvent;
@@ -45,13 +46,19 @@ pub(in crate::runtime) struct EventQueue(Mutex<Queue>);
 #[derive(Default)]
 struct Queue {
     waiting: VecDeque<Queued>,
-    /// Events dropped since the last delivery.
-    missed: u64,
+    /// The events dropped since the plugin was last told of any.
+    missed: Option<Missed>,
     /// Whether a task delivers what waits.
     delivering: bool,
     /// Since when the plugin works on an event.
     working: Option<Instant>,
     closed: bool,
+}
+
+struct Missed {
+    count: u64,
+    /// As of the last one dropped.
+    state: Arc<Option<RuntimeCommandState>>,
 }
 
 struct Queued {
@@ -99,6 +106,7 @@ impl EventQueue {
         let mut queue = self.lock();
         queue.closed = true;
         queue.waiting.clear();
+        queue.missed = None;
     }
 
     /// For how long the plugin has worked on one event.
@@ -106,15 +114,22 @@ impl EventQueue {
         self.lock().working.map(switchy_time::Instant::elapsed)
     }
 
-    /// The next event and how many were missed before it. Without one, the
-    /// delivery ends.
-    fn next(&self) -> Option<(Queued, u64)> {
+    /// The next event, which is that some were missed when that is so. Without
+    /// one, the delivery ends.
+    fn next(&self) -> Option<Queued> {
         let mut queue = self.lock();
-        let next = queue.waiting.pop_front();
+        // What the plugin reads when it hears of this is newer than everything
+        // dropped so far, wherever that was in the queue.
+        let missed = queue.missed.take().map(|missed| Queued {
+            event: Arc::new(PluginEvent::events_missed(missed.count)),
+            state: missed.state,
+            begun: None,
+            handled: None,
+        });
+        let next = missed.or_else(|| queue.waiting.pop_front());
         queue.delivering = next.is_some();
-        let missed = std::mem::take(&mut queue.missed);
         drop(queue);
-        next.map(|next| (next, missed))
+        next
     }
 }
 
@@ -264,9 +279,13 @@ fn enqueue<T: EventTarget>(plugin: &T, queued: Queued) {
             .iter()
             .position(|waiting| waiting.handled.is_none())
     {
-        queue.waiting.remove(oldest);
-        queue.missed += 1;
-        if queue.missed == 1 {
+        let first = queue.missed.is_none();
+        let count = queue.missed.take().map_or(0, |missed| missed.count);
+        queue.missed = queue.waiting.remove(oldest).map(|dropped| Missed {
+            count: count + 1,
+            state: dropped.state,
+        });
+        if first {
             warn!(
                 plugin_id = plugin.plugin_id(),
                 waiting = CAPACITY,
@@ -284,14 +303,14 @@ fn enqueue<T: EventTarget>(plugin: &T, queued: Queued) {
 
 /// Deliver what waits for `plugin`, until nothing does.
 async fn deliver<T: EventTarget>(plugin: T) {
-    while let Some((queued, missed)) = plugin.queue().next() {
-        let Queued {
-            event,
-            state,
-            begun,
-            handled,
-        } = queued;
-        if missed > 0 {
+    while let Some(Queued {
+        event,
+        state,
+        begun,
+        handled,
+    }) = plugin.queue().next()
+    {
+        if let Some(missed) = event.missed_events() {
             warn!(
                 plugin_id = plugin.plugin_id(),
                 missed, "plugin missed events"
@@ -356,6 +375,8 @@ mod tests {
         /// test to let it go on.
         fails: Option<&'static str>,
         hangs: Option<(&'static str, Arc<Mutex<mpsc::Receiver<()>>>)>,
+        /// Holds its first event until the test lets it go on.
+        holds: Option<Arc<Mutex<mpsc::Receiver<()>>>>,
     }
 
     impl Fake {
@@ -366,6 +387,7 @@ mod tests {
                 got: Arc::default(),
                 fails: None,
                 hangs: None,
+                holds: None,
             }
         }
 
@@ -410,8 +432,18 @@ mod tests {
         }
 
         fn handle(&self, event: &PluginEvent) -> Result<()> {
-            let name = event.kind.as_str();
-            self.got.lock().unwrap().push(name.to_string());
+            let missed = event.missed_events().map(|count| format!("missed {count}"));
+            let name = missed.as_deref().unwrap_or_else(|| event.kind.as_str());
+            let begun = {
+                let mut got = self.got.lock().unwrap();
+                got.push(name.to_string());
+                got.len()
+            };
+            if begun == 1
+                && let Some(held) = &self.holds
+            {
+                let _ = held.lock().unwrap().recv();
+            }
             if let Some((hangs, held)) = &self.hangs
                 && *hangs == name
             {
@@ -601,8 +633,40 @@ mod tests {
         assert_eq!(failures, []);
         let last = (CAPACITY + 9).to_string();
         plugins[0].until_got(&last).await;
-        let mut expected = vec!["first".to_string(), "awaited".to_string()];
+        // It is told once, with how many.
+        let mut expected = vec![
+            "first".to_string(),
+            "missed 11".to_string(),
+            "awaited".to_string(),
+        ];
         expected.extend((11..CAPACITY + 10).map(|number| number.to_string()));
+        assert_eq!(plugins[0].got(), expected);
+    }
+
+    /// Events lost while it handles the news of earlier ones are news again.
+    #[switchy_async::test]
+    async fn a_plugin_that_goes_on_missing_events_is_told_again() {
+        let (plugin, release) = Fake::hanging("slow", "missed 1");
+        let (first, hold) = mpsc::channel();
+        let plugin = Fake {
+            holds: Some(Arc::new(Mutex::new(hold))),
+            ..plugin
+        };
+        let plugins = [plugin];
+        queue_event(&plugins, event("first"));
+        plugins[0].until_got("first").await;
+        for number in 0..=CAPACITY {
+            queue_event(&plugins, event(number.to_string()));
+        }
+        first.send(()).unwrap();
+        plugins[0].until_got("missed 1").await;
+        for number in 1..=2 {
+            queue_event(&plugins, event((CAPACITY + number).to_string()));
+        }
+        release.send(()).unwrap();
+        plugins[0].until_got(&(CAPACITY + 2).to_string()).await;
+        let mut expected = ["first", "missed 1", "missed 2"].map(String::from).to_vec();
+        expected.extend((3..=CAPACITY + 2).map(|number| number.to_string()));
         assert_eq!(plugins[0].got(), expected);
     }
 
