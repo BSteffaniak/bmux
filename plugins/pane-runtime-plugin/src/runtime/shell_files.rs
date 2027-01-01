@@ -27,6 +27,10 @@ impl ShellFiles {
     /// # Errors
     /// When they cannot be written.
     pub(super) fn install(root: &Path) -> Result<Self> {
+        // Shells are told these paths, and a directory has to exist to be told in another way.
+        switchy_fs::sync::create_dir_all(root)
+            .with_context(|| format!("failed creating {}", root.display()))?;
+        let root = &crate::platform::files::path_for_programs(root);
         let files = Self {
             directory: root.join(version(root)),
         };
@@ -263,6 +267,21 @@ mod tests {
             .map(|((path, _), _)| path.as_str())
             .collect();
         assert_eq!(differ, ["nested-share/nushell/vendor/autoload/bmux.nu"]);
+    }
+
+    /// The shells of MSYS2 and Git for Windows lose the separators of a verbatim path.
+    #[cfg(windows)]
+    #[test]
+    fn shells_are_told_no_verbatim_path() {
+        let (_directory, root) = temporary();
+        assert!(root.to_str().unwrap().starts_with(r"\\?\"), "{root:?}");
+        let files = ShellFiles::install(&root.join("state")).unwrap();
+        let told = files.bash_rcfile();
+        assert!(!told.to_str().unwrap().contains('?'), "{told:?}");
+        assert_eq!(
+            std::fs::read_to_string(&told).unwrap(),
+            super::super::shell_integration_bash_rcfile()
+        );
     }
 
     #[test]

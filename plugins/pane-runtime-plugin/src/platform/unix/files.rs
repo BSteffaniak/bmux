@@ -231,6 +231,11 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
 }
 
+/// `path` as every program reads it: as it is.
+pub(crate) fn path_for_programs(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
 /// Make `directory` private to this user.
 ///
 /// # Errors

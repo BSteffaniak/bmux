@@ -52,6 +52,22 @@ pub(crate) fn open_mapped_executable() -> std::io::Result<File> {
     ))
 }
 
+/// `path` as every program reads it: `C:\...` rather than the verbatim `\\?\C:\...`, in which
+/// the shells of MSYS2, Git for Windows and Cygwin take the `?` for a pattern and lose the
+/// separators. A path that is another file's, or none, without that prefix stays as it is.
+pub(crate) fn path_for_programs(path: &Path) -> PathBuf {
+    let usual = path
+        .to_str()
+        .and_then(|path| path.strip_prefix(r"\\?\"))
+        .filter(|path| path.get(1..3) == Some(r":\"))
+        .map(PathBuf::from);
+    // simulation-safe: native Windows backend only
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    usual
+        .filter(|usual| real(usual).is_some_and(|usual| Some(usual) == real(path)))
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
 /// Directories inherit their parent's access control on Windows.
 ///
 /// # Errors

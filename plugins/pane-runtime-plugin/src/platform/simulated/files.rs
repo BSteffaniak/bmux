@@ -136,6 +136,11 @@ pub(crate) fn retain_executable_snapshot(
     retain_executable(source, directory, owner, &hash).map(|path| (path, hash))
 }
 
+/// `path` as every program reads it: as it is.
+pub(crate) fn path_for_programs(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
 /// Make `directory` private to this user.
 ///
 /// # Errors
