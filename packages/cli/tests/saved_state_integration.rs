@@ -152,6 +152,27 @@ fn snapshot_file(env: &support::ServerEnv) -> std::path::PathBuf {
     env.data_dir.join("runtime").join(SNAPSHOT_FILE_NAME)
 }
 
+/// The saved file as it is now, for [`put_back`].
+fn kept_file(env: &support::ServerEnv) -> Vec<u8> {
+    std::fs::read(snapshot_file(env)).expect("a saved file")
+}
+
+/// Put back a file that has what was closed since: what is closed leaves the server's file in
+/// a moment, however long other changes wait.
+async fn put_back(env: &support::ServerEnv, kept: &[u8]) {
+    let deadline = Instant::now() + support::HANG_GUARD;
+    loop {
+        support::assert_success(&env.run(&["server", "save"]), "save what was closed");
+        std::fs::write(snapshot_file(env), kept).expect("put the file back");
+        // Longer than the server waits with something closed that it is told of late.
+        switchy_async::time::sleep(Duration::from_secs(1)).await;
+        if kept_file(env) == kept {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the server keeps saving");
+    }
+}
+
 /// The section `id` of the saved file, if there is a whole one.
 fn saved(env: &support::ServerEnv, id: &str) -> Option<Value> {
     let envelope: CombinedSnapshotEnvelope =
@@ -786,6 +807,7 @@ async fn a_restore_leaves_running_sessions_and_attached_clients_as_they_are() {
     let (shown, session) = add_tab(&mut client, "shown").await;
     attach(&mut client, session).await;
     support::assert_success(&env.run(&["server", "save"]), "save while attached");
+    let kept = kept_file(&env);
 
     kill_tab(&mut client, ended.to_string(), false)
         .await
@@ -794,6 +816,7 @@ async fn a_restore_leaves_running_sessions_and_attached_clients_as_they_are() {
     let mut other = connect(&env).await;
     let (_, later) = add_tab(&mut other, "later").await;
     rename(&mut client, shown, "renamed").await;
+    put_back(&env, &kept).await;
     let before = (
         current_client(&mut client).await.expect("identity"),
         current_workspace(&mut client).await.expect("workspace"),
@@ -891,6 +914,7 @@ async fn a_restore_keeps_running_workspaces_and_the_places_of_tabs() {
     let named = new_workspace(&mut client, "named").await;
     let closed = new_workspace(&mut client, "closed").await;
     support::assert_success(&env.run(&["server", "save"]), "save");
+    let kept = kept_file(&env);
 
     commands::rename_workspace(&mut client, select(named), "renamed".to_owned())
         .await
@@ -917,6 +941,7 @@ async fn a_restore_keeps_running_workspaces_and_the_places_of_tabs() {
         ["last", "first"].map(|name| tabs.iter().position(|tab| tab == name))
     };
     assert_eq!(places(&expected), [Some(0), Some(1)], "{expected:?}");
+    put_back(&env, &kept).await;
 
     for (time, tells) in ["workspace 'closed-2'", "brought back: nothing"]
         .into_iter()
@@ -970,6 +995,7 @@ async fn a_restore_brings_tabs_back_to_a_closed_workspace() {
         ids.push(add_tab(&mut client, name).await.0);
     }
     support::assert_success(&env.run(&["server", "save"]), "save");
+    let kept = kept_file(&env);
     for tab in ids {
         tabs_commands::client::kill_tab(&mut client, tab.to_string(), false)
             .await
@@ -984,6 +1010,7 @@ async fn a_restore_brings_tabs_back_to_a_closed_workspace() {
         .await
         .expect("close request")
         .expect("close the workspace");
+    put_back(&env, &kept).await;
 
     // The tabs plugin looks for tabs without a workspace when tabs change, as
     // they do here all through the restore.
@@ -1075,11 +1102,13 @@ async fn a_restore_tells_attached_clients_of_a_pane_every_session_shows() {
         .pane_id;
     assert!(shows(&mut client, session, pane).await);
     support::assert_success(&env.run(&["server", "save"]), "save");
+    let kept = kept_file(&env);
     bmux_tabs_plugin_api::tabs_commands::client::kill_tab(&mut client, owner.to_string(), false)
         .await
         .expect("kill request")
         .expect("end the owner");
     assert!(!shows(&mut client, session, pane).await);
+    put_back(&env, &kept).await;
     client.subscribe_events().await.expect("subscribe");
     // What the end of the owner led to has arrived.
     let mut quiet = 0;
