@@ -543,7 +543,10 @@ pub fn layout_absolute_in(
         known = clamp(apply_ratio(known, ratio, pb, border_box), min);
     }
     let stretch_width = known.width.is_none() && horizontal.is_stretch_sized(replaced, table);
-    let stretch_height = known.height.is_none() && vertical.is_stretch_sized(replaced, table);
+    // (`fit-content` and the like are as tall as the contents.)
+    let stretch_height = known.height.is_none()
+        && !crate::engine::flex::is_keyword(&r.height)
+        && vertical.is_stretch_sized(replaced, table);
     let both_explicit =
         horizontal.align == OofAlign::Stretch && vertical.align == OofAlign::Stretch;
     let stretch_ratio = if stretch_width && stretch_height && both_explicit {

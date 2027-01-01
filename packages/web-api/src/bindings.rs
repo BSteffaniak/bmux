@@ -1804,7 +1804,9 @@ fn trusted_class(kind: &str, detail: &EventDetail) -> Option<&'static str> {
         EventDetail::Focus { .. } => Some("FocusEvent"),
         // Rare events the prelude builds from their detail.
         EventDetail::SecurityPolicyViolation(_)
-        | EventDetail::ContentVisibilityAutoStateChange { .. } => None,
+        | EventDetail::ContentVisibilityAutoStateChange { .. }
+        | EventDetail::Toggle { .. }
+        | EventDetail::Command { .. } => None,
     }
 }
 
@@ -2020,7 +2022,9 @@ fn ui_fields<'js, R: JsRuntime<'js>>(
         }
         EventDetail::Plain
         | EventDetail::SecurityPolicyViolation(_)
-        | EventDetail::ContentVisibilityAutoStateChange { .. } => {}
+        | EventDetail::ContentVisibilityAutoStateChange { .. }
+        | EventDetail::Toggle { .. }
+        | EventDetail::Command { .. } => {}
     }
     Ok(())
 }

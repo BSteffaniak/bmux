@@ -493,6 +493,41 @@ pub struct Modifiers {
     pub meta: bool,
 }
 
+/// Why an element is in the top layer, over the rest of the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum TopLayerKind {
+    /// A modal dialog.
+    Modal,
+    /// A popover that closes with a click elsewhere, and when another opens.
+    Auto,
+    /// As `Auto`, but it leaves `Auto` ones open.
+    Hint,
+    /// A popover that closes only when told to.
+    Manual,
+}
+
+impl TopLayerKind {
+    /// The value of the `popover` attribute for it (`modal` for a dialog).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Modal => "modal",
+            Self::Auto => "auto",
+            Self::Hint => "hint",
+            Self::Manual => "manual",
+        }
+    }
+
+    /// The kind with that [`Self::name`].
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Modal, Self::Auto, Self::Hint, Self::Manual]
+            .into_iter()
+            .find(|kind| kind.name() == name)
+    }
+}
+
 /// Details of a DOM event the document dispatches to scripts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -550,6 +585,19 @@ pub enum EventDetail {
     ContentVisibilityAutoStateChange {
         /// Whether the element now skips its contents.
         skipped: bool,
+    },
+    /// A `toggle` or `beforetoggle` event of a popover, a dialog or a disclosure: a
+    /// `ToggleEvent`.
+    Toggle {
+        /// Whether it opens (it closes otherwise).
+        opens: bool,
+    },
+    /// A `command` event (HTML `command` / `commandfor`): a `CommandEvent`.
+    Command {
+        /// The command.
+        command: String,
+        /// The button it comes from.
+        source: NodeId,
     },
 }
 

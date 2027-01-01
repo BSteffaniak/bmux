@@ -65,7 +65,8 @@ pub fn sizing_keyword(
     }
 }
 
-const fn is_keyword(size: &CssSize<Lp>) -> bool {
+/// Whether a size is a sizing keyword.
+pub const fn is_keyword(size: &CssSize<Lp>) -> bool {
     matches!(
         size,
         CssSize::MinContent | CssSize::MaxContent | CssSize::FitContent(_) | CssSize::Stretch

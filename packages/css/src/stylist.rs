@@ -2852,7 +2852,7 @@ fn declares_layers(rules: &[CssRule]) -> bool {
 
 /// Whether `pseudo` can exist on `element` whose style is `primary` (CSS Pseudo-Elements 4
 /// and the HTML rendering rules): `::marker` on list items, `::placeholder` on text
-/// controls, `::file-selector-button` on inputs, `::backdrop` on dialogs, `::first-line` /
+/// controls, `::file-selector-button` on inputs, `::backdrop` on dialogs and popovers, `::first-line` /
 /// `::first-letter` on block containers; unknown `::-webkit-` pseudo-elements never.
 fn pseudo_applies<E: Element>(
     pseudo: &PseudoElement,
@@ -2867,7 +2867,9 @@ fn pseudo_applies<E: Element>(
         PseudoElement::Marker => display.is_list_item(),
         PseudoElement::Placeholder => named("input") || named("textarea"),
         PseudoElement::FileSelectorButton => named("input"),
-        PseudoElement::Backdrop => named("dialog"),
+        PseudoElement::Backdrop => {
+            named("dialog") || (html && element.attribute(None, "popover").is_some())
+        }
         PseudoElement::FirstLine | PseudoElement::FirstLetter => {
             !display.is_none()
                 && display != crate::properties::values::Display::Contents

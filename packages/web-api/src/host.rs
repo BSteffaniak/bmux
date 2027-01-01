@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use bmux_html_models::{
     ConsoleLevel, DispatchFlags, DispatchInit, DispatchStep, EventTargetId, ListenOptions, NodeId,
-    NodeInit, QualifiedAttribute, Viewport,
+    NodeInit, QualifiedAttribute, TopLayerKind, Viewport,
 };
 
 /// The DOM `nodeType` of an element.
@@ -529,6 +529,56 @@ pub trait WebHost {
     }
     /// A script moved focus (it already fired the focus events).
     fn focus(&self, node: Option<NodeId>);
+    /// How a node shows as a popover (`None`: it is none).
+    fn popover_kind(&self, node: NodeId) -> Option<TopLayerKind> {
+        let _ = node;
+        None
+    }
+    /// How a node shows over the page now, if it does.
+    fn top_layer_kind(&self, node: NodeId) -> Option<TopLayerKind> {
+        let _ = node;
+        None
+    }
+    /// Show a node over the page, opened by `from`, when `focused` has the focus.
+    fn enter_top_layer(
+        &self,
+        node: NodeId,
+        kind: TopLayerKind,
+        from: Option<NodeId>,
+        focused: Option<NodeId>,
+    ) {
+        let _ = (node, kind, from, focused);
+    }
+    /// Take a node out of the top layer. Returns what had the focus when it entered, or `None`
+    /// when it was not there.
+    fn leave_top_layer(&self, node: NodeId) -> Option<Option<NodeId>> {
+        let _ = node;
+        None
+    }
+    /// The popovers to close, the topmost first, when `opening` opens from `from`.
+    fn popovers_to_close(&self, opening: Option<NodeId>, from: Option<NodeId>) -> Vec<NodeId> {
+        let _ = (opening, from);
+        Vec::new()
+    }
+    /// The popovers that close when `node` does, the topmost first.
+    fn popovers_over(&self, node: NodeId) -> Vec<NodeId> {
+        let _ = node;
+        Vec::new()
+    }
+    /// What gets the focus in a dialog or popover that opens, if anything does.
+    fn top_layer_focus(&self, node: NodeId) -> Option<NodeId> {
+        let _ = node;
+        None
+    }
+    /// The `returnValue` of a dialog.
+    fn dialog_value(&self, dialog: NodeId) -> String {
+        let _ = dialog;
+        String::new()
+    }
+    /// Set the `returnValue` of a dialog.
+    fn set_dialog_value(&self, dialog: NodeId, value: &str) {
+        let _ = (dialog, value);
+    }
     /// Run an element's activation behavior after a script-dispatched click.
     fn activate(&self, node: NodeId, toggled: bool);
     /// Submit a form (`form.submit()`, `requestSubmit()`).

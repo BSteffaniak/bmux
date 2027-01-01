@@ -14,6 +14,8 @@ pub enum Pseudo {
     After,
     /// `::marker` (or its text).
     Marker,
+    /// `::backdrop`.
+    Backdrop,
 }
 
 /// A layout key resolved to its element and the style its boxes paint with.

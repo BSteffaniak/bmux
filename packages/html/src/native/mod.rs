@@ -33,6 +33,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bmux_css::properties::ComputedValues;
+use bmux_css::properties::keywords::PointerEvents;
 use bmux_css::properties::values::Display;
 use bmux_dom::NodeId as Id;
 use bmux_layout::geom::{AvailableSpace, Point, Size};
@@ -56,7 +57,7 @@ use crate::models::{
     CellPoint, CellRect, ComputedStyle, Dirty, DispatchFlags, DispatchInit, DispatchStep,
     ErrorKind, EventTargetId, HtmlError, IslandId, LayoutSnapshot, ListenOptions, NodeId, NodeInit,
     PixelSize, QualifiedAttribute, RasterImage, Rgba, SnapshotOffsets, SnapshotRequest,
-    SnapshotText, Viewport,
+    SnapshotText, TopLayerKind, Viewport,
 };
 use crate::seams::{Boundary, Dom, IslandContent, LayoutEngine, NodeKind, Page, StyleEngine};
 use crate::snapshot::{DEFAULT_BAND_ROWS, index_bands};
@@ -216,6 +217,8 @@ pub struct NativePage {
     built: Option<(u64, u64)>,
     /// The DOM structure version and cell size the box tree's shape was built from.
     built_structure: Option<(u64, CellSize)>,
+    /// The top layer `boxes` was last brought up to date with.
+    built_top_layer: u64,
     /// How many times the box tree was built from scratch.
     rebuilds: u64,
     /// Script event dispatches in progress, by handle.
@@ -304,6 +307,15 @@ fn not_found(node: NodeId) -> HtmlError {
     HtmlError::new(ErrorKind::NotFound, format!("no node {node}"))
 }
 
+const fn shown_kind(kind: bmux_dom::top_layer::TopLayerKind) -> TopLayerKind {
+    match kind {
+        bmux_dom::top_layer::TopLayerKind::Modal => TopLayerKind::Modal,
+        bmux_dom::top_layer::TopLayerKind::Auto => TopLayerKind::Auto,
+        bmux_dom::top_layer::TopLayerKind::Hint => TopLayerKind::Hint,
+        bmux_dom::top_layer::TopLayerKind::Manual => TopLayerKind::Manual,
+    }
+}
+
 impl NativePage {
     /// Parse `source`. With `scripting`, the parse stops at the first parser-inserted
     /// script; [`Page::next_parser_script`] drives it on (any other use finishes it).
@@ -358,6 +370,7 @@ impl NativePage {
             boxes: None,
             built: None,
             built_structure: None,
+            built_top_layer: 0,
             rebuilds: 0,
             dispatches: BTreeMap::new(),
             next_dispatch: 1,
@@ -750,8 +763,10 @@ impl NativePage {
         self.replaced_cell = Some(cell);
         let moved = self.prepare_replaced(cell, (!full).then_some(touched.as_slice()));
         let structure = (self.native.dom.structure_version(), cell);
-        let reusable =
-            self.boxes.is_some() && self.built_structure.is_some_and(|(_, built)| built == cell);
+        let top_layer = self.native.dom.top_layer_version();
+        let reusable = self.boxes.is_some() && self.built_structure.is_some_and(|(_, built)| built == cell)
+            // (Its boxes are the root's, not their parents'.)
+            && self.built_top_layer == top_layer;
         let mut reshaped = Vec::new();
         if self.built_structure != Some(structure) || changes.structural {
             self.structural_starts(&changes, &mut reshaped);
@@ -785,6 +800,7 @@ impl NativePage {
         self.boxes = boxes;
         self.geometry.replace(geometry);
         self.built_structure = Some(structure);
+        self.built_top_layer = top_layer;
     }
 
     /// The page as layouts see it: with values normalized to cells, or with its own for
@@ -1174,6 +1190,7 @@ impl NativePage {
                     Generated::Before,
                     Generated::After,
                     Generated::Marker,
+                    Generated::Backdrop,
                     Generated::BeforeText,
                     Generated::AfterText,
                     Generated::MarkerText,
@@ -3004,7 +3021,17 @@ impl LayoutEngine for NativePage {
             (point.col as f32 + 0.5) * laid.cell.width,
             (point.row as f32 + 0.5) * laid.cell.height,
         );
-        let hit = laid.tree.hit_test(at)?;
+        let hit = (laid.tree).hit_test_among(at, &|key| {
+            let (id, generated) = style::split_key(key.0);
+            id.is_none_or(|id| {
+                let style = (self.styles.get(id)).and_then(|entry| match generated {
+                    Some(Generated::Backdrop) => entry.backdrop.as_deref(),
+                    _ => None,
+                });
+                style.is_none_or(|s| s.inherited.pointer_events != PointerEvents::None)
+                    && self.takes_pointer(ext(id))
+            })
+        })?;
         let dom = self.dom();
         let mut key = hit.node?;
         loop {
@@ -3449,6 +3476,95 @@ impl Page for NativePage {
         let document = self.native.dom.document();
         let id = node.and_then(|node| self.id(node));
         self.native.dom.set_hovered(document, id);
+    }
+
+    fn popover_kind(&self, node: NodeId) -> Option<TopLayerKind> {
+        self.dom().popover_kind(self.id(node)?).map(shown_kind)
+    }
+
+    fn top_layer(&self) -> Vec<(NodeId, TopLayerKind)> {
+        (self.dom().top_layer().iter())
+            .map(|entry| (ext(entry.element), shown_kind(entry.kind)))
+            .collect()
+    }
+
+    fn enter_top_layer(
+        &mut self,
+        node: NodeId,
+        kind: TopLayerKind,
+        from: Option<NodeId>,
+        focused: Option<NodeId>,
+    ) {
+        let Some(element) = self.id(node) else {
+            return;
+        };
+        let entry = bmux_dom::top_layer::TopLayerEntry {
+            element,
+            kind: match kind {
+                TopLayerKind::Modal => bmux_dom::top_layer::TopLayerKind::Modal,
+                TopLayerKind::Auto => bmux_dom::top_layer::TopLayerKind::Auto,
+                TopLayerKind::Hint => bmux_dom::top_layer::TopLayerKind::Hint,
+                TopLayerKind::Manual => bmux_dom::top_layer::TopLayerKind::Manual,
+            },
+            invoker: from.and_then(|from| self.id(from)),
+            focused_before: focused.and_then(|focused| self.id(focused)),
+        };
+        self.native.dom.enter_top_layer(entry);
+    }
+
+    fn leave_top_layer(&mut self, node: NodeId) -> Option<Option<NodeId>> {
+        let id = self.id(node)?;
+        let entry = self.native.dom.leave_top_layer(id)?;
+        let dom = self.dom();
+        Some(
+            (entry.focused_before)
+                .filter(|&focused| dom.is_alive(focused) && dom.is_connected(focused))
+                .map(ext),
+        )
+    }
+
+    fn popovers_to_close(&self, opening: Option<NodeId>, from: Option<NodeId>) -> Vec<NodeId> {
+        let id = |node: Option<NodeId>| node.and_then(|node| self.id(node));
+        let found = self.dom().popovers_to_close(id(opening), id(from));
+        found.into_iter().map(ext).collect()
+    }
+
+    fn popovers_over(&self, node: NodeId) -> Vec<NodeId> {
+        let found = self.id(node).map(|id| self.dom().popovers_over(id));
+        found.into_iter().flatten().map(ext).collect()
+    }
+
+    fn top_layer_focus(&self, node: NodeId) -> Option<NodeId> {
+        self.dom().top_layer_focus(self.id(node)?).map(ext)
+    }
+
+    fn dialog_value(&self, dialog: NodeId) -> String {
+        self.id(dialog)
+            .map_or_default(|id| self.dom().dialog_value(id).to_string())
+    }
+
+    fn set_dialog_value(&mut self, dialog: NodeId, value: &str) {
+        if let Some(id) = self.id(dialog) {
+            self.native.dom.set_dialog_value(id, value);
+        }
+    }
+
+    fn is_inert(&self, node: NodeId) -> bool {
+        self.id(node).is_some_and(|id| self.dom().is_inert(id))
+    }
+
+    fn takes_pointer(&self, node: NodeId) -> bool {
+        let Some(id) = self.id(node) else {
+            return true;
+        };
+        let element = std::iter::successors(Some(id), |&at| self.dom().flat_tree_parent(at))
+            .find(|&at| self.dom().node(at).is_element());
+        element.is_none_or(|element| {
+            self.styles
+                .get(element)
+                .is_none_or(|entry| entry.source.inherited.pointer_events != PointerEvents::None)
+                && !self.dom().is_inert(element)
+        })
     }
 
     fn hosts_events(&self) -> bool {

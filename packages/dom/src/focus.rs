@@ -107,17 +107,30 @@ impl Dom {
             .is_none_or(|p| !self.is_editing_host_or_editable(p))
     }
 
-    /// Whether `element` is inert (has an `inert` inclusive ancestor in the flat tree).
+    /// Whether `element` is inert: it has an `inert` inclusive ancestor in the flat tree (up to
+    /// the modal dialog it is in), or is not in the modal dialog that is open.
     #[must_use]
     pub fn is_inert(&self, element: NodeId) -> bool {
+        let blocking = self.blocking_dialog();
         let mut current = Some(element);
         while let Some(n) = current {
             if self.node(n).is_element() && self.has_attr(n, "inert") {
                 return true;
             }
+            if blocking == Some(n) {
+                return false;
+            }
             current = self.flat_tree_parent(n);
         }
-        false
+        // (A popover opened over the dialog can be used too.)
+        blocking.is_some_and(|dialog| !self.is_over(element, dialog))
+    }
+
+    /// Whether `element` is in something shown over `dialog`.
+    fn is_over(&self, element: NodeId, dialog: NodeId) -> bool {
+        (self.top_layer.iter().rev())
+            .take_while(|entry| entry.element != dialog)
+            .any(|entry| self.is_shadow_including_inclusive_ancestor(entry.element, element))
     }
 
     /// Whether `element` is a *focusable area*: focusable by default or with a `tabindex`,

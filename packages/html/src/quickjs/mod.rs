@@ -28,7 +28,8 @@ use crate::console::{ConsoleBuffer, bounded};
 use crate::models::{
     Activation, CellPoint, ConsoleLevel, ConsoleMessage, Dirty, DispatchFlags, DispatchInit,
     DispatchStep, ErrorKind, EventTargetId, HtmlError, ListenOptions, NodeId, NodeInit, PixelSize,
-    QualifiedAttribute, RasterImage, ResourceLimits, ScriptPlace, ScriptProgress, Viewport,
+    QualifiedAttribute, RasterImage, ResourceLimits, ScriptPlace, ScriptProgress, TopLayerKind,
+    Viewport,
 };
 use crate::page_memory::{MemoryShare, PageMemory};
 use crate::script::ScriptHooks;
@@ -1192,6 +1193,49 @@ impl WebHost for PageHost {
 
     fn focus(&self, node: Option<NodeId>) {
         self.requests.borrow_mut().push(ScriptRequest::Focus(node));
+    }
+
+    fn popover_kind(&self, node: NodeId) -> Option<TopLayerKind> {
+        self.page.borrow().popover_kind(node)
+    }
+
+    fn top_layer_kind(&self, node: NodeId) -> Option<TopLayerKind> {
+        let shown = self.page.borrow().top_layer();
+        (shown.iter()).find_map(|&(shown, kind)| (shown == node).then_some(kind))
+    }
+
+    fn enter_top_layer(
+        &self,
+        node: NodeId,
+        kind: TopLayerKind,
+        from: Option<NodeId>,
+        focused: Option<NodeId>,
+    ) {
+        (self.page.borrow_mut()).enter_top_layer(node, kind, from, focused);
+    }
+
+    fn leave_top_layer(&self, node: NodeId) -> Option<Option<NodeId>> {
+        self.page.borrow_mut().leave_top_layer(node)
+    }
+
+    fn popovers_to_close(&self, opening: Option<NodeId>, from: Option<NodeId>) -> Vec<NodeId> {
+        self.page.borrow().popovers_to_close(opening, from)
+    }
+
+    fn popovers_over(&self, node: NodeId) -> Vec<NodeId> {
+        self.page.borrow().popovers_over(node)
+    }
+
+    fn top_layer_focus(&self, node: NodeId) -> Option<NodeId> {
+        self.page.borrow().top_layer_focus(node)
+    }
+
+    fn dialog_value(&self, dialog: NodeId) -> String {
+        self.page.borrow().dialog_value(dialog)
+    }
+
+    fn set_dialog_value(&self, dialog: NodeId, value: &str) {
+        self.page.borrow_mut().set_dialog_value(dialog, value);
     }
 
     fn activate(&self, node: NodeId, toggled: bool) {

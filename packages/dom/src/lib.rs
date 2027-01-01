@@ -51,6 +51,7 @@ pub mod range;
 mod selector_cache;
 pub mod shadow;
 pub mod style;
+pub mod top_layer;
 pub mod traversal;
 
 pub use dom::{Activation, Dom};

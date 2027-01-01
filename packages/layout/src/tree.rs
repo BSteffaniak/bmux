@@ -1376,6 +1376,13 @@ impl FragmentTree {
     /// query time), so a hit test costs what lies under the point.
     #[must_use]
     pub fn hit_test(&self, point: Point) -> Option<Hit> {
+        self.hit_test_among(point, &|_| true)
+    }
+
+    /// As [`Self::hit_test`], among the fragments whose node (an anonymous one's nearest named
+    /// ancestor) `takes` the pointer: what is under the others is found through them.
+    #[must_use]
+    pub fn hit_test_among(&self, point: Point, takes: &dyn Fn(NodeKey) -> bool) -> Option<Hit> {
         let doc_point = Point::new(
             point.x + self.scroll.viewport.x,
             point.y + self.scroll.viewport.y,
@@ -1397,7 +1404,7 @@ impl FragmentTree {
             {
                 return;
             }
-            if self.rect(index).contains(doc_point) {
+            if self.rect(index).contains(doc_point) && self.named(index).is_none_or(takes) {
                 best = Some(index);
             }
         });
@@ -1405,7 +1412,6 @@ impl FragmentTree {
         let f = &self.fragments[index];
         let rect = self.rect(index);
         let local = doc_point - rect.origin();
-        let mut node = f.fragment.node;
         let text_offset = match &f.fragment.kind {
             FragmentKind::Text(text) => {
                 let len = text.source_range.end - text.source_range.start;
@@ -1425,23 +1431,25 @@ impl FragmentTree {
             }
             _ => None,
         };
-        if node.is_none() {
-            // Anonymous boxes report their nearest named ancestor.
-            let mut ancestor = f.parent;
-            while let Some(a) = ancestor {
-                if let Some(n) = self.fragments[a].fragment.node {
-                    node = Some(n);
-                    break;
-                }
-                ancestor = self.fragments[a].parent;
-            }
-        }
         Some(Hit {
             fragment: index,
-            node,
+            node: self.named(index),
             local,
             text_offset,
         })
+    }
+
+    /// The node of a fragment, or of its nearest ancestor that has one.
+    fn named(&self, index: usize) -> Option<NodeKey> {
+        let mut at = Some(index);
+        while let Some(index) = at {
+            let fragment = &self.fragments[index];
+            if fragment.fragment.node.is_some() {
+                return fragment.fragment.node;
+            }
+            at = fragment.parent;
+        }
+        None
     }
 }
 

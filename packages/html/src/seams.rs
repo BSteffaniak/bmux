@@ -18,7 +18,7 @@ use crate::models::{
     Activation, CellPoint, CellRect, ComputedStyle, ConsoleMessage, Dirty, DispatchFlags,
     DispatchInit, DispatchStep, ErrorKind, EventTargetId, HtmlError, IslandId, LayoutSnapshot,
     ListenOptions, NodeId, NodeInit, PixelSize, QualifiedAttribute, RasterImage, SnapshotRequest,
-    Viewport,
+    TopLayerKind, Viewport,
 };
 pub use crate::models::{DomEvent, EventDetail};
 
@@ -1056,6 +1056,80 @@ pub trait Page: StyleEngine + LayoutEngine {
     /// The pointer moved over `node` (for `:hover` styling).
     fn hover_changed(&mut self, node: Option<NodeId>) {
         let _ = node;
+    }
+
+    /// How `node` shows as a popover (`None`: it is none). Without a top layer (the default),
+    /// nothing is one.
+    fn popover_kind(&self, node: NodeId) -> Option<TopLayerKind> {
+        let _ = node;
+        None
+    }
+
+    /// The modal dialogs and popovers that show, the lowest first.
+    fn top_layer(&self) -> Vec<(NodeId, TopLayerKind)> {
+        Vec::new()
+    }
+
+    /// Show `node` over the rest of the page, opened by `from`, when `focused` has the focus.
+    fn enter_top_layer(
+        &mut self,
+        node: NodeId,
+        kind: TopLayerKind,
+        from: Option<NodeId>,
+        focused: Option<NodeId>,
+    ) {
+        let _ = (node, kind, from, focused);
+    }
+
+    /// Take `node` out of the top layer. Returns what had the focus when it entered, or `None`
+    /// when it was not there.
+    fn leave_top_layer(&mut self, node: NodeId) -> Option<Option<NodeId>> {
+        let _ = node;
+        None
+    }
+
+    /// The popovers to close, the topmost first, when `opening` opens from `from`, or for a
+    /// click on `from` when nothing opens.
+    fn popovers_to_close(&self, opening: Option<NodeId>, from: Option<NodeId>) -> Vec<NodeId> {
+        let _ = (opening, from);
+        Vec::new()
+    }
+
+    /// The popovers that close when `node` does, the topmost first.
+    fn popovers_over(&self, node: NodeId) -> Vec<NodeId> {
+        let _ = node;
+        Vec::new()
+    }
+
+    /// What gets the focus in the dialog or popover `node` when it opens, if anything does.
+    fn top_layer_focus(&self, node: NodeId) -> Option<NodeId> {
+        let _ = node;
+        None
+    }
+
+    /// The `returnValue` of a dialog.
+    fn dialog_value(&self, dialog: NodeId) -> String {
+        let _ = dialog;
+        String::new()
+    }
+
+    /// Set the `returnValue` of a dialog.
+    fn set_dialog_value(&mut self, dialog: NodeId, value: &str) {
+        let _ = (dialog, value);
+    }
+
+    /// Whether the user cannot use `node` now: `inert` holds it, or a modal dialog shows over
+    /// it.
+    fn is_inert(&self, node: NodeId) -> bool {
+        let _ = node;
+        false
+    }
+
+    /// Whether the pointer can be at `node` (not with `pointer-events: none`, and not when it
+    /// is inert).
+    fn takes_pointer(&self, node: NodeId) -> bool {
+        let _ = node;
+        true
     }
 
     /// Whether the document keeps event listener lists and dispatches events itself

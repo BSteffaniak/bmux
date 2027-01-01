@@ -116,6 +116,12 @@ pub struct Dom {
     /// Elements that had a top-layer or target state set ([`Dom::top_layer_and_targets`]);
     /// entries whose state was cleared or that were removed are dropped when listed.
     pub(crate) flagged: std::collections::BTreeSet<NodeId>,
+    /// Modal dialogs and shown popovers, the lowest first.
+    pub(crate) top_layer: Vec<crate::top_layer::TopLayerEntry>,
+    /// Changes with `top_layer`.
+    pub(crate) top_layer_version: u64,
+    /// The `returnValue` of dialogs that have one.
+    pub(crate) dialog_values: BTreeMap<NodeId, String>,
     /// What the selector texts queries used lately parse to.
     pub(crate) selectors: SelectorCache,
 }
@@ -201,6 +207,9 @@ impl Dom {
             activations: Vec::new(),
             inserted_frames: Vec::new(),
             flagged: std::collections::BTreeSet::new(),
+            top_layer: Vec::new(),
+            top_layer_version: 0,
+            dialog_values: BTreeMap::new(),
             selectors: SelectorCache::default(),
         };
         let document = dom.create_document(true);

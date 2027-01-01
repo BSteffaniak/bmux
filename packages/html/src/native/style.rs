@@ -53,8 +53,8 @@ pub enum Generated {
     AfterText,
     /// The text of `::marker`.
     MarkerText,
-    /// The text a replaced form control would show, as a layout child (unused for now).
-    ControlText,
+    /// `::backdrop`.
+    Backdrop,
 }
 
 impl Generated {
@@ -66,7 +66,7 @@ impl Generated {
             Self::BeforeText => 4,
             Self::AfterText => 5,
             Self::MarkerText => 6,
-            Self::ControlText => 7,
+            Self::Backdrop => 7,
         }
     }
 
@@ -78,7 +78,7 @@ impl Generated {
             4 => Self::BeforeText,
             5 => Self::AfterText,
             6 => Self::MarkerText,
-            7 => Self::ControlText,
+            7 => Self::Backdrop,
             _ => return None,
         })
     }
@@ -89,16 +89,14 @@ impl Generated {
             Self::Before | Self::BeforeText => Self::BeforeText,
             Self::After | Self::AfterText => Self::AfterText,
             Self::Marker | Self::MarkerText => Self::MarkerText,
-            Self::ControlText => Self::ControlText,
+            // (It has none.)
+            Self::Backdrop => Self::Backdrop,
         }
     }
 
     /// Whether this is a text node.
     pub const fn is_text(self) -> bool {
-        matches!(
-            self,
-            Self::BeforeText | Self::AfterText | Self::MarkerText | Self::ControlText
-        )
+        matches!(self, Self::BeforeText | Self::AfterText | Self::MarkerText)
     }
 }
 
@@ -251,6 +249,8 @@ pub struct NodeStyle {
     pub after: Option<ComputedValues>,
     /// `::marker`, for list items with a marker.
     pub marker: Option<ComputedValues>,
+    /// `::backdrop`, for what is in the top layer.
+    pub backdrop: Option<Box<ComputedValues>>,
 }
 
 /// An invalidation as the restyle traversal (which visits elements only) sees it: one of a
@@ -1206,6 +1206,11 @@ impl Styles {
             };
             let before = pseudo(&PseudoElement::Before);
             let after = pseudo(&PseudoElement::After);
+            let backdrop = if dom.in_top_layer(element) {
+                pseudo(&PseudoElement::Backdrop).map(Box::new)
+            } else {
+                None
+            };
             let marker = if primary.reset.display.is_list_item() {
                 Some(pseudo(&PseudoElement::Marker).unwrap_or_else(|| {
                     let mut marker = normalize_pseudo(&primary, cell, cache);
@@ -1231,6 +1236,7 @@ impl Styles {
                     before,
                     after,
                     marker,
+                    backdrop,
                 },
             );
             *changed = true;

@@ -19,6 +19,8 @@ pub enum PseudoKind {
     After,
     /// `::marker`.
     Marker,
+    /// `::backdrop`.
+    Backdrop,
 }
 
 /// Intrinsic dimensions of a replaced element (image, video, canvas, iframe...).

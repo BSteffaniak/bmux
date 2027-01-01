@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use bmux_web_fetch::Destination;
 
+mod top_layer;
+
 use crate::assets::AssetLoader;
 use crate::console::{ConsoleBuffer, bounded};
 use crate::controls;
@@ -1115,7 +1117,7 @@ impl Document {
             let targets: Vec<_> = whole
                 .focusables
                 .iter()
-                .filter(|target| target.tab_index >= 0)
+                .filter(|target| target.tab_index >= 0 && !is_inert(hosted, target.node))
                 .collect();
             let count = targets.len();
             let at = from.and_then(|node| targets.iter().position(|t| t.node == node));
@@ -1429,12 +1431,17 @@ fn whole_metadata(
 
 /// The focus target sequential focus navigation moves to from the focused one (see
 /// [`Document::focus_step`]).
+/// Whether a node of the page cannot be used now (what is in a frame, as its frame).
+fn is_inert(hosted: &Hosted, node: NodeId) -> bool {
+    node.frame() == FrameId::TOP && hosted.page.borrow().is_inert(node)
+}
+
 fn next_focus(hosted: &mut Hosted, backwards: bool) -> Option<NodeId> {
     let (whole, _, _) = whole_metadata(hosted, SnapshotOffsets::Origin)?;
     let targets: Vec<NodeId> = whole
         .focusables
         .iter()
-        .filter(|target| target.tab_index >= 0)
+        .filter(|target| target.tab_index >= 0 && !is_inert(hosted, target.node))
         .map(|target| target.node)
         .collect();
     let count = targets.len();
@@ -1982,6 +1989,10 @@ fn input_event(
 /// Fire `submit` on `form`; unless cancelled, report the submission.
 fn submit(hosted: &mut Hosted, form: NodeId, submitter: Option<NodeId>) {
     if fire_plain(hosted, "submit", form, true, true) {
+        if controls::submits_to_dialog(&*hosted.page.borrow(), form, submitter) {
+            top_layer::submit(hosted, form, submitter);
+            return;
+        }
         let activation =
             controls::submission(&*hosted.page.borrow(), &hosted.assets, form, submitter);
         match activation {
@@ -2206,7 +2217,7 @@ fn default_action(hosted: &mut Hosted, node: NodeId, toggled: bool, depth: u8) {
                         node: details,
                         open,
                     });
-                    fire_plain(hosted, "toggle", details, false, false);
+                    top_layer::toggled(hosted, details, open);
                 }
             }
         }
@@ -2241,6 +2252,8 @@ fn default_action(hosted: &mut Hosted, node: NodeId, toggled: bool, depth: u8) {
                 fire_plain(hosted, "change", node, true, false);
             } else if submitter && let Some(form) = form {
                 submit(hosted, form, Some(node));
+            } else {
+                top_layer::button(hosted, node);
             }
         }
         Some("select" | "textarea") => set_focus(hosted, Some(node)),
@@ -2374,7 +2387,9 @@ fn key(hosted: &mut Hosted, key: &str, modifiers: Modifiers) {
                 page.tag_name(target).as_deref() == Some("select"),
             )
         };
-        if focused && text_control && is_printable(key, modifiers) {
+        if key == "Escape" {
+            top_layer::escape(hosted);
+        } else if focused && text_control && is_printable(key, modifiers) {
             edit(hosted, target, Some(key));
         } else if focused && text_control && key == "Backspace" {
             edit(hosted, target, None);
@@ -2808,7 +2823,9 @@ fn target_at(hosted: &mut Hosted, point: CellPoint) -> Option<NodeId> {
             .and_then(|snapshot| snapshot.links.get(link as usize))
             .map(|region| region.node)
     });
-    hosted.page.borrow().hit_test(point).or(hit.node).or(link)
+    let page = hosted.page.borrow();
+    page.hit_test(point)
+        .or_else(|| hit.node.or(link).filter(|&node| page.takes_pointer(node)))
 }
 
 fn pointer(
@@ -2853,6 +2870,7 @@ fn pointer(
         }
         if action == PointerAction::Up {
             hosted.pressed = None;
+            top_layer::dismiss(hosted, None, point);
         }
         return;
     };
@@ -2883,6 +2901,9 @@ fn pointer(
             hosted.fire(&mouse_event("mouseup", target, at, button, modifiers));
             let pressed = hosted.pressed.take();
             if button == PointerButton::Primary && pressed.is_some() {
+                if pressed == Some(target) {
+                    top_layer::dismiss(hosted, Some(target), point);
+                }
                 // The click goes to the nearest common ancestor of the press
                 // and release targets.
                 let common = pressed.and_then(|pressed| {

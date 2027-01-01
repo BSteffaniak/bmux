@@ -46,6 +46,10 @@ pub const DOCUMENTS: &str = include_str!("documents.js");
 pub const RANGE: &str = include_str!("range.js");
 /// `TreeWalker`, `NodeIterator` and `NodeFilter`, compiled on first use.
 pub const TRAVERSAL: &str = include_str!("traversal.js");
+/// Popovers and dialogs for scripts, compiled on first use.
+pub const TOP_LAYER: &str = include_str!("top_layer.js");
+/// The rows and cells of tables for scripts, compiled on first use.
+pub const TABLES: &str = include_str!("tables.js");
 pub const XPATH: &str = include_str!("xpath.js");
 
 /// `WebSocket` and `CloseEvent`, which the prelude compiles the first time a page uses one.
@@ -65,6 +69,8 @@ pub fn module_source(name: &str) -> Option<&'static str> {
         "intl" => INTL,
         "svg" => SVG,
         "range" => RANGE,
+        "tables" => TABLES,
+        "top_layer" => TOP_LAYER,
         "traversal" => TRAVERSAL,
         "trusted_types" => TRUSTED_TYPES,
         "web_socket" => WEB_SOCKET,
@@ -686,6 +692,42 @@ fn watch_rejection<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>, promise: &
     }
 }
 
+/// Sets what a report says of a violation on the detail `object`.
+fn violation_fields<'js, R: JsRuntime<'js>>(
+    rt: &R,
+    object: &R::Value,
+    violation: &bmux_html_models::ViolationDetail,
+) -> JsResult<()> {
+    rt.set(object, "kind", rt.string("csp")?)?;
+    for (name, value) in [
+        ("documentURI", &violation.document_uri),
+        ("referrer", &violation.referrer),
+        ("blockedURI", &violation.blocked_uri),
+        ("effectiveDirective", &violation.effective_directive),
+        ("originalPolicy", &violation.original_policy),
+        ("sourceFile", &violation.source_file),
+        ("sample", &violation.sample),
+        ("disposition", &violation.disposition),
+    ] {
+        rt.set(object, name, rt.string(value)?)?;
+    }
+    rt.set(
+        object,
+        "statusCode",
+        rt.number(f64::from(violation.status_code)),
+    )?;
+    rt.set(
+        object,
+        "lineNumber",
+        rt.number(f64::from(violation.line_number)),
+    )?;
+    rt.set(
+        object,
+        "columnNumber",
+        rt.number(f64::from(violation.column_number)),
+    )
+}
+
 fn detail_object<'js, R: JsRuntime<'js>>(rt: &R, detail: &EventDetail) -> JsResult<R::Value> {
     let object = rt.new_object()?;
     let set_modifiers = |m: &Modifiers| -> JsResult<()> {
@@ -754,35 +796,17 @@ fn detail_object<'js, R: JsRuntime<'js>>(rt: &R, detail: &EventDetail) -> JsResu
             rt.set(&object, "kind", rt.string("cv")?)?;
             rt.set(&object, "skipped", rt.boolean(*skipped))?;
         }
+        EventDetail::Toggle { opens } => {
+            rt.set(&object, "kind", rt.string("toggle")?)?;
+            rt.set(&object, "opens", rt.boolean(*opens))?;
+        }
+        EventDetail::Command { command, source } => {
+            rt.set(&object, "kind", rt.string("command")?)?;
+            rt.set(&object, "command", rt.string(command)?)?;
+            rt.set(&object, "source", rt.number(number(*source)))?;
+        }
         EventDetail::SecurityPolicyViolation(violation) => {
-            rt.set(&object, "kind", rt.string("csp")?)?;
-            for (name, value) in [
-                ("documentURI", &violation.document_uri),
-                ("referrer", &violation.referrer),
-                ("blockedURI", &violation.blocked_uri),
-                ("effectiveDirective", &violation.effective_directive),
-                ("originalPolicy", &violation.original_policy),
-                ("sourceFile", &violation.source_file),
-                ("sample", &violation.sample),
-                ("disposition", &violation.disposition),
-            ] {
-                rt.set(&object, name, rt.string(value)?)?;
-            }
-            rt.set(
-                &object,
-                "statusCode",
-                rt.number(f64::from(violation.status_code)),
-            )?;
-            rt.set(
-                &object,
-                "lineNumber",
-                rt.number(f64::from(violation.line_number)),
-            )?;
-            rt.set(
-                &object,
-                "columnNumber",
-                rt.number(f64::from(violation.column_number)),
-            )?;
+            violation_fields(rt, &object, violation)?;
         }
     }
     Ok(object)

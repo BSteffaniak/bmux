@@ -768,6 +768,9 @@ impl Dom {
                 self.note_sheet_owner(d);
             }
             self.focus_fixup_on_remove(node, old_parent);
+            if !self.top_layer.is_empty() {
+                self.leave_top_layer_on_remove(node);
+            }
         }
     }
 

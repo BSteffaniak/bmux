@@ -66,6 +66,7 @@ impl PaintSource for PageSource<'_> {
             Some(Generated::After | Generated::AfterText) => {
                 (entry.after.as_ref()?, Some(Pseudo::After))
             }
+            Some(Generated::Backdrop) => (entry.backdrop.as_deref()?, Some(Pseudo::Backdrop)),
             Some(_) => (entry.marker.as_ref()?, Some(Pseudo::Marker)),
         };
         Some(Resolved {

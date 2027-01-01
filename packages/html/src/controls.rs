@@ -383,6 +383,18 @@ pub fn form_fields<D: Dom + ?Sized>(
     fields
 }
 
+/// Whether submitting `form` with `submitter` closes the dialog it is in (`method=dialog`).
+pub fn submits_to_dialog<D: Dom + ?Sized>(
+    dom: &D,
+    form: NodeId,
+    submitter: Option<NodeId>,
+) -> bool {
+    submitter
+        .and_then(|button| dom.attribute(button, "formmethod"))
+        .or_else(|| dom.attribute(form, "method"))
+        .is_some_and(|method| method.trim().eq_ignore_ascii_case("dialog"))
+}
+
 /// The activation submitting `form` (with `submitter`) produces; `None` when the document's
 /// CSP `form-action` refuses the action URL (the document URL when there is none).
 pub fn submission<D: Dom + ?Sized>(

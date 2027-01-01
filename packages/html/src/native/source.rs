@@ -140,6 +140,9 @@ impl LayoutSource for Source<'_> {
             };
             return Some(NodeKey(parent));
         }
+        if self.dom.in_top_layer(id) {
+            return self.root();
+        }
         let parent = self.dom.flat_tree_parent(id)?;
         self.dom
             .node(parent)
@@ -150,7 +153,7 @@ impl LayoutSource for Source<'_> {
     fn previous_sibling(&self, key: NodeKey) -> Option<Option<NodeKey>> {
         let (id, generated) = split_key(key.0);
         let id = id.filter(|&id| self.dom.is_alive(id))?;
-        if generated.is_some() || self.dom.flat_tree_used() {
+        if generated.is_some() || self.dom.flat_tree_used() || !self.dom.top_layer().is_empty() {
             return None;
         }
         let parent = self.dom.parent(id)?;
@@ -187,6 +190,10 @@ impl LayoutSource for Source<'_> {
             let (style, pseudo) = match generated {
                 Generated::Before => (entry.and_then(|e| e.before.as_ref()), PseudoKind::Before),
                 Generated::After => (entry.and_then(|e| e.after.as_ref()), PseudoKind::After),
+                Generated::Backdrop => (
+                    entry.and_then(|e| e.backdrop.as_deref()),
+                    PseudoKind::Backdrop,
+                ),
                 _ => (entry.and_then(|e| e.marker.as_ref()), PseudoKind::Marker),
             };
             let mut data = ElementData::new(style.unwrap_or(self.hidden));
@@ -223,7 +230,7 @@ impl LayoutSource for Source<'_> {
             return;
         };
         if let Some(generated) = generated {
-            if !generated.is_text() {
+            if !generated.is_text() && generated != Generated::Backdrop {
                 let text = generated_key(id, generated.text());
                 if self
                     .styles
@@ -266,6 +273,9 @@ impl LayoutSource for Source<'_> {
         }
         let mut children = Vec::new();
         box_children(self.dom, id, &mut children);
+        if !self.dom.top_layer().is_empty() {
+            children.retain(|&child| !self.dom.in_top_layer(child));
+        }
         out.extend(children.into_iter().map(|child| NodeKey(child.to_bits())));
         if entry.after.as_ref().is_some_and(|s| !s.is_display_none())
             && self
@@ -274,6 +284,28 @@ impl LayoutSource for Source<'_> {
                 .contains_key(&generated_key(id, Generated::AfterText))
         {
             out.push(NodeKey(generated_key(id, Generated::After)));
+        }
+        if self.dom.top_layer().is_empty() || self.root() != Some(key) {
+            return;
+        }
+        // The top layer: over everything, wherever its elements are in the document. They are
+        // laid out in the viewport, and nothing around them clips or moves them.
+        for entry in self.dom.top_layer() {
+            let element = entry.element;
+            let Some(style) = self.styles.get(element) else {
+                continue;
+            };
+            if style.layout.is_display_none() {
+                continue;
+            }
+            if style
+                .backdrop
+                .as_ref()
+                .is_some_and(|b| !b.is_display_none())
+            {
+                out.push(NodeKey(generated_key(element, Generated::Backdrop)));
+            }
+            out.push(NodeKey(element.to_bits()));
         }
     }
 }

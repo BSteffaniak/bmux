@@ -1502,6 +1502,52 @@ pub fn install<'js, R: JsRuntime<'js>>(rt: &R, state: &Rc<State>) -> JsResult<()
         s.host.focus(a.node(0)?);
         JsResult::Ok(())
     });
+    // ---- popovers and dialogs ----
+    native!("popoverKind", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .and_then(|n| s.host.popover_kind(n))
+            .map(|kind| kind.name().to_string())
+    ));
+    // topLayerKind(id): how it shows over the page now, if it does
+    native!("topLayerKind", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .and_then(|n| s.host.top_layer_kind(n))
+            .map(|kind| kind.name().to_string())
+    ));
+    // enterTopLayer(id, kind, from, focused)
+    native!("enterTopLayer", |s, rt, a| {
+        let kind = bmux_html_models::TopLayerKind::from_name(&a.string(1)?);
+        if let (Some(n), Some(kind)) = (a.node(0)?, kind) {
+            s.host.enter_top_layer(n, kind, a.node(2)?, a.node(3)?);
+        }
+        JsResult::Ok(())
+    });
+    // leaveTopLayer(id): what had the focus when it entered (-1: nothing; -2: it was not there)
+    native!("leaveTopLayer", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .and_then(|n| s.host.leave_top_layer(n))
+            .map_or(-2.0, |before| before.map_or(-1.0, number))
+    ));
+    native!("popoversToClose", |s, rt, a| JsResult::Ok(ids(s
+        .host
+        .popovers_to_close(a.node(0)?, a.node(1)?))));
+    native!("popoversOver", |s, rt, a| JsResult::Ok(
+        a.node(0)?.map_or_default(|n| ids(s.host.popovers_over(n)))
+    ));
+    native!("topLayerFocus", |s, rt, a| JsResult::Ok(
+        a.node(0)?
+            .and_then(|n| s.host.top_layer_focus(n))
+            .map_or(-1.0, number)
+    ));
+    native!("dialogValue", |s, rt, a| JsResult::Ok(
+        a.node(0)?.map_or_default(|n| s.host.dialog_value(n))
+    ));
+    native!("setDialogValue", |s, rt, a| {
+        if let Some(n) = a.node(0)? {
+            s.host.set_dialog_value(n, &a.string(1)?);
+        }
+        JsResult::Ok(())
+    });
     native!("activate", |s, rt, a| {
         if let Some(n) = a.node(0)? {
             s.host.activate(n, a.boolean(1));

@@ -1592,7 +1592,7 @@
   // keeps its node's wrapper alive while the node is connected, like a listener does.
   const HANDLER_EVENTS = [
     "abort", "animationend", "animationiteration", "animationstart", "auxclick", "beforeinput",
-    "blur", "cancel", "change", "click", "close", "contextmenu", "copy", "cut", "dblclick",
+    "beforetoggle", "blur", "cancel", "change", "click", "close", "command", "contextmenu", "copy", "cut", "dblclick",
     "drag", "dragend", "dragenter", "dragleave", "dragover", "dragstart", "drop", "error",
     "focus", "focusin", "focusout", "input", "invalid", "keydown", "keypress", "keyup", "load",
     "mousedown", "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup",
@@ -1923,6 +1923,42 @@
     get translate() { return (this.getAttribute("translate") || "").toLowerCase() !== "no"; }
     set translate(v) { this.setAttribute("translate", v ? "yes" : "no"); }
     click() { activateElement(this); }
+    get popover() { return H.popoverKind(this[ID]) || null; }
+    set popover(v) { if (v === null || v === undefined) this.removeAttribute("popover"); else this.setAttribute("popover", v); }
+    showPopover(options) { topLayer().show(this, (options && options.source) || null); }
+    hidePopover() { if (H.topLayerKind(this[ID])) topLayer().hide(this, true); }
+    togglePopover(options) { return topLayer().toggle(this, options); }
+  }
+
+  let topLayerModule = null;
+  const topLayer = () => topLayerModule || (topLayerModule = H.module("top_layer")(H, {
+    G, ID, Element, Event, DOMException, wrap, fire, later, focusElement, focused: () => activeId >= 0 ? wrap(activeId) : null,
+  }));
+  // `popoverTargetElement` and `popoverTargetAction`.
+  function popoverTargets(cls) {
+    Object.defineProperties(cls.prototype, {
+      popoverTargetElement: {
+        get() { return topLayer().target(this, "popovertarget"); },
+        set(v) { topLayer().setTarget(this, "popovertarget", v); },
+        enumerable: true, configurable: true,
+      },
+      popoverTargetAction: {
+        get() { const v = (this.getAttribute("popovertargetaction") || "").toLowerCase(); return v === "show" || v === "hide" ? v : "toggle"; },
+        set(v) { this.setAttribute("popovertargetaction", v); },
+        enumerable: true, configurable: true,
+      },
+    });
+  }
+  // Token lists other than `classList`, by the attribute they are of.
+  const TOKENS = Symbol("tokens");
+  function tokenLists(cls, attributes) {
+    for (const [name, attribute] of Object.entries(attributes)) {
+      Object.defineProperty(cls.prototype, name, {
+        get() { const own = this[TOKENS] || (this[TOKENS] = {}); return own[name] || (own[name] = new DOMTokenList(this, attribute)); },
+        set(v) { this.setAttribute(attribute, v); },
+        enumerable: true, configurable: true,
+      });
+    }
   }
 
   const HTML_CLASSES = {};
@@ -1999,7 +2035,7 @@
     + "Orientation Placeholder PosInSet Pressed ReadOnly Relevant Required RoleDescription RowCount RowIndex RowIndexText RowSpan "
     + "Selected SetSize Sort ValueMax ValueMin ValueNow ValueText").split(" ").map((name) => "aria" + name)], ariaGet, ariaSet);
   reflect(HTMLElement, ["accessKey", "autocapitalize", "enterKeyHint", "inputMode", "nonce"]);
-  reflectBool(HTMLElement, ["autofocus"]);
+  reflectBool(HTMLElement, ["autofocus", "inert"]);
 
   // URL decomposition (`link.pathname`, `link.hash`, ...) of an `href`.
   const URL_PARTS = ["protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"];
@@ -2026,6 +2062,7 @@
   hyperlinkParts(HTMLAnchorElement);
   reflect(HTMLAnchorElement, ["name", "target", "rel", "download", "hreflang", "type"]);
   reflect(HTMLAnchorElement, ["referrerPolicy", "ping"]);
+  tokenLists(HTMLAnchorElement, { relList: "rel" });
   htmlClass("a", HTMLAnchorElement);
 
   function formOf(el) {
@@ -2084,6 +2121,7 @@
   reflectBool(HTMLInputElement, ["formNoValidate"]);
   reflectNumber(HTMLInputElement, ["maxLength", "minLength", "size", "width", "height"]);
   reflectUrl(HTMLInputElement, ["src", "formAction"]);
+  popoverTargets(HTMLInputElement);
   htmlClass("input", HTMLInputElement);
 
   function uncheckRadioGroup(input) {
@@ -2208,7 +2246,16 @@
     set value(v) { this.setAttribute("value", v); }
     get form() { return formOf(this); }
     get labels() { return labelsOf(this); }
+    get commandForElement() { return topLayer().target(this, "commandfor"); }
+    set commandForElement(v) { topLayer().setTarget(this, "commandfor", v); }
+    get command() {
+      const given = this.getAttribute("command") || "", name = given.toLowerCase();
+      if (given.startsWith("--")) return given;
+      return /^((toggle|show|hide)-popover|show-modal|close|request-close)$/.test(name) ? name : "";
+    }
+    set command(v) { this.setAttribute("command", v); }
   }
+  popoverTargets(HTMLButtonElement);
   reflect(HTMLButtonElement, ["name"]);
   reflectBool(HTMLButtonElement, ["disabled"]);
   reflect(HTMLButtonElement, ["formMethod", "formEnctype", "formTarget"]);
@@ -2229,7 +2276,7 @@
     set method(v) { this.setAttribute("method", v); }
     get action() { const a = this.getAttribute("action"); return a === null ? H.resolve("") : H.resolve(a); }
     set action(v) { this.setAttribute("action", v); }
-    submit() { H.submit(this[ID], -1); }
+    submit() { sendForm(this, null); }
     requestSubmit(submitter) { submitForm(this, submitter || null); }
     reset() {
       if (!fire(this, new Event("reset", { bubbles: true, cancelable: true }))) return;
@@ -2249,11 +2296,18 @@
     encoding: { get() { return this.enctype; }, set(v) { this.enctype = v; }, enumerable: true, configurable: true },
     acceptCharset: { get() { return this.getAttribute("accept-charset") || ""; }, set(v) { this.setAttribute("accept-charset", v); }, enumerable: true, configurable: true },
   });
+  tokenLists(HTMLFormElement, { relList: "rel" });
   htmlClass("form", HTMLFormElement);
 
   function submitForm(form, submitter) {
     const ev = new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter });
-    if (fire(form, ev)) H.submit(form[ID], submitter ? submitter[ID] : -1);
+    if (fire(form, ev)) sendForm(form, submitter);
+  }
+  function sendForm(form, submitter) {
+    const method = (submitter && submitter.getAttribute("formmethod")) || form.getAttribute("method") || "";
+    if (method.trim().toLowerCase() !== "dialog") { H.submit(form[ID], submitter ? submitter[ID] : -1); return; }
+    const dialog = form.closest("dialog");
+    if (dialog) dialog.close(submitter && submitter.hasAttribute("value") ? submitter.getAttribute("value") : undefined);
   }
 
   class HTMLLabelElement extends HTMLElement {
@@ -2272,13 +2326,19 @@
   reflectBool(HTMLDetailsElement, ["open"]);
   reflect(HTMLDetailsElement, ["name"]);
   htmlClass("details", HTMLDetailsElement);
-  const returned = new WeakMap();
   class HTMLDialogElement extends HTMLElement {
-    get returnValue() { return returned.get(this) || ""; }
-    set returnValue(v) { returned.set(this, String(v)); }
-    show() { this.setAttribute("open", ""); }
-    showModal() { this.setAttribute("open", ""); }
-    close(v) { this.removeAttribute("open"); if (v !== undefined) this.returnValue = v; fire(this, new Event("close")); }
+    get returnValue() { return H.dialogValue(this[ID]); }
+    set returnValue(v) { H.setDialogValue(this[ID], String(v)); }
+    get closedBy() {
+      const given = (this.getAttribute("closedby") || "").toLowerCase();
+      if (given === "any" || given === "closerequest" || given === "none") return given;
+      return H.topLayerKind(this[ID]) === "modal" ? "closerequest" : "none";
+    }
+    set closedBy(v) { this.setAttribute("closedby", v); }
+    show() { topLayer().showDialog(this, false); }
+    showModal() { topLayer().showDialog(this, true); }
+    close(v) { topLayer().close(this, v); }
+    requestClose(v) { topLayer().requestClose(this, v); }
   }
   reflectBool(HTMLDialogElement, ["open"]);
   htmlClass("dialog", HTMLDialogElement);
@@ -2446,6 +2506,7 @@
   class HTMLLinkElement extends HTMLElement {}
   reflect(HTMLLinkElement, ["rel", "href", "type", "media", "as"]);
   reflect(HTMLLinkElement, ["crossOrigin", "integrity", "hreflang", "imageSrcset", "imageSizes", "fetchPriority", "referrerPolicy"]);
+  tokenLists(HTMLLinkElement, { relList: "rel", sizes: "sizes" });
   htmlClass("link", HTMLLinkElement);
   class HTMLMetaElement extends HTMLElement {}
   reflect(HTMLMetaElement, ["name", "content", "media", "scheme"]);
@@ -2468,9 +2529,26 @@
   htmlClass("span", HTMLSpanElement);
   class HTMLParagraphElement extends HTMLElement {}
   htmlClass("p", HTMLParagraphElement);
+  let tablesModule = null;
+  const tables = () => tablesModule || (tablesModule = H.module("tables")(H, { ID, DOMException, nodeList, wrap }));
   class HTMLTableElement extends HTMLElement {
-    get rows() { return this.querySelectorAll("tr"); }
-    get tBodies() { return this.querySelectorAll("tbody"); }
+    get rows() { return tables().rows(this); }
+    insertRow(index) { return tables().insertRow(this, index); }
+    deleteRow(index) { tables().deleteRow(this, index); }
+    get caption() { return tables().part(this, "caption"); }
+    set caption(v) { tables().setPart(this, "caption", v); }
+    createCaption() { return tables().createPart(this, "caption"); }
+    deleteCaption() { tables().deletePart(this, "caption"); }
+    get tHead() { return tables().part(this, "thead"); }
+    set tHead(v) { tables().setPart(this, "thead", v); }
+    createTHead() { return tables().createPart(this, "thead"); }
+    deleteTHead() { tables().deletePart(this, "thead"); }
+    get tFoot() { return tables().part(this, "tfoot"); }
+    set tFoot(v) { tables().setPart(this, "tfoot", v); }
+    createTFoot() { return tables().createPart(this, "tfoot"); }
+    deleteTFoot() { tables().deletePart(this, "tfoot"); }
+    get tBodies() { return tables().bodies(this); }
+    createTBody() { return tables().createBody(this); }
   }
   htmlClass("table", HTMLTableElement);
   // Those that have nothing of their own but what they reflect.
@@ -2520,11 +2598,23 @@
   reflect(HTMLSourceElement, ["src", "srcset", "sizes", "type", "media"]);
   reflectNumber(HTMLSourceElement, ["width", "height"]);
   htmlClass("source", HTMLSourceElement);
-  class HTMLTableSectionElement extends HTMLElement {}
+  class HTMLTableSectionElement extends HTMLElement {
+    get rows() { return tables().sectionRows(this); }
+    insertRow(index) { return tables().insertSectionRow(this, index); }
+    deleteRow(index) { tables().deleteSectionRow(this, index); }
+  }
   htmlClass("thead tbody tfoot", HTMLTableSectionElement);
-  class HTMLTableRowElement extends HTMLElement {}
+  class HTMLTableRowElement extends HTMLElement {
+    get cells() { return tables().cells(this); }
+    get rowIndex() { return tables().rowIndex(this); }
+    get sectionRowIndex() { return tables().sectionRowIndex(this); }
+    insertCell(index) { return tables().insertCell(this, index); }
+    deleteCell(index) { tables().deleteCell(this, index); }
+  }
   htmlClass("tr", HTMLTableRowElement);
-  class HTMLTableCellElement extends HTMLElement {}
+  class HTMLTableCellElement extends HTMLElement {
+    get cellIndex() { return tables().cellIndex(this); }
+  }
   reflect(HTMLTableCellElement, ["headers", "abbr", "scope"]);
   reflectNumber(HTMLTableCellElement, ["colSpan", "rowSpan"]);
   htmlClass("td th", HTMLTableCellElement);
@@ -2554,6 +2644,7 @@
       if (name === "src" || name === "srcdoc") H.frameChanged(this[ID]);
     }
   }
+  tokenLists(HTMLIFrameElement, { sandbox: "sandbox" });
   htmlClass("iframe", HTMLIFrameElement);
   reflect(HTMLIFrameElement, ["allow", "width", "height", "loading", "referrerPolicy"]);
   reflectBool(HTMLIFrameElement, ["allowFullscreen"]);
@@ -2578,6 +2669,7 @@
     set value(v) { this.textContent = v; }
   }
   reflect(HTMLOutputElement, ["name"]);
+  tokenLists(HTMLOutputElement, { htmlFor: "for" });
   htmlClass("output", HTMLOutputElement);
   class HTMLDataElement extends HTMLElement {}
   reflect(HTMLDataElement, ["value"]);
@@ -2590,6 +2682,7 @@
   class HTMLAreaElement extends HTMLElement {}
   reflect(HTMLAreaElement, ["alt", "coords", "shape", "target", "rel", "download", "ping", "referrerPolicy"]);
   reflectUrl(HTMLAreaElement, ["href"]);
+  tokenLists(HTMLAreaElement, { relList: "rel" });
   htmlClass("area", HTMLAreaElement);
   class HTMLEmbedElement extends HTMLElement {}
   reflect(HTMLEmbedElement, ["type", "width", "height"]);
@@ -4429,6 +4522,7 @@
   const traversal = () => traversalModule || (traversalModule = H.module("traversal")(H, { ID, Node, wrap, DOMException }));
   for (const name of ["NodeFilter", "NodeIterator", "TreeWalker"]) lazyGlobal(name, () => traversal()[name]);
   for (const name of ["CanvasRenderingContext2D", "CanvasGradient", "CanvasPattern", "Path2D"]) lazyGlobal(name, () => canvas()[name]);
+  for (const name of ["ToggleEvent", "CommandEvent"]) lazyGlobal(name, () => topLayer()[name]);
   let rangesModule = null;
   const ranges = () => rangesModule || (rangesModule = H.module("range")(H, {
     G, ID, Node, Document, DocumentFragment, DocumentType, DOMException, DOMRect, wrap, trusted, insertNode, removeNode,
@@ -5008,6 +5102,13 @@
       ev = new SecurityPolicyViolationEvent(type, Object.assign({ bubbles, cancelable, violatedDirective: d.effectiveDirective }, d));
     } else if (d.kind === "cv") {
       ev = new ContentVisibilityAutoStateChangeEvent(type, { bubbles, cancelable, skipped: d.skipped });
+    } else if (d.kind === "toggle") {
+      if (type === "toggle") topLayer().forgetToggle(target);
+      ev = new (topLayer().ToggleEvent)(type, {
+        bubbles, cancelable, oldState: d.opens ? "closed" : "open", newState: d.opens ? "open" : "closed",
+      });
+    } else if (d.kind === "command") {
+      ev = new (topLayer().CommandEvent)(type, { bubbles, cancelable, command: d.command, source: wrap(d.source) });
     } else if (type === "submit") {
       ev = new SubmitEvent(type, { bubbles, cancelable, submitter: wrap(d.submitter) });
     } else {
