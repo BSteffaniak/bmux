@@ -93,6 +93,7 @@ default = ["time-zones"]
 fail-on-warnings = [
     "bmux_js/fail-on-warnings",
     "bmux_js_resolve/fail-on-warnings",
+    "bmux_named_pipe/fail-on-warnings",
     "bmux_terminal/fail-on-warnings",
     "bmux_ts/fail-on-warnings",
     "bmux_web_scripts/fail-on-warnings",

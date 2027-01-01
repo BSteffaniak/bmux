@@ -19,7 +19,11 @@ bmux_terminal = { workspace = true }
 
 [features]
 fail-on-warnings = ["bmux_terminal/fail-on-warnings"]
-simulator = ["switchy_env/simulator", "switchy_process/simulator"]
+simulator = [
+    "bmux_terminal/simulator",
+    "switchy_env/simulator",
+    "switchy_process/simulator",
+]
 
 [package.metadata.switchy.simulation]
 # How each system's terminals are told to show colour.
