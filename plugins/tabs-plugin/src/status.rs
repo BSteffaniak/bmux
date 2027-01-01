@@ -72,8 +72,11 @@ impl Location {
 /// Which execution an OSC 7 directory describes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Binding {
-    /// Arrived since the board last looked at the pane.
+    /// Came with the last reading. The panes were listed before it, so that none runs a
+    /// command there does not say that none reported it.
     Pending,
+    /// Came with an earlier reading, and was still [`Self::Pending`] at the last one.
+    Overdue,
     /// The command that was running when it arrived; dropped when that ends.
     Command(String),
     /// The shell itself, which reports its directory no other way.
@@ -534,6 +537,11 @@ impl StatusBoard {
                 notices.order = self.notices_taken;
             }
             let signals = self.panes.entry(retained.pane_id).or_default();
+            if let Some(reported) = &mut signals.reported
+                && reported.binding == Binding::Pending
+            {
+                reported.binding = Binding::Overdue;
+            }
             signals.title = retained
                 .title
                 .clone()
@@ -756,7 +764,8 @@ impl StatusBoard {
     fn directories(&self, focused: Option<&PaneInfo>) -> (Option<String>, Option<String>) {
         let reported = focused
             .and_then(|pane| self.panes.get(&pane.id))
-            .and_then(|signals| signals.reported.as_ref());
+            .and_then(|signals| signals.reported.as_ref())
+            .filter(|reported| !matches!(reported.binding, Binding::Pending | Binding::Overdue));
         let trusted = focused.and_then(|pane| pane.cwd.clone());
         match reported.map(|reported| &reported.location) {
             Some(Location::Local(path)) => (
@@ -864,23 +873,25 @@ const fn agent_signal(agent: &PaneAgent) -> AgentSignal {
 /// Keep an OSC 7 directory only while it still describes the pane: bound to
 /// the command running when the board first sees it, dropped when that
 /// command ends (the shell's own report is authoritative again), and kept for
-/// a shell with no other way to report its directory.
+/// a shell with no other way to report its directory. Without a command it
+/// waits for a listing made after it came, which may have one.
 fn settle(signals: &mut PaneSignals, pane: &PaneInfo) {
     let Some(reported) = signals.reported.as_mut() else {
         return;
     };
     let keep = match (&reported.binding, &pane.running_command) {
-        (Binding::Pending, Some(command)) => {
+        (Binding::Pending | Binding::Overdue, Some(command)) => {
             reported.binding = Binding::Command(command.clone());
             true
         }
-        (Binding::Pending, None) if pane.cwd.is_none() => {
+        (Binding::Pending | Binding::Overdue, None) if pane.cwd.is_none() => {
             reported.binding = Binding::Shell;
             true
         }
+        (Binding::Pending, None) => true,
         (Binding::Command(bound), Some(command)) => bound == command,
         (Binding::Shell, _) => pane.cwd.is_none(),
-        (Binding::Pending | Binding::Command(_), None) => false,
+        (Binding::Overdue | Binding::Command(_), None) => false,
     };
     if !keep {
         signals.reported = None;
@@ -2022,6 +2033,23 @@ mod tests {
         // A report that arrives while the shell sits at its prompt is
         // superseded by the shell's own report.
         report(&mut board, "file:///else");
+        assert_eq!(build(&mut board, None, repo).as_deref(), Some("/repo"));
+        // Also when a command starts later: the board has read the pane since.
+        report(&mut board, "file:///else");
+        assert_eq!(build(&mut board, None, repo).as_deref(), Some("/repo"));
+        assert_eq!(
+            build(&mut board, Some("make"), repo).as_deref(),
+            Some("/repo")
+        );
+        // The panes are listed before their reports are read, so a command can have begun,
+        // and reported, in between.
+        report(&mut board, "file:///begun");
+        assert_eq!(build(&mut board, None, repo).as_deref(), Some("/repo"));
+        report(&mut board, "file:///begun");
+        assert_eq!(
+            build(&mut board, Some("cat notes"), repo).as_deref(),
+            Some("/begun")
+        );
         assert_eq!(build(&mut board, None, repo).as_deref(), Some("/repo"));
         // A report agreeing with the shell's directory is read.
         report(&mut board, "file:///repo");
