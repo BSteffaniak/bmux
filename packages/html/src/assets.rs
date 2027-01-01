@@ -1480,10 +1480,7 @@ impl AssetLoader {
         if ahead.knows(&key) {
             return ahead.is_here(&key);
         }
-        !self
-            .ahead_of()
-            .is_some_and(|loads| loads.start(&key, how))
-            || ahead.is_here(&key)
+        !self.ahead_of().is_some_and(|loads| loads.start(&key, how)) || ahead.is_here(&key)
     }
 
     /// Starts to load what a scan of the source found (a module: with what it imports), under
@@ -1571,6 +1568,22 @@ impl AssetLoader {
     #[cfg(feature = "native")]
     pub(crate) fn is_here(&self, key: &Key) -> bool {
         self.ahead.as_ref().is_none_or(|ahead| ahead.is_here(key))
+    }
+
+    /// Whether `url` would load beside the page and nothing asked for it yet, so that the page can
+    /// put it off.
+    #[cfg(feature = "native")]
+    pub(crate) fn can_load_later(
+        &self,
+        url: &str,
+        destination: Destination,
+        crossorigin: Option<&str>,
+    ) -> bool {
+        url.starts_with("http")
+            && self.ahead.as_ref().is_some_and(|ahead| {
+                let key = self.ahead_key(url, destination, crossorigin);
+                !ahead.waits.load(Ordering::Acquire) && !ahead.knows(&key)
+            })
     }
 
     /// Whether the page is to wait for each load beside it now, instead of going on without.
@@ -1848,16 +1861,15 @@ impl Default for How {
     }
 }
 
-/// The priority of an image: one that says it can wait until it is near the view
-/// (`loading=lazy`) leaves the bandwidth to what the page needs.
+/// The priority of an image whose element says `fetchpriority`. One that `is_lazy` leaves the
+/// bandwidth to what the page needs.
 #[cfg(feature = "native")]
-pub fn image_priority(fetchpriority: Option<&str>, loading: Option<&str>) -> Priority {
-    let says = |attribute: Option<&str>, word: &str| {
-        attribute.is_some_and(|value| value.trim().eq_ignore_ascii_case(word))
-    };
-    if says(fetchpriority, "high") {
+pub fn image_priority(fetchpriority: Option<&str>, is_lazy: bool) -> Priority {
+    let says =
+        |word: &str| fetchpriority.is_some_and(|value| value.trim().eq_ignore_ascii_case(word));
+    if says("high") {
         Priority::High
-    } else if says(fetchpriority, "low") || says(loading, "lazy") {
+    } else if is_lazy || says("low") {
         Priority::Low
     } else {
         Priority::Auto

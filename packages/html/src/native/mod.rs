@@ -47,7 +47,7 @@ use bmux_text::font::MonospaceFont;
 pub use self::dom::NativeDom;
 use self::dom::ext;
 pub use self::images::svg_image_size;
-use self::images::{Images, Loaded};
+use self::images::{Images, Loaded, Wish};
 use self::parse::PausingParser;
 use self::style::{Generated, Styles, generated_key};
 use crate::assets::AssetLoader;
@@ -187,6 +187,9 @@ struct Visibility {
 /// How many times [`NativePage::relayout`] lays out again for contents that came into the
 /// root window or left it.
 const SKIP_PASSES: usize = 3;
+
+/// How far from what the host shows an image with `loading=lazy` loads, as in browsers.
+const NEAR_PX: f32 = 1250.0;
 
 /// A document in the native backend.
 pub struct NativePage {
@@ -592,6 +595,22 @@ impl NativePage {
         moved
     }
 
+    /// The image of the `<img>` element `id`, if it names one (see [`Images::get`]).
+    fn image_of(&mut self, id: Id) -> Option<Loaded> {
+        let attr = |name: &str| self.native.dom.get_attribute(id, name);
+        let src = attr("src").filter(|src| !src.trim().is_empty())?;
+        let crossorigin = attr("crossorigin");
+        let is_lazy =
+            attr("loading").is_some_and(|value| value.trim().eq_ignore_ascii_case("lazy"));
+        let wish = Wish {
+            element: id.to_bits(),
+            crossorigin: crossorigin.as_deref(),
+            is_lazy,
+            priority: crate::assets::image_priority(attr("fetchpriority").as_deref(), is_lazy),
+        };
+        Some(self.images.get(&self.assets, &src, wish).clone())
+    }
+
     /// One element's replaced content, if it is a replaced element.
     fn replaced_content(&mut self, bits: u64, cell: CellSize) -> Option<ReplacedContent> {
         let id = Id::from_bits(bits)?;
@@ -617,16 +636,7 @@ impl NativePage {
         };
         let content = match (html, tag) {
             (true, "img") => {
-                let loaded = attr("src").filter(|src| !src.trim().is_empty()).map(|src| {
-                    let crossorigin = attr("crossorigin");
-                    let priority = crate::assets::image_priority(
-                        attr("fetchpriority").as_deref(),
-                        attr("loading").as_deref(),
-                    );
-                    self.images
-                        .get(&self.assets, &src, crossorigin.as_deref(), priority)
-                        .clone()
-                });
+                let loaded = self.image_of(id);
                 #[allow(clippy::cast_precision_loss)]
                 // Image sizes are far below f32 precision limits.
                 let natural = loaded
@@ -1691,6 +1701,7 @@ impl NativePage {
         let mut snapshot = self.relayout_once(viewport)?;
         for _ in 0..SKIP_PASSES {
             if !self.skips_moved() {
+                self.load_images_in_view();
                 return Ok(snapshot);
             }
             self.progress.stale = true;
@@ -1700,7 +1711,25 @@ impl NativePage {
             self.progress.pending = true;
             snapshot.pending = true;
         }
+        self.load_images_in_view();
         Ok(snapshot)
+    }
+
+    /// Loads the images that waited until they are near what the host shows, as far as it says
+    /// what that is.
+    fn load_images_in_view(&mut self) {
+        let Some(laid) = self.laid.as_ref().filter(|_| self.images.has_later()) else {
+            return;
+        };
+        let rows = (self.root_window.clone()).unwrap_or_else(|| 0..u32::from(self.viewport.rows));
+        #[allow(clippy::cast_precision_loss)]
+        // Rows are far below f32 precision limits.
+        let px = |row: u32| row as f32 * laid.cell.height;
+        let (top, bottom) = (px(rows.start) - NEAR_PX, px(rows.end) + NEAR_PX);
+        self.images.load_later(&self.assets, |bits| {
+            (laid.tree.bounding_client_rect(NodeKey(bits)))
+                .is_some_and(|rect| rect.y < bottom && rect.y + rect.height > top)
+        });
     }
 
     /// Hand the box tree the contents to skip ([`Self::content_skips`]).
@@ -3340,6 +3369,17 @@ impl Page for NativePage {
         if awaited * 2 <= self.most_awaited && !self.is_held {
             self.restyle(viewport);
         }
+    }
+
+    fn has_later_images(&self) -> bool {
+        self.images.has_later()
+    }
+
+    fn load_later_images(&mut self) {
+        let dom = &self.native.dom;
+        self.images.load_later(&self.assets, |bits| {
+            Id::from_bits(bits).is_some_and(|id| dom.is_alive(id) && dom.is_connected(id))
+        });
     }
 
     fn load_new_links(&mut self) {

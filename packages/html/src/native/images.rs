@@ -49,6 +49,27 @@ pub struct Images {
     pub completions: u64,
     /// Those a layout went on without.
     awaited: Awaited,
+    /// Those that say they can wait until they are near the view (`loading=lazy`), by element
+    /// (id bits). They load once they are, or when the page is done with the rest: hosts may
+    /// show a page without saying what of it, so none is left out.
+    later: BTreeMap<u64, Later>,
+}
+
+#[derive(Debug)]
+struct Later {
+    url: String,
+    crossorigin: Option<String>,
+    priority: Priority,
+}
+
+/// What an `<img>` says about its load.
+#[derive(Debug, Clone, Copy)]
+pub struct Wish<'a> {
+    /// The element (id bits).
+    pub element: u64,
+    pub crossorigin: Option<&'a str>,
+    pub is_lazy: bool,
+    pub priority: Priority,
 }
 
 const SIGNATURES: [&[u8]; 5] = [b"\x89PNG", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"BM"];
@@ -56,17 +77,24 @@ const MAX_SIDE: u32 = 16_384;
 const MAX_DECODED_BYTES: u64 = 256 * 1024 * 1024;
 
 impl Images {
-    /// The image at `src` (relative to the page), loading it on first use with the
-    /// element's `crossorigin` attribute, and as urgently as `priority` says.
-    pub fn get(
-        &mut self,
-        assets: &AssetLoader,
-        src: &str,
-        crossorigin: Option<&str>,
-        priority: Priority,
-    ) -> &Loaded {
+    /// The image at `src` (relative to the page), loading it on first use as its element
+    /// wishes.
+    pub fn get(&mut self, assets: &AssetLoader, src: &str, wish: Wish<'_>) -> &Loaded {
         let url = assets.resolve_href(src);
+        self.later.remove(&wish.element);
         if !self.loaded.contains_key(&url) {
+            let (crossorigin, priority) = (wish.crossorigin, wish.priority);
+            if wish.is_lazy
+                && assets.can_load_later(&url, bmux_web_fetch::Destination::Image, crossorigin)
+            {
+                let later = Later {
+                    url,
+                    crossorigin: crossorigin.map(ToString::to_string),
+                    priority,
+                };
+                self.later.insert(wish.element, later);
+                return &Loaded::Failed;
+            }
             if !assets.load_ahead_with(
                 &url,
                 bmux_web_fetch::Destination::Image,
@@ -86,6 +114,22 @@ impl Images {
             self.loaded.insert(url.clone(), loaded);
         }
         &self.loaded[&url]
+    }
+
+    /// Whether images wait until they are near the view.
+    pub fn has_later(&self) -> bool {
+        !self.later.is_empty()
+    }
+
+    /// Loads those of the images that wait whose element (id bits) is due.
+    pub fn load_later(&mut self, assets: &AssetLoader, is_due: impl Fn(u64) -> bool) {
+        for (_, image) in self.later.extract_if(.., |element, _| is_due(*element)) {
+            let crossorigin = image.crossorigin.as_deref();
+            let destination = bmux_web_fetch::Destination::Image;
+            let _ = assets.load_ahead_with(&image.url, destination, crossorigin, image.priority);
+            self.awaited
+                .add(assets.awaited(&image.url, destination, crossorigin));
+        }
     }
 
     /// Whether images came that a layout went on without.

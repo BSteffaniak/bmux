@@ -986,6 +986,14 @@ pub trait Page: StyleEngine + LayoutEngine {
         let _ = viewport;
     }
 
+    /// Whether images wait until they are near the view, or the page is done with the rest.
+    fn has_later_images(&self) -> bool {
+        false
+    }
+
+    /// Loads the images that wait ([`Self::has_later_images`]), wherever they are.
+    fn load_later_images(&mut self) {}
+
     /// Starts to load what scripts added links to, without waiting for the next layout. The
     /// default leaves it to that.
     fn load_new_links(&mut self) {}

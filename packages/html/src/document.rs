@@ -56,6 +56,9 @@ const SCRIPT_WAIT: Duration = Duration::from_millis(20);
 /// How long a tick goes on with the document's own scripts, before the host can show what they
 /// did (a script that takes longer goes on to its end).
 const SCRIPT_SLICE: Duration = Duration::from_millis(150);
+/// How long images far from the view wait at most for what else the page loads, which may never
+/// end.
+const IMAGES_WAIT: Duration = Duration::from_secs(5);
 /// Rounds of script requests and `scroll` events per operation (listeners may scroll
 /// again).
 const SCROLL_EVENT_ROUNDS: usize = 8;
@@ -247,6 +250,22 @@ impl Hosted {
         self.loading.scripts_unfinished
             || self.awaits_source()
             || self.assets.outstanding(Destination::Style) > 0
+    }
+
+    fn is_loading(&self) -> bool {
+        self.is_unfinished()
+            || self.script.as_ref().is_some_and(|engine| {
+                catch_unwind(AssertUnwindSafe(|| engine.is_loading())).unwrap_or(false)
+            })
+    }
+
+    fn has_later_images(&self) -> bool {
+        self.page.borrow().has_later_images()
+    }
+
+    /// Whether images that can wait load now, as nothing else does.
+    fn is_due_for_images(&self) -> bool {
+        self.has_later_images() && !self.is_loading()
     }
 
     /// Whether more of the document's source is on its way.
@@ -564,6 +583,9 @@ impl Document {
                 .unwrap_or(Dirty::CLEAN);
             process_requests(hosted);
             hosted.page.borrow_mut().load_new_links();
+            if hosted.is_due_for_images() || now >= IMAGES_WAIT && hosted.has_later_images() {
+                hosted.page.borrow_mut().load_later_images();
+            }
             page.union(scripted).union(script_dirty(hosted))
         })
     }
@@ -750,6 +772,7 @@ impl Document {
             if hosted.scripts_can_go_on()
                 || (hosted.loading.seen_arrivals != hosted.assets.arrivals()
                     && hosted.page.borrow().needs_layout())
+                || hosted.is_due_for_images()
             {
                 return Some(Duration::ZERO);
             }
@@ -780,12 +803,7 @@ impl Document {
     ///
     /// * The engine has crashed.
     pub fn is_loading(&self) -> Result<bool, HtmlError> {
-        self.with_page(|hosted| {
-            hosted.is_unfinished()
-                || hosted.script.as_ref().is_some_and(|engine| {
-                    catch_unwind(AssertUnwindSafe(|| engine.is_loading())).unwrap_or(false)
-                })
-        })
+        self.with_page(|hosted| hosted.is_loading())
     }
 
     /// Whether scripts wait for anything of the network, as [`Self::is_loading`] but with the

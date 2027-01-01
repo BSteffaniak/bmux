@@ -858,6 +858,48 @@ fn requests_say_what_can_wait() {
     );
 }
 
+/// Images that can wait load when they are near the view, and the others when nothing else does.
+#[test]
+fn lazy_images_far_from_the_view_load_after_the_rest() {
+    const SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'/>";
+    let site = Site::new(
+        &[("near.svg", SVG), ("far.svg", SVG), ("a.js", "log('a')")],
+        &["a.js"],
+    );
+    let source = format!(
+        "{LOG}<img loading=lazy src=near.svg><div style='height:5000px'></div>\
+         <img id=far loading=lazy src=far.svg><script async src=a.js></script>"
+    );
+    let document = load(&site, &source, true, &[]);
+    let _ = document.layout(VIEW);
+    let asked_for = |names: &[&str]| {
+        let started = Instant::now();
+        while site.requests() != names {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "{:?}",
+                site.requests()
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    asked_for(&["a.js", "near.svg"]);
+    document.tick(Duration::from_millis(1)).unwrap();
+    let _ = document.layout(VIEW);
+    std::thread::sleep(Duration::from_millis(20));
+    asked_for(&["a.js", "near.svg"]);
+    site.release("a.js");
+    settle(&document, |document| {
+        let _ = document.layout(VIEW);
+        is_quiet(document) && site.requests().len() == 3 && !document.is_loading().unwrap()
+    });
+    asked_for(&["a.js", "far.svg", "near.svg"]);
+    settle(&document, |document| {
+        let _ = document.layout(VIEW);
+        document.evaluate("far.offsetWidth").unwrap() == "30"
+    });
+}
+
 /// Scripts that nothing waits for go after the stylesheets, wherever they are in the head.
 #[test]
 fn stylesheets_go_before_scripts_that_can_wait() {
