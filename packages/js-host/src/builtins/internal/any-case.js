@@ -4,34 +4,43 @@
   "use strict";
   const textOf = require("internal/variable-text");
   const { deleteProperty, get, getOwnPropertyDescriptor, has, ownKeys } = Reflect;
+  // (`console` reads variables, too: what scripts put in the place of methods has no say in that.)
+  const upperCase = Function.prototype.call.bind(String.prototype.toUpperCase);
   // As the system compares them: letter by letter, and none becomes one of ASCII.
   const upper = (letter) => {
-    const other = letter.toUpperCase();
-    return other.length === 1 && other > "\x7f" ? other : letter;
+    const other = upperCase(letter);
+    return letter <= "\x7f" || (other.length === 1 && other > "\x7f") ? other : letter;
   };
-  const withoutCase = (name) => name.replace(/[a-z]+/g, (part) => part.toUpperCase()).replace(/[^\x00-\x7f]/g, upper);
+  const withoutCase = (name) => {
+    let all = "";
+    for (let i = 0; i < name.length; i++) all += upper(name[i]);
+    return all;
+  };
 
   return (variables) => {
-    const names = new Map(ownKeys(variables).map((name) => [withoutCase(name), name]));
+    // By the names without a case.
+    const names = { __proto__: null }, first = ownKeys(variables);
+    for (let i = 0; i < first.length; i++) names[withoutCase(first[i])] = first[i];
     // The name that a variable has, if there is one.
-    const known = (name) => (typeof name === "string" ? names.get(withoutCase(name)) ?? name : name);
+    const known = (name) => (typeof name === "string" ? names[withoutCase(name)] ?? name : name);
     function set(name, value, descriptor) {
       const text = textOf(name, value, descriptor), key = withoutCase(name);
-      if (!names.has(key)) names.set(key, name);
-      variables[names.get(key)] = text;
+      names[key] ??= name;
+      variables[names[key]] = text;
       return true;
     }
     return new Proxy(variables, {
+      __proto__: null,
       get: (_, name) => get(variables, known(name)),
       set: (_, name, value) => set(name, value),
       has: (_, name) => has(variables, known(name)),
       deleteProperty(_, name) {
         const deleted = deleteProperty(variables, known(name));
-        if (typeof name === "string") names.delete(withoutCase(name));
+        if (typeof name === "string") delete names[withoutCase(name)];
         return deleted;
       },
       // Sorted, without those that start with `=`, which the system keeps for itself.
-      ownKeys: () => [...names.keys()].sort().map((key) => names.get(key)).filter((name) => name[0] !== "="),
+      ownKeys: () => ownKeys(names).sort().map((key) => names[key]).filter((name) => name[0] !== "="),
       getOwnPropertyDescriptor: (_, name) => getOwnPropertyDescriptor(variables, known(name)),
       defineProperty: (_, name, descriptor) => set(name, descriptor.value, descriptor),
       preventExtensions: () => false,
