@@ -14,7 +14,9 @@ new-session
 attach-command action='plugin:bmux.tabs:new-tab'
 send-attach key='ctrl+alt+s'
 wait-rendered contains='TABS' timeout=60000
-send-keys keys='set +H\r'
+# The first key after a pane's size changed can get lost in Git for Windows' shells:
+# here it is a space.
+send-keys keys=' set +H\r'
 # A stand-in `claude` that animates Claude Code's busy title (a Braille
 # spinner) and keeps printing: its screen rules say it is working. The
 # spinner must keep changing, as Claude's does: a title the pane already had

@@ -15,4 +15,6 @@ wait-rendered contains='ALTERNATE-COPY' timeout=60000
 resize-viewport cols=60 rows=20
 wait-rendered contains='ALTERNATE-COPY' timeout=60000
 send-attach key='escape'
-send-keys keys='printf "\\e[?1049l"\r'
+# The first key after a pane's size changed can get lost in Git for Windows' shells:
+# here it is a space.
+send-keys keys=' printf "\\e[?1049l"\r'

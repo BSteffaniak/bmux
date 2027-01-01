@@ -666,6 +666,10 @@ fn playbook_echo_assert() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "start-program needs a Unix host: a Windows console rewrites what a program writes"
+)]
 fn playbook_multi_pane() {
     let (json, pass) = run_playbook_fixture("multi_pane.dsl");
     assert!(pass, "multi-pane playbook should pass: {json:#}");
@@ -1209,11 +1213,19 @@ fn attach_sim_fixtures_run_without_sandbox() {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "start-program needs a Unix host: a Windows console rewrites what a program writes"
+)]
 fn playbook_render_assert_idle() {
     assert_render_fixture_passes("render_assert_idle.dsl");
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "start-program needs a Unix host: a Windows console rewrites what a program writes"
+)]
 fn playbook_render_assert_single_line_output() {
     assert_render_fixture_passes("render_assert_single_line_output.dsl");
 }
@@ -1263,6 +1275,10 @@ fn playbook_render_assert_alt_screen_transition() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "start-program needs a Unix host: a Windows console rewrites what a program writes"
+)]
 #[serial]
 fn playbook_structured_reflow_basic() {
     let (json, pass) = run_playbook_fixture("structured_reflow_basic.dsl");
@@ -1745,17 +1761,42 @@ async fn playbook_from_recording_started_inside_a_session() {
         stdout
     };
 
+    // One prompt on every system, on a screen without the shell's own: that can have several
+    // lines. The converted playbook's shells have their own until it types this too.
+    // Each time it follows a word of its own, which is not typed in one piece.
+    let prompt = |pane: u32, word: &str| {
+        // A space first: the first key after a pane's size changed can get lost in Git for
+        // Windows' shells.
+        let typed = r#" PS1="$ "; printf "\\033[2J\\033[H%sdy\\n" "#;
+        [
+            format!("send-keys keys='{typed}{word}\\r' pane={pane}"),
+            format!("wait-for pattern='^{word}dy\\n\\$$' pane={pane} timeout=60000"),
+        ]
+    };
+    let [upper_prompt, upper_ready] = &prompt(1, "rea");
+    let [lower_prompt, lower_ready] = &prompt(2, "rea");
+    let [upper_again, upper_steady] = &prompt(1, "stea");
+    let [lower_again, lower_steady] = &prompt(2, "stea");
+    // Both panes are quiet when the recording begins: a resized one may be drawn again.
     let before = [
         "new-session",
-        "send-keys keys='echo unrecorded\\r'",
-        "wait-for pattern='\\nunrecorded\\n.+' timeout=60000",
         "split-pane direction=horizontal",
+        lower_prompt,
+        lower_ready,
         "focus-pane target=1",
+        upper_prompt,
+        upper_ready,
+        "send-keys keys='echo unrecorded\\r'",
+        "wait-for pattern='\\nunrecorded\\n.+' pane=1 timeout=60000",
     ];
     let during = [
+        upper_again,
+        upper_steady,
         "send-keys keys='echo upper\\r'",
         "wait-for pattern='\\nupper\\n.+' pane=1 timeout=60000",
         "focus-pane target=2",
+        lower_again,
+        lower_steady,
         "send-keys keys='echo lower\\r'",
         "wait-for pattern='\\nlower\\n.+' pane=2 timeout=60000",
     ];
@@ -1859,10 +1900,16 @@ fn playbook_from_recording_cli() {
         "\nnew-session\n",
         "\nsend-keys keys='",
         "\nwait-for pattern='",
-        "\nwait-for pattern='hello_world_test",
     ] {
         assert!(dsl.contains(part), "no {part:?} in: {dsl}");
     }
+    // Typed, it has a space: a step waits for the output, or looks for it after the prompt
+    // that came with it.
+    let expects_output = |line: &str| {
+        (line.starts_with("wait-for pattern='") || line.starts_with("assert-screen "))
+            && line.contains("hello_world_test")
+    };
+    assert!(dsl.lines().any(expects_output), "{dsl}");
 }
 
 #[cfg(feature = "bundled-plugin-recording")]

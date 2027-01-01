@@ -3,6 +3,12 @@
 @shell sh
 new-session
 split-pane direction=vertical
+# One prompt on every system, on a screen without the shell's own: that can have
+# several lines.
+# The first key after a pane's size changed can get lost in Git for Windows' shells:
+# here it is a space.
+send-keys keys=' PS1="$ "; printf "\\033[2J\\033[Hrea%s\\n" dy\r' pane=1
+wait-for pattern='^ready\n\$$' pane=1 timeout=60000
 send-keys keys='date\r' pane=1
 wait-for pattern='date\n.*\d+:.*\n.+' pane=1 timeout=60000
 send-keys keys='mktemp -u\r' pane=1

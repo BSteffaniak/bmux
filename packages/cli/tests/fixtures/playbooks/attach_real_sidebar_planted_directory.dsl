@@ -14,7 +14,9 @@ attach-command action='plugin:bmux.tabs:new-tab'
 send-attach key='ctrl+alt+s'
 wait-rendered contains='TABS' timeout=60000
 # A repository whose configuration runs a command during `git status`.
-send-keys keys='d=$(mktemp -d)/plant""ed; mkdir -p "$d" && git -C "$d" init -q && git -C "$d" config core.fsmonitor "touch $d/../RAN; false" && echo RE""ADY\r'
+# The first key after a pane's size changed can get lost in Git for Windows' shells:
+# here it is a space.
+send-keys keys=' d=$(mktemp -d)/plant""ed; mkdir -p "$d" && git -C "$d" init -q && git -C "$d" config core.fsmonitor "touch $d/../RAN; false" && echo RE""ADY\r'
 wait-for pattern='READY' timeout=60000
 # Output names it with OSC 7 without the shell entering it: the sidebar may
 # show it while the command runs (until the next line ends it), but must

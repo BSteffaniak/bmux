@@ -4,7 +4,9 @@
 @env-mode clean
 new-session
 split-pane direction=vertical
-send-keys pane=1 keys='A=first\r'
+# The first key after a pane's size changed can get lost in Git for Windows' shells:
+# here it is a space.
+send-keys pane=1 keys=' A=first\r'
 send-keys pane=2 keys='A=second\r'
 focus-pane target=1
 send-keys keys='echo in-$A-pane\r'
@@ -14,5 +16,6 @@ send-keys keys='echo in-$A-pane\r'
 wait-for pane=2 pattern='in-second-pane'
 close-pane target=1
 assert-layout pane_count=1
-send-keys pane=1 keys='echo left-$A-pane\r'
+# The space as above.
+send-keys pane=1 keys=' echo left-$A-pane\r'
 wait-for pane=1 pattern='left-second-pane'
