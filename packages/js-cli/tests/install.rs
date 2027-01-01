@@ -1,4 +1,6 @@
 //! `bmux js install` with the network of the program itself.
+// Elsewhere the certificates of the system are not in files.
+#![cfg(target_os = "linux")]
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)] // The files and processes of tests.
 
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -66,7 +68,6 @@ fn install(name: &str, scheme: &str) -> String {
 
 /// Only what is fetched over https needs the certificates of the system.
 #[test]
-#[cfg(target_os = "linux")] // Elsewhere they are not in files.
 fn a_registry_without_https_needs_no_certificates() {
     let text = install("http", "http");
     assert!(text.contains("does not have p@1.0.0"), "{text}");
