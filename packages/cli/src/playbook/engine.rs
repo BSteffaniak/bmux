@@ -692,6 +692,20 @@ mod tests {
     /// hang, however loaded the machine.
     const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(120);
 
+    /// A client of `sandbox`'s server that waits for each answer until it must be a hang: a
+    /// request to a server on a busy machine can take longer than a user's client allows.
+    async fn control_client(
+        sandbox: &SandboxServer,
+        name: &str,
+    ) -> Result<bmux_playbook::transport::ExecutionClient> {
+        let mut client = sandbox.connect(name).await?;
+        client.set_request_timeout(HANG_GUARD);
+        Ok(bmux_playbook::transport::ExecutionClient::new(
+            client,
+            host(),
+        ))
+    }
+
     #[test]
     fn selected_host_retains_configuration_and_all_roots() {
         let paths = ConfigPaths::new(
@@ -1012,10 +1026,7 @@ mod tests {
         .await
         .unwrap();
         let result = async {
-            let mut client = bmux_playbook::transport::ExecutionClient::new(
-                sandbox.connect("retarget-control").await?,
-                host(),
-            );
+            let mut client = control_client(&sandbox, "retarget-control").await?;
             let first = typed_new_session_playbook(&mut client, None).await?;
             let second = typed_new_session_playbook(&mut client, None).await?;
             let mut current = None;
@@ -1068,10 +1079,9 @@ mod tests {
         let mut config = std::fs::read_to_string(&config_path).unwrap();
         config.push_str("\n[keybindings]\ninitial_mode = 'normal'\n");
         std::fs::write(&config_path, config).unwrap();
-        let mut control = bmux_playbook::transport::ExecutionClient::new(
-            sandbox.connect("replication-control").await.unwrap(),
-            host(),
-        );
+        let mut control = control_client(&sandbox, "replication-control")
+            .await
+            .unwrap();
         let session = typed_new_session_playbook(&mut control, None)
             .await
             .unwrap();
@@ -1133,10 +1143,7 @@ mod tests {
         .await
         .unwrap();
         let result = async {
-            let mut client = bmux_playbook::transport::ExecutionClient::new(
-                sandbox.connect("history-window-test").await?,
-                host(),
-            );
+            let mut client = control_client(&sandbox, "history-window-test").await?;
             let session = typed_new_session_playbook(&mut client, None).await?;
             let grant = client.attach_grant(SessionSelector::ById(session)).await?;
             client.open_attach_stream_info(&grant).await?;
@@ -1205,6 +1212,10 @@ mod tests {
     }
 
     #[switchy_async::test]
+    #[cfg_attr(
+        windows,
+        ignore = "the Windows console drops the images a program prints, so no pane holds one"
+    )]
     async fn real_capture_fetch_recovers_scrolled_image_across_widths() {
         use crate::playbook::sandbox::{SandboxServer, SandboxStartOptions};
         use crate::runtime::attach::scrollback_fetch::{Request, fetch_with_client};
@@ -1227,7 +1238,7 @@ mod tests {
         .await
         .unwrap();
         let result = async {
-            let mut client = bmux_playbook::transport::ExecutionClient::new(sandbox.connect("history-image-fetch-test").await?, host());
+            let mut client = control_client(&sandbox, "history-image-fetch-test").await?;
             // Use the baseline session created by the sandbox through its public CLI.
             let session = bmux_playbook::engine::typed_new_session_playbook(&mut client, None).await?;
             let grant = client.attach_grant(SessionSelector::ById(session)).await?;
