@@ -379,14 +379,10 @@ fn startup_diagnostics_tail(path: &std::path::Path) -> String {
 }
 
 // Simulated processes start the same way on every host.
-#[cfg(all(windows, not(feature = "simulator")))]
-#[path = "bootstrap/daemon_windows.rs"]
-mod daemon_windows;
-
 #[cfg(any(unix, feature = "simulator"))]
 type DaemonChild = switchy_process::Child;
 #[cfg(all(windows, not(feature = "simulator")))]
-use daemon_windows::DaemonChild;
+use bmux_windows_launch::detached::Child as DaemonChild;
 
 /// Start the background server detached from the caller, with null stdin and
 /// stdout and `stderr` as its standard error.
@@ -416,8 +412,41 @@ fn spawn_daemon(
     // its handles. Failure to detach is explicit; never retry attached.
     #[cfg(all(windows, not(feature = "simulator")))]
     {
-        daemon_windows::spawn(command, &stderr.into())
+        spawn_windows_daemon(command, stderr, bmux_windows_launch::detached::Job::Outside).map_err(
+            |error| {
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    && bmux_windows_launch::detached::caller_job_forbids_breakaway()
+                {
+                    std::io::Error::new(
+                        error.kind(),
+                        "the program that started bmux does not let background programs outlive \
+                         it (its job object forbids breakaway); start the server from an \
+                         ordinary terminal, or run it in the foreground with `bmux server start`",
+                    )
+                } else {
+                    error
+                }
+            },
+        )
     }
+}
+
+#[cfg(all(windows, not(feature = "simulator")))]
+fn spawn_windows_daemon(
+    command: &ProcessCommand,
+    stderr: switchy_fs::sync::File,
+    job: bmux_windows_launch::detached::Job,
+) -> std::io::Result<DaemonChild> {
+    use bmux_windows_launch::detached::{Environment, Start, spawn};
+    spawn(
+        command,
+        &Start {
+            stdin: None,
+            stderr: &stderr.into(),
+            environment: Environment::Changed,
+            job,
+        },
+    )
 }
 
 /// How long to wait before looking for the starting server again: a small part of the time
@@ -2659,7 +2688,12 @@ state/diagnostics/events.jsonl:
         let mut child = spawn_daemon(&mut command, stderr).unwrap();
         // The test runner's job forbids the production breakaway.
         #[cfg(all(windows, not(feature = "simulator")))]
-        let mut child = daemon_windows::spawn_in_caller_job(&command, &stderr.into()).unwrap();
+        let mut child = spawn_windows_daemon(
+            &command,
+            stderr,
+            bmux_windows_launch::detached::Job::Callers,
+        )
+        .unwrap();
         #[cfg(unix)]
         {
             // The actual detachment used by production shields the child from

@@ -567,6 +567,7 @@ dependencies = [
  "bmux_tui_components",
  "bmux_unicode_segmentation",
  "bmux_web_renderer",
+ "bmux_windows_launch",
  "bmux_workspaces_plugin",
  "bmux_workspaces_plugin_api",
  "libc",
@@ -2636,6 +2637,13 @@ dependencies = [
  "serde",
  "serde_json",
  "switchy_digest",
+]
+
+[[package]]
+name = "bmux_windows_launch"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

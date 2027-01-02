@@ -1,20 +1,16 @@
 //! Fresh-server readiness registration must work before any terminal is spawned.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[path = "support/managed_image.rs"]
 mod managed_image;
 #[allow(dead_code)] // Shared fixture also supports gateway and log-inspection tests.
 mod support;
 
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    ignore = "bmux refuses to start as a managed companion where it cannot prove which executable runs"
-)]
 async fn managed_companion_idle_watch_does_not_block_handshake_or_lose_host_origin() {
     use bmux_pane_runtime_plugin_api::pane_runtime_readiness_v1::client;
     use std::time::{Duration, Instant};
     let server = support::ServerEnv::new("bterm-managed-readiness");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let marker = r#"{"selected":"managed-readiness-test"}"#;
     let log = server.root().join("managed-startup.log");
     let output = std::fs::File::create(&log).unwrap();
@@ -26,21 +22,21 @@ async fn managed_companion_idle_watch_does_not_block_handshake_or_lose_host_orig
             let _ = self.0.wait();
         }
     }
-    // Managed macOS admission attests the actual immutable mapped image.
-    #[cfg(target_os = "macos")]
+    // On macOS and Windows a companion proves which file it runs, by its bundle.
+    #[cfg(any(target_os = "macos", windows))]
     let image = managed_image::Image::new(server.root());
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let marker = image.identity.as_str();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let mut command = server.command(&["server", "start", "--foreground-internal"]);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let mut command =
         server.command_with_binary(image.path(), &["server", "start", "--foreground-internal"]);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     command
         .env("BMUX_MANAGED_TARGET_IDENTITY", &image.identity)
         .env("BMUX_MANAGED_EXECUTABLE_SHA256", &image.sha256);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     command.env("BMUX_MANAGED_TARGET_IDENTITY", marker);
     let mut child = OwnedChild(
         command
@@ -53,6 +49,12 @@ async fn managed_companion_idle_watch_does_not_block_handshake_or_lose_host_orig
             .unwrap(),
     );
     let endpoint = server.endpoint();
+    // Nobody can take its place while it runs.
+    #[cfg(windows)]
+    let nobody_replaces_it = || {
+        let away = image.path().with_extension("away");
+        std::fs::rename(image.path(), away).unwrap_err();
+    };
     // Startup, policy verification and configuration finish on their own; the
     // deadline only bounds a hang, however slowly a loaded machine gets there.
     let deadline = Instant::now() + support::HANG_GUARD;
@@ -78,6 +80,14 @@ async fn managed_companion_idle_watch_does_not_block_handshake_or_lose_host_orig
     owner.set_request_timeout(support::REQUEST_DEADLINE);
     let ready = client::runtime_readiness(&mut owner).await.unwrap();
     assert_eq!(ready.managed_target_identity.as_deref(), Some(marker));
+    #[cfg(windows)]
+    {
+        nobody_replaces_it();
+        assert_eq!(
+            ready.executable_sha256.as_deref(),
+            Some(image.sha256.as_str())
+        );
+    }
     // An ordinary cargo test binary may have no packaged supervisor. The
     // watcher must reach policy verification, then fail closed (not time out
     // on a self-Hello or reject the host origin).
@@ -120,6 +130,35 @@ async fn managed_companion_idle_watch_does_not_block_handshake_or_lose_host_orig
         "{}",
         server_output()
     );
+}
+
+/// A companion whose file is not the selected one, or whose bundle has another file in it,
+/// ends before it serves anything.
+#[cfg(windows)]
+#[test]
+fn a_companion_that_is_not_the_selected_one_ends() {
+    let server = support::ServerEnv::new("bterm-managed-refused");
+    let image = managed_image::Image::new(server.root());
+    let start = |sha256: &str, identity: &str| {
+        let output = server
+            .command_with_binary(image.path(), &["server", "start", "--foreground-internal"])
+            .env("BMUX_MANAGED_TARGET_IDENTITY", identity)
+            .env("BMUX_MANAGED_EXECUTABLE_SHA256", sha256)
+            .env("BMUX_MANAGED_TARGET_ID", "a".repeat(64))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let other = "b".repeat(64);
+    let said = start(&other, &image.identity);
+    assert!(said.contains("differs from selected target"), "{said}");
+    let said = start(&other, &image.identity.replace(&image.sha256, &other));
+    assert!(said.contains("digest differs"), "{said}");
+    std::fs::write(image.path().with_file_name("frontend"), b"another one").unwrap();
+    let said = start(&image.sha256, &image.identity);
+    assert!(said.contains("artifact digest mismatch"), "{said}");
 }
 
 #[switchy_async::test]

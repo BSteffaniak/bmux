@@ -1,0 +1,35 @@
+[package]
+authors     = { workspace = true }
+categories  = ["os::windows-apis"]
+description = "Starting a detached program on Windows, and knowing which file runs"
+edition     = { workspace = true }
+keywords    = ["bmux", "detached", "process", "windows"]
+license     = { workspace = true }
+name        = "bmux_windows_launch"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+bmux_test_tmp = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = []
+
+# What simulations run of this crate (see switchy_cargo; `cargo sim NAME --check`).
+[package.metadata.switchy.simulation]
+reason = "Starting and proving programs with Windows' own calls; empty on other systems, and no simulated launch uses it."
+runs   = false

@@ -109,7 +109,11 @@ pub(super) fn inherit_companion_startup_fence(
         );
         Ok(Some(file))
     }
-    #[cfg(any(not(unix), feature = "simulator"))]
+    #[cfg(all(windows, not(feature = "simulator")))]
+    {
+        windows::inherit_fence(&path).map(Some)
+    }
+    #[cfg(any(not(any(unix, windows)), feature = "simulator"))]
     bmux_error::bail!("inherited companion startup fences are unsupported on this platform")
 }
 
@@ -135,6 +139,10 @@ pub(super) fn attest_managed_executable(
     {
         macos_attestation::verify().map(Some)
     }
+    #[cfg(all(windows, not(feature = "simulator")))]
+    {
+        windows::verify().map(Some)
+    }
     // Linux readiness hashes the kernel's /proc/self/exe handle directly.
     #[cfg(all(target_os = "linux", not(feature = "simulator")))]
     {
@@ -143,7 +151,7 @@ pub(super) fn attest_managed_executable(
     }
     #[cfg(any(
         feature = "simulator",
-        not(any(target_os = "linux", target_os = "macos"))
+        not(any(target_os = "linux", target_os = "macos", windows))
     ))]
     bmux_error::bail!("managed executing-image attestation is unsupported on this platform")
 }
@@ -168,16 +176,21 @@ fn restore_process_name() {
     }
 }
 
+// The checks of the bundle that macOS and Windows share, and Windows' own part.
+#[cfg(all(any(target_os = "macos", windows), not(feature = "simulator")))]
+mod bundle;
+#[cfg(all(windows, not(feature = "simulator")))]
+mod windows;
+
 #[cfg(all(target_os = "macos", not(feature = "simulator")))]
 mod macos_attestation {
+    use super::bundle::{Selected, hash};
     use bmux_error::{Context as _, Result, ensure};
-    use serde::{Deserialize, Serialize};
-    use std::collections::BTreeSet;
     // Native only, as is what it asks the kernel: no simulated launch is managed.
     use std::fs::{File, OpenOptions};
     use std::os::darwin::fs::MetadataExt as _;
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-    use std::path::{Component, Path, PathBuf};
+    use std::path::Path;
 
     // Darwin proc_info.h PROC_PIDREGIONPATHINFO layout. libc exposes the
     // vnode portion, but not this enclosing VM region structure.
@@ -196,53 +209,6 @@ mod macos_attestation {
     }
     unsafe extern "C" {
         fn _dyld_get_image_header(index: u32) -> *const libc::c_void;
-    }
-
-    #[derive(Deserialize, Serialize)]
-    #[serde(deny_unknown_fields)]
-    struct Manifest {
-        schema_version: u32,
-        compatibility_id: String,
-        target: String,
-        artifacts: Vec<Artifact>,
-    }
-    #[derive(Deserialize, Serialize)]
-    #[serde(deny_unknown_fields)]
-    struct Artifact {
-        role: String,
-        path: PathBuf,
-        sha256: String,
-        /// What lets Bterm read a large file faster (schema 2). Here every file is hashed as
-        /// a whole, and this only carried into the manifest's digest.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pieces: Option<Pieces>,
-    }
-    #[derive(Deserialize, Serialize)]
-    #[serde(deny_unknown_fields)]
-    struct Pieces {
-        bytes: u64,
-        count: u64,
-        length: u64,
-        sha256: Vec<String>,
-    }
-
-    fn hex_digest(bytes: &[u8]) -> String {
-        use std::fmt::Write as _;
-        let mut result = String::with_capacity(bytes.len() * 2);
-        for byte in bytes {
-            write!(&mut result, "{byte:02x}").expect("writing into String cannot fail");
-        }
-        result
-    }
-
-    /// The digest of `file`'s bytes, read once per build rather than on every managed start.
-    ///
-    /// The remembered digest is keyed on the file's full identity (device, inode, size, mode,
-    /// owner, modification and status-change times) in a directory only this user can write,
-    /// and any difference reads the file again. Every caller still compares it with the
-    /// digest it expects, so a remembered answer attests the same bytes a fresh one would.
-    fn hash(mut file: File) -> Result<String> {
-        bmux_plugin::opened_executable_sha256(&mut file).map_err(bmux_error::Error::msg)
     }
 
     fn open(path: &Path) -> Result<File> {
@@ -305,14 +271,7 @@ mod macos_attestation {
     }
 
     pub(super) fn verify() -> Result<File> {
-        let claimed = switchy_env::var("BMUX_MANAGED_EXECUTABLE_SHA256")
-            .context("managed macOS launch requires verified executable SHA-256 evidence")?;
-        let identity: serde_json::Value =
-            serde_json::from_str(&switchy_env::var("BMUX_MANAGED_TARGET_IDENTITY")?)?;
-        ensure!(
-            identity["companion_sha256"].as_str() == Some(claimed.as_str()),
-            "managed executable claim differs from selected target"
-        );
+        let selected = Selected::from_environment()?;
         let executable = switchy_env::current_exe().context("locate candidate managed image")?;
         let image = open(&executable)?;
         let metadata = image.metadata()?;
@@ -323,65 +282,19 @@ mod macos_attestation {
             metadata.st_flags(),
         )?;
         ensure!(
-            hash(image.try_clone()?)? == claimed,
+            hash(image.try_clone()?)? == selected.executable,
             "executing immutable companion digest differs from selected target"
         );
         let root = executable
             .parent()
             .context("managed image has no bundle root")?
             .canonicalize()?;
-        let manifest: Manifest = serde_json::from_reader(open(&root.join("bterm-bundle.json"))?)?;
-        ensure!(
-            matches!(manifest.schema_version, 1 | 2)
-                && manifest.compatibility_id == "bterm-bmux-v1"
-                && manifest.target == format!("{}-apple-darwin", std::env::consts::ARCH),
-            "unsupported managed bundle contract"
-        );
-        let artifact_set = hex_digest(&switchy_digest::sha256(serde_json::to_vec(&manifest)?));
-        ensure!(
-            identity["artifact_set_sha256"].as_str() == Some(artifact_set.as_str()),
-            "managed bundle manifest differs from selected target"
-        );
-        let mut paths = BTreeSet::new();
-        let mut companions = 0;
-        let mut frontends = 0;
-        for artifact in &manifest.artifacts {
-            ensure!(
-                !artifact.path.as_os_str().is_empty()
-                    && artifact
-                        .path
-                        .components()
-                        .all(|part| matches!(part, Component::Normal(_)))
-                    && paths.insert(&artifact.path),
-                "invalid or duplicate managed bundle artifact path"
-            );
-            let path = switchy_fs::sync::canonicalize(root.join(&artifact.path))?;
-            ensure!(
-                path.starts_with(&root),
-                "managed bundle artifact escapes its root"
-            );
-            let file = open(&path)?;
-            ensure!(
-                hash(file.try_clone()?)? == artifact.sha256,
-                "managed bundle artifact digest mismatch"
-            );
-            if artifact.role == "companion" {
-                companions += 1;
-                let selected = file.metadata()?;
-                ensure!(
-                    (selected.dev(), selected.ino()) == (metadata.dev(), metadata.ino())
-                        && artifact.sha256 == claimed,
-                    "manifest companion is not the executing immutable image"
-                );
-            }
-            if artifact.role == "frontend" {
-                frontends += 1;
-            }
-        }
-        ensure!(
-            companions == 1 && frontends == 1,
-            "managed bundle requires exactly one companion and frontend"
-        );
+        let target = format!("{}-apple-darwin", std::env::consts::ARCH);
+        let identify = |file: &File| -> Result<(u64, u64)> {
+            let metadata = file.metadata()?;
+            Ok((metadata.dev(), metadata.ino()))
+        };
+        selected.verify_bundle(&root, &target, &identify(&image)?, open, identify)?;
         let final_metadata = image.metadata()?;
         verify_image_evidence(
             (final_metadata.dev(), final_metadata.ino()),
@@ -394,15 +307,6 @@ mod macos_attestation {
     #[cfg(test)]
     mod tests {
         use super::*;
-
-        #[test]
-        fn sha256_encoding_is_lowercase_full_width() {
-            assert_eq!(hex_digest(&[0, 15, 16, 255]), "000f10ff");
-            assert_eq!(
-                hex_digest(&switchy_digest::sha256(b"abc")),
-                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-            );
-        }
 
         #[test]
         fn pathname_replacement_never_attests_old_running_image() {

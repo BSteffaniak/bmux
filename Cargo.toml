@@ -139,6 +139,7 @@ members = [
     "packages/vmem",
     "packages/html-parser",
     "packages/text-edit",
+    "packages/windows-launch",
     "packages/wipe",
     "packages/feeds",
     "packages/tui",
@@ -336,6 +337,7 @@ bmux_js_resolve = { version = "0.0.1-alpha.5", default-features = false, path = 
 bmux_replay_marker = { version = "0.0.1-alpha.5", default-features = false, path = "packages/replay-marker" }
 bmux_test_support = { version = "0.0.1-alpha.5", default-features = false, path = "packages/test-support" }
 bmux_test_tmp = { version = "0.0.1-alpha.5", default-features = false, path = "packages/test-tmp" }
+bmux_windows_launch = { version = "0.0.1-alpha.5", default-features = false, path = "packages/windows-launch" }
 bmux_wipe = { version = "0.0.1-alpha.5", default-features = false, path = "packages/wipe" }
 bterm_native_platform = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bterm-native-platform" }
 bterm_start_scenes = { version = "0.0.1-alpha.5", default-features = false, path = "packages/bterm-start-scenes" }

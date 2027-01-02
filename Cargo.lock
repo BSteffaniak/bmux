@@ -5873,6 +5873,7 @@ dependencies = [
  "bmux_visual_adapters_plugin_renderer",
  "bmux_web_host",
  "bmux_web_renderer",
+ "bmux_windows_launch",
  "bmux_workspaces_plugin",
  "bmux_workspaces_plugin_api",
  "iroh",
@@ -9215,6 +9216,14 @@ name = "bmux_web_scripts"
 version = "0.0.1-alpha.5"
 
 [[package]]
+name = "bmux_windows_launch"
+version = "0.0.1-alpha.5"
+dependencies = [
+ "bmux_test_tmp",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "bmux_wipe"
 version = "0.0.1-alpha.5"
 
@@ -9410,6 +9419,7 @@ dependencies = [
  "bmux_test_tmp",
  "bmux_toml",
  "bmux_tui",
+ "bmux_windows_launch",
  "bterm_native_platform",
  "bterm_native_renderer",
  "bterm_start_scenes",

@@ -202,6 +202,7 @@ bmux_local_terminal = { workspace = true, features = ["native"] }
 libc                = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+bmux_windows_launch = { workspace = true }
 switchy_async = { workspace = true, features = ["test-util", "tokio"] }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
@@ -408,6 +409,7 @@ fail-on-warnings = [
     "bmux_shaders_plugin?/fail-on-warnings",
     "bmux_sidebar_plugin?/fail-on-warnings",
     "bmux_socket_path/fail-on-warnings",
+    "bmux_windows_launch/fail-on-warnings",
     "bmux_agents_plugin?/fail-on-warnings",
     "bmux_tab_bar_plugin?/fail-on-warnings",
     "bmux_theme_plugin?/fail-on-warnings",
@@ -762,10 +764,11 @@ native = [
     "musl.rs",
     "runtime/attach/observer_transport/native/windows.rs",
     "runtime/bare_terminal.rs",
-    "runtime/bootstrap/daemon_windows.rs",
     "runtime/sandbox_cli.rs",
     "runtime/sandbox_cli/",
     "runtime/server_runtime/observation.rs",
+    "runtime/startup_ownership/bundle.rs",
+    "runtime/startup_ownership/windows.rs",
 ]
 # Services of each system that start a server at login, and the signals, sockets and locks each has.
 os-named-in = [
