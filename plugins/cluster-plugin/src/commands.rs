@@ -130,8 +130,8 @@ pub async fn run_cluster_join(context: &NativeCommandContext) -> Result<i32, Str
 /// (an election under load or a leader failure): the authorization the issuer
 /// signed may then name a membership epoch that no longer exists. A join is
 /// retry-safe with the same token, so it starts again from redemption, which
-/// signs a fresh authorization against the current membership, up to
-/// [`JOIN_ATTEMPTS`] times.
+/// signs a fresh authorization against the current membership, for as long as
+/// [`StartsOver`] allows.
 pub async fn join_with_token(
     context: &NativeCommandContext,
     token_text: &str,
@@ -139,7 +139,7 @@ pub async fn join_with_token(
     endpoint: Option<String>,
     transport: Option<MemberTransport>,
 ) -> Result<ClusterJoinResult, JoinError> {
-    let mut attempt = 1;
+    let mut starts_over = StartsOver::new();
     let mut adopted = false;
     loop {
         match join_once(
@@ -151,9 +151,9 @@ pub async fn join_with_token(
         )
         .await
         {
-            Err(JoinFailure::LeadershipChanged(reason)) if attempt < JOIN_ATTEMPTS => {
-                switchy_log::info!(%reason, attempt, "the voters or their leader changed during the voter promotion; joining again");
-                attempt += 1;
+            Err(JoinFailure::LeadershipChanged(reason)) if starts_over.allowed() => {
+                switchy_log::info!(%reason, attempt = starts_over.attempt, "the voters or their leader changed during the voter promotion; joining again");
+                starts_over.wait("joining").await;
                 adopted = true;
             }
             Err(JoinFailure::Failed(reason)) if !adopted => return Err(JoinError::Failed(reason)),
@@ -167,11 +167,46 @@ pub async fn join_with_token(
     }
 }
 
-/// How many times a join starts over after a leadership change interrupted the
-/// promotion. Each interruption is a new election (the waits inside an attempt
-/// already outlast one), so a cluster that changes leaders this often while one
-/// voter joins is not making progress, and the join reports why.
-const JOIN_ATTEMPTS: u32 = 3;
+/// Whether a join or a leave that a leadership change interrupted starts over.
+///
+/// On a slow or lossy line a cluster may elect every few seconds, about as long as one attempt
+/// takes: each still has a fair chance, so a count of them says little. It goes on for
+/// [`Self::FOR`] instead, and at least [`Self::ATTEMPTS`] times however long those took.
+struct StartsOver {
+    attempt: u32,
+    until: bmux_plugin_sdk::rt::time::Instant,
+}
+
+impl StartsOver {
+    const ATTEMPTS: u32 = 3;
+    const FOR: std::time::Duration = std::time::Duration::from_mins(1);
+    /// Before each attempt after those, so that one that is refused at once asks in no hurry.
+    const PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
+    fn new() -> Self {
+        Self {
+            attempt: 1,
+            until: bmux_plugin_sdk::rt::time::Instant::now() + Self::FOR,
+        }
+    }
+
+    fn allowed(&self) -> bool {
+        self.attempt < Self::ATTEMPTS || bmux_plugin_sdk::rt::time::Instant::now() < self.until
+    }
+
+    /// Wait for the next attempt, and say on standard error, once, why this takes longer.
+    async fn wait(&mut self, doing: &str) {
+        if self.attempt == 1 {
+            switchy_process::eprintln!(
+                "The cluster is choosing a new leader; still {doing}, which can take a minute..."
+            );
+        }
+        if self.attempt >= Self::ATTEMPTS {
+            bmux_plugin_sdk::rt::time::sleep(Self::PAUSE).await;
+        }
+        self.attempt += 1;
+    }
+}
 
 /// Why a join did not succeed.
 #[derive(Debug)]
@@ -426,25 +461,21 @@ pub async fn run_cluster_leave(context: &NativeCommandContext) -> Result<i32, St
     let prepared = bmux_cluster_plugin_api::cluster_command::client::leave_prepare(&mut local)
         .await
         .map_err(|error| format!("cluster leave prepare failed: {error}"))?;
-    let mut attempt = 1;
+    let mut starts_over = StartsOver::new();
     loop {
         match leave_prepared(context, &prepared).await {
             // The authorization to remove it names a membership epoch that may be gone.
             Err(reason)
-                if attempt < LEAVE_ATTEMPTS
+                if starts_over.allowed()
                     && reason.contains(crate::VOTER_CHANGE_LEADERSHIP_CHANGED) =>
             {
-                switchy_log::info!(%reason, attempt, "a leadership change interrupted leaving; asking again");
-                attempt += 1;
+                switchy_log::info!(%reason, attempt = starts_over.attempt, "a leadership change interrupted leaving; asking again");
+                starts_over.wait("leaving").await;
             }
             left => return left,
         }
     }
 }
-
-/// How many times a leave starts over after a leadership change interrupted it, as a join does
-/// (see [`JOIN_ATTEMPTS`]).
-const LEAVE_ATTEMPTS: u32 = JOIN_ATTEMPTS;
 
 /// Have the members take this machine out of the cluster as `prepared` asks, and forget it here.
 async fn leave_prepared(

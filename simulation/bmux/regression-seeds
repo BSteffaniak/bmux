@@ -11,7 +11,7 @@
 88 SIMULATOR_BMUX_MACHINES=3 # opening a workspace gave up after 5 s while the cluster elected a leader; a vote request dropped behind a call that hung lost election after election, and a join failed; a join was refused for good as the voters changed after it was authorized
 236 SIMULATOR_BMUX_MACHINES=3 # a pane whose program had ended with its machine's bmux waited for that machine for good, with log lines over the screen
 2013 SIMULATOR_BMUX_MACHINES=2 # of two members only one could be elected, and its back-off was longer than that of the other, which kept campaigning; a leave asked for again, as leadership had changed, failed: the machine was taken out of the voters meanwhile, and waited for a leader that only voters hear of
-5040 SIMULATOR_BMUX_MACHINES=3 # the leader left, another member finished its removal, and it waited 30 s for that before `cluster leave` failed; a machine that had just joined was elected before a voter knew it, which refused it and heard of nothing any more
+5040 SIMULATOR_BMUX_MACHINES=3 # the leader left, another member finished its removal, and it waited 30 s for that before `cluster leave` failed; a machine that had just joined was elected before a voter knew it, which refused it and heard of nothing any more; on a lossy line that elected every few seconds a join gave up after three attempts in 40 s
 2 SIMULATOR_BMUX_MACHINES=1 # a session made with `bmux new-session` was not on the tab bar of its creator
 27 SIMULATOR_BMUX_MACHINES=2 # a session attached to that another person had made was not on the tab bar
 104 SIMULATOR_BMUX_MACHINES=1 # the hint of scroll mode moved the tabs to another row, which resized the pane under a selection: the wrong line was copied
