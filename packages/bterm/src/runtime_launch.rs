@@ -5,12 +5,18 @@
 //! only an exact owned activation fenced by its execution authority as safe.
 //! A successful launch outlives the window; timeout does not authorize killing it.
 
+#[cfg(windows)]
+use bmux_windows_launch::detached::Child;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::future::Future;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
+use std::process::Child;
+use std::process::Command;
+#[cfg(any(unix, test))]
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use bmux_error::{Context, Result, bail};
@@ -25,17 +31,23 @@ const MANAGED_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// debug bundle (6 GB) took 52 s on a CI machine.
 const MANAGED_STARTUP_LIMIT: Duration = Duration::from_secs(300);
 const MANAGED_RPC_TIMEOUT: Duration = Duration::from_secs(5);
-/// Whether a companion is started here. Windows builds and runs the tests of everything
-/// around it, but the companion cannot prove itself there yet.
-const MANAGED_SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
+/// Whether a companion is started here. On Windows only for those who work on it: the window
+/// it is for does not open there yet.
+fn managed_supported() -> bool {
+    cfg!(any(target_os = "linux", target_os = "macos"))
+        || cfg!(windows) && std::env::var_os("BTERM_WINDOWS_PREVIEW").is_some_and(|on| on == "1")
+}
 
 mod native_preparation;
 mod process_activity;
 mod startup_budget;
+mod startup_claim;
 mod startup_errors;
 mod transport_directory;
 pub use native_preparation::NativePreparation;
 use startup_budget::StartupBudget;
+use startup_claim::{StartupClaim, validate_claim};
 
 /// Prepare native admission before creating a surface. The lease stays on the
 /// authenticated connection; attachment gets a separately authenticated peer.
@@ -195,7 +207,7 @@ async fn connect_selection_inner(
         // Held until this returns: a launch below executes these files.
         RuntimeSelection::Managed { companion, .. } => {
             bmux_error::ensure!(
-                MANAGED_SUPPORTED,
+                managed_supported(),
                 "bterm does not support this operating system yet: managed companions run on \
                  Linux and macOS"
             );
@@ -895,20 +907,11 @@ where
             action => bail!("selected runtime is incompatible: {action:?}"),
         }
     }
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let ownership = options
-        .open(&spec.ownership_file)
-        .context("open runtime startup ownership file")?;
-    loop {
-        match ownership.try_lock() {
-            Ok(()) => break,
-            Err(std::fs::TryLockError::WouldBlock) => {
+    let mut claim = StartupClaim::open(&spec.ownership_file)?;
+    let ownership = loop {
+        match claim.try_take()? {
+            Some(ownership) => break ownership,
+            None => {
                 // The child deliberately retains this inherited claim for its
                 // foreground lifetime. Readiness, not lock release, lets another
                 // launcher reuse it. Never require the ready companion to exit.
@@ -924,11 +927,8 @@ where
                     }
                 }
             }
-            Err(std::fs::TryLockError::Error(error)) => {
-                return Err(error).context("lock runtime startup");
-            }
         }
-    }
+    };
     validate_claim(&spec.ownership_file, &ownership)?;
     // The previous owner may have completed startup while this caller waited.
     loop {
@@ -948,7 +948,7 @@ where
     let mut child = PendingChild::spawn(spec, ownership)?;
     let pid = child.process().id();
     if let Some(claim) = &child.ownership
-        && let Err(error) = startup_budget::record_launched(claim, pid)
+        && let Err(error) = startup_budget::record_launched(&spec.ownership_file, claim, pid)
     {
         // Other windows then only see less of its progress.
         eprintln!("bterm: cannot record the starting companion: {error}");
@@ -1025,6 +1025,10 @@ impl PendingChild {
         std::thread::Builder::new()
             .name("bmux-companion-reaper".into())
             .spawn(move || {
+                #[cfg_attr(
+                    windows,
+                    allow(unused_mut, reason = "a Unix child is waited for mutably")
+                )]
                 if let Ok((mut child, _ownership)) = receiver.recv() {
                     let _ = child.wait();
                 }
@@ -1080,24 +1084,6 @@ async fn wait_for_reconciliation_claim(
             }
         }
     }
-}
-
-fn validate_claim(path: &std::path::Path, file: &std::fs::File) -> Result<()> {
-    let named = std::fs::symlink_metadata(path).context("inspect named startup claim")?;
-    let opened = file.metadata().context("inspect opened startup claim")?;
-    bmux_error::ensure!(
-        named.is_file() && opened.is_file(),
-        "startup claim is not a regular file"
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        bmux_error::ensure!(
-            named.dev() == opened.dev() && named.ino() == opened.ino(),
-            "startup claim was replaced while waiting"
-        );
-    }
-    Ok(())
 }
 
 fn validate(spec: &RuntimeLaunchSpec) -> Result<()> {
@@ -1179,7 +1165,10 @@ fn spawn_detached(spec: &RuntimeLaunchSpec, ownership: &std::fs::File) -> Result
             .context("verify companion before launch")?,
         None => None,
     };
-    let mut command = Command::new(program.as_ref().unwrap_or(&spec.executable));
+    let program = program.as_ref().unwrap_or(&spec.executable);
+    #[cfg(windows)]
+    let program = &bmux_windows_launch::files::path_for_programs(program);
+    let mut command = Command::new(program);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -1190,14 +1179,26 @@ fn spawn_detached(spec: &RuntimeLaunchSpec, ownership: &std::fs::File) -> Result
         .env_clear()
         .envs(&spec.environment)
         .current_dir(&spec.working_directory)
+        .env("BMUX_COMPANION_STARTUP_LOCK_PROTOCOL", "v1")
+        .env("BMUX_COMPANION_STARTUP_LOCK", &spec.ownership_file);
+    start_detached(command, ownership, diagnostics)
+}
+
+/// Start `command` so that it outlives this process, with the startup claim as its standard
+/// input.
+#[cfg(unix)]
+fn start_detached(
+    mut command: Command,
+    ownership: &std::fs::File,
+    diagnostics: std::fs::File,
+) -> Result<Child> {
+    command
         // An inherited duplicate, not a fresh open, keeps the same OS claim
         // across launcher death and the child's pre-exec interval. Bootstrap
         // authenticates this descriptor against the selected target lock path.
         .stdin(Stdio::from(
             ownership.try_clone().context("duplicate startup claim")?,
         ))
-        .env("BMUX_COMPANION_STARTUP_LOCK_PROTOCOL", "v1")
-        .env("BMUX_COMPANION_STARTUP_LOCK", &spec.ownership_file)
         .stdout(Stdio::null())
         .stderr(Stdio::from(diagnostics));
     detach(&mut command);
@@ -1218,12 +1219,43 @@ fn detach(command: &mut Command) {
     }
 }
 
+/// As on Unix. The claim is a file nobody else can open while any copy of this handle is open.
 #[cfg(windows)]
-fn detach(command: &mut Command) {
-    use std::os::windows::process::CommandExt as _;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+#[allow(clippy::needless_pass_by_value)] // as on Unix, which gives the child these files
+fn start_detached(
+    command: Command,
+    ownership: &std::fs::File,
+    diagnostics: std::fs::File,
+) -> Result<Child> {
+    use bmux_windows_launch::detached::{
+        Environment, Job, Start, caller_job_forbids_breakaway, spawn,
+    };
+    let started = spawn(
+        &command,
+        &Start {
+            stdin: Some(ownership),
+            stderr: &diagnostics,
+            environment: Environment::Only,
+            // Test runners hold their tests in a job that forbids leaving it.
+            job: if cfg!(test) {
+                Job::Callers
+            } else {
+                Job::Outside
+            },
+        },
+    );
+    if started
+        .as_ref()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+        && caller_job_forbids_breakaway()
+    {
+        return started.context(
+            "the program that started bterm does not let background programs outlive it (its \
+             job object forbids breakaway); start bterm from the Start menu or an ordinary \
+             terminal",
+        );
+    }
+    started.context("spawn explicit BMUX companion")
 }
 
 #[cfg(not(any(unix, windows)))]

@@ -13,6 +13,8 @@ mod image;
 #[cfg(unix)]
 mod inherited;
 mod startup_budget;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(unix)]
 #[switchy_async::test]

@@ -7,6 +7,9 @@
 //! hashing is broken by any later open for writing, truncation or writable mapping, and such
 //! an open waits until this process lets go. Where there is no such lease (another platform
 //! or file system, or a file of another user) the bytes are hashed again when it matters.
+//!
+//! On Windows nobody can write, rename or replace a file while it is held here. So the
+//! companion started by its path is the verified one for as long as the bundle is held.
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -46,15 +49,22 @@ impl HeldArtifact {
     }
 
     fn open_as(path: PathBuf, sha256: String, pieces: Option<Pieces>) -> Result<Self> {
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            // `path` was resolved: a link now is a replacement. A pipe must not block.
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        let file = options.open(&path).context("open bundle artifact")?;
+        // `path` was resolved: a link now is a replacement.
+        #[cfg(windows)]
+        let file = bmux_windows_launch::files::open_unchanging(&path);
+        #[cfg(not(windows))]
+        let file = {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                // A pipe must not block.
+                options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            options.open(&path)
+        };
+        let file = file.context("open bundle artifact")?;
         ensure!(
             file.metadata()?.is_file(),
             "bundle artifact is not a regular file"
@@ -103,7 +113,14 @@ impl HeldArtifact {
                         named.dev() == open.dev() && named.ino() == open.ino()
                     })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            self.path
+                .canonicalize()
+                .is_ok_and(|resolved| resolved == self.path)
+                && bmux_windows_launch::files::names(&self.path, &self.file)
+        }
+        #[cfg(not(any(unix, windows)))]
         false
     }
 

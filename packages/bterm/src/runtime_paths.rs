@@ -307,7 +307,11 @@ fn normalize_absolute(path: &Path) -> Result<PathBuf> {
     let mut suffix = Vec::new();
     loop {
         match ancestor.canonicalize() {
-            Ok(mut resolved) => {
+            Ok(resolved) => {
+                // Programs are told these paths, and many do not understand `\\?\C:\`.
+                #[cfg(windows)]
+                let resolved = bmux_windows_launch::files::path_for_programs(&resolved);
+                let mut resolved = resolved;
                 for component in suffix.into_iter().rev() {
                     resolved.push(component);
                 }

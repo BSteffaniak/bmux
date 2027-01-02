@@ -57,12 +57,17 @@ pub(super) fn cpu_time(pid: u32) -> Option<Duration> {
     u64::try_from(nanos).ok().map(Duration::from_nanos)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+pub(super) fn cpu_time(pid: u32) -> Option<Duration> {
+    bmux_windows_launch::process::cpu_time(pid)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub(super) const fn cpu_time(_pid: u32) -> Option<Duration> {
     None
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
 mod tests {
     use super::*;
 

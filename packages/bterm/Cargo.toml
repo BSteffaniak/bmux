@@ -94,6 +94,7 @@ default = ["effects"]
 effects = ["bmux_render_shaders/translate"]
 fail-on-warnings = [
     "bmux_tui/fail-on-warnings",
+    "bmux_windows_launch/fail-on-warnings",
     "bmux_appearance/fail-on-warnings",
     "bmux_attach_pipeline/fail-on-warnings",
     "bmux_cli/fail-on-warnings",
@@ -130,6 +131,7 @@ fail-on-warnings = [
 switchy_async = { workspace = true, features = ["native"] }
 
 [target.'cfg(windows)'.dependencies]
+bmux_windows_launch = { workspace = true }
 switchy_async = { workspace = true, features = ["test-util", "tokio"] }
 # Battery, animation settings and local time, for shaders.
 windows-sys = { workspace = true, features = [

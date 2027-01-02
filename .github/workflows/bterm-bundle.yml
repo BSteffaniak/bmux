@@ -6,6 +6,7 @@ on:
     # workspace; the rest (web renderer, scripts engine, other plugins) is left to ci.yml.
     paths: &paths
       - 'packages/bterm*/**'
+      - 'packages/windows-launch/**'
       - 'packages/frontend-runtime/**'
       - 'packages/attach*/**'
       - 'packages/raster/**'
@@ -43,6 +44,7 @@ on:
       - 'plugins/theme-plugin*/**'
       - 'xtask/**'
       - 'scripts/smoke-bterm.py'
+      - 'scripts/check-bterm-companion.py'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'flake.lock'
@@ -126,6 +128,12 @@ jobs:
         if: runner.os == 'macOS'
         timeout-minutes: 20
         run: cargo run --locked --target '${{ matrix.target }}' -p bterm_native_renderer --example window_rebuilds
+      # The window test below starts it too, but bterm opens no window on Windows yet.
+      - name: The companion starts, is found again and stops
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 15
+        run: python3 scripts/check-bterm-companion.py --bundle dist/Bterm
       - name: Window smoke test${{ runner.os == 'Windows' && ' (bterm does not run on Windows yet)' || '' }}
         shell: bash
         timeout-minutes: 8

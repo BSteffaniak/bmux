@@ -1,9 +1,7 @@
 //! When a companion's start runs out of time.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::super::startup_budget::record_launched;
 use super::*;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn claim(spec: &RuntimeLaunchSpec) -> std::fs::File {
     OpenOptions::new()
         .create(true)
@@ -36,7 +34,6 @@ fn diagnostics_and_a_claimed_runtime_are_progress_and_waiting_is_not() {
 
 /// The companion's own work counts for the window that launched it and, through the claim, for
 /// one that waits; a process doing nothing counts for neither.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_working_companion_keeps_its_start_alive_and_an_idle_one_does_not() {
     let root = Root::new();
@@ -44,7 +41,17 @@ fn a_working_companion_keeps_its_start_alive_and_an_idle_one_does_not() {
     spec.limit = HANG_GUARD * 10;
     let mut launcher = StartupBudget::new(&spec);
     let mut waiter = StartupBudget::new(&spec);
-    let mut idle = Command::new("sleep").arg("600").spawn().unwrap();
+    let mut idle = if cfg!(windows) {
+        let mut ping = Command::new("ping");
+        ping.args(["-n", "600", "127.0.0.1"]).stdout(Stdio::null());
+        ping
+    } else {
+        let mut sleep = Command::new("sleep");
+        sleep.arg("600");
+        sleep
+    }
+    .spawn()
+    .unwrap();
     launcher.observe(None, Some(idle.id()));
     let deadline = launcher.deadline();
     launcher.observe(None, Some(idle.id()));
@@ -52,7 +59,7 @@ fn a_working_companion_keeps_its_start_alive_and_an_idle_one_does_not() {
     idle.kill().unwrap();
     idle.wait().unwrap();
 
-    record_launched(&claim(&spec), std::process::id()).unwrap();
+    record_launched(&spec.ownership_file, &claim(&spec), std::process::id()).unwrap();
     let (launched, waited) = (launcher.deadline(), waiter.deadline());
     let hang = Instant::now() + HANG_GUARD;
     for _ in 0..3 {

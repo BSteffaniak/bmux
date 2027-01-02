@@ -6,7 +6,7 @@
 //! one that looks busy forever.
 use std::{
     future::Future,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -123,10 +123,10 @@ impl StartupBudget {
         );
     }
 
-    /// The process the window holding the startup claim wrote into it. Only ever looked at
+    /// The process the window holding the startup claim wrote down. Only ever looked at
     /// for its processor time, so a stale number can do no more than delay the timeout.
     fn launched_elsewhere(&self) -> Option<u32> {
-        std::fs::read_to_string(&self.ownership_file)
+        std::fs::read_to_string(launched_file(&self.ownership_file))
             .ok()?
             .trim()
             .parse()
@@ -134,9 +134,22 @@ impl StartupBudget {
     }
 }
 
-/// Tell windows waiting for `claim` which process to watch.
-pub(super) fn record_launched(claim: &std::fs::File, pid: u32) -> std::io::Result<()> {
+/// Where the process to watch is written: into the claim itself, or beside it on Windows,
+/// where nobody else can read a claim that is held.
+fn launched_file(claim: &Path) -> std::borrow::Cow<'_, Path> {
+    if cfg!(windows) {
+        claim.with_extension("pid").into()
+    } else {
+        claim.into()
+    }
+}
+
+/// Tell windows waiting for `claim`, the open file at `path`, which process to watch.
+pub(super) fn record_launched(path: &Path, claim: &std::fs::File, pid: u32) -> std::io::Result<()> {
     use std::io::{Seek as _, SeekFrom, Write as _};
+    if cfg!(windows) {
+        return std::fs::write(launched_file(path), format!("{pid}\n"));
+    }
     let mut claim = claim;
     claim.set_len(0)?;
     claim.seek(SeekFrom::Start(0))?;
