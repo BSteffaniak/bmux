@@ -361,21 +361,31 @@ mod tests {
 
     #[test]
     fn file_links_must_name_this_machine() {
+        use crate::runtime_paths::rooted;
+
         let name = Some("workstation.example.org");
-        let path = |rest| local_file_path(rest, name);
-        assert_eq!(path("///tmp/a"), Some(PathBuf::from("/tmp/a")));
-        assert_eq!(path("/tmp/a"), Some(PathBuf::from("/tmp/a")));
-        assert_eq!(path("//localhost/tmp/a"), Some(PathBuf::from("/tmp/a")));
-        assert_eq!(path("//LOCALHOST/tmp/a"), Some(PathBuf::from("/tmp/a")));
+        // Windows' files are on a drive, which their links name like a directory.
+        let drive = |rest: &str| {
+            if cfg!(windows) {
+                rest.replace("/tmp/", "/C:/tmp/")
+            } else {
+                rest.to_owned()
+            }
+        };
+        let path = |rest: &str| local_file_path(&drive(rest), name);
+        assert_eq!(path("///tmp/a"), Some(rooted("/tmp/a")));
+        assert_eq!(path("/tmp/a"), Some(rooted("/tmp/a")));
+        assert_eq!(path("//localhost/tmp/a"), Some(rooted("/tmp/a")));
+        assert_eq!(path("//LOCALHOST/tmp/a"), Some(rooted("/tmp/a")));
         assert_eq!(
             path("//workstation.example.org/tmp/a"),
-            Some(PathBuf::from("/tmp/a"))
+            Some(rooted("/tmp/a"))
         );
-        assert_eq!(path("//workstation/tmp/a"), Some(PathBuf::from("/tmp/a")));
-        assert_eq!(path("///tmp/a%20b?x#y"), Some(PathBuf::from("/tmp/a b")));
+        assert_eq!(path("//workstation/tmp/a"), Some(rooted("/tmp/a")));
+        assert_eq!(path("///tmp/a%20b?x#y"), Some(rooted("/tmp/a b")));
         assert_eq!(path("//evil.example.com/tmp/a"), None);
         assert_eq!(path("//attacker/share/a"), None);
-        assert_eq!(local_file_path("//workstation/tmp/a", None), None);
+        assert_eq!(local_file_path(&drive("//workstation/tmp/a"), None), None);
         // UNC spellings, however encoded.
         assert_eq!(path("////server/share/a"), None);
         assert_eq!(path("///%2Fserver/share"), None);
