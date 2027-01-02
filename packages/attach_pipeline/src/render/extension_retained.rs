@@ -493,6 +493,10 @@ fn retained_items_equivalent(previous: &RenderSceneItem, current: &RenderSceneIt
 /// Where `previous` painted and `current` does not. Within its bounds an item may let show what is
 /// beneath it: a border does all inside it, and cells do where they are transparent.
 fn no_longer_painted(previous: &RenderSceneItem, current: &RenderSceneItem) -> Vec<ExtensionRect> {
+    // Most changes: a text that says something else where it was.
+    if fills_its_bounds(&current.item) && rect_contains_rect(current.bounds, previous.bounds) {
+        return Vec::new();
+    }
     let mut left = painted_rects(&previous.item);
     let painted = painted_rects(&current.item);
     if left == painted {
@@ -507,6 +511,15 @@ fn no_longer_painted(previous: &RenderSceneItem, current: &RenderSceneItem) -> V
         }
     }
     left
+}
+
+/// Whether `item` paints every cell within its bounds.
+const fn fills_its_bounds(item: &RenderLayerItem) -> bool {
+    !matches!(
+        item,
+        RenderLayerItem::Op(RenderOp::Border { .. } | RenderOp::Cells(_))
+            | RenderLayerItem::Picture(_)
+    )
 }
 
 /// The rectangles of the cells `item` paints.
