@@ -98,7 +98,7 @@ impl Host {
         T: Send + 'static,
         F: Future<Output = bmux_plugin_sdk::author::Result<T>> + Send + 'static,
     {
-        let asked = ask(self.plugins.remote(), self.plugins.remote());
+        let asked = ask(self.plugins.remote_as_person(), self.plugins.remote());
         match self.program.run(asked).await {
             Ok(Ok(answer)) => Ok(answer),
             Ok(Err(_)) | Err(_) if self.program.has_ended() => Err(OwnerError::Ended),
