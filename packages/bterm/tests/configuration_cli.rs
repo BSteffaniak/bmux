@@ -17,6 +17,11 @@ struct Inspection {
     root: PathBuf,
 }
 
+/// The file name of the program `name`.
+fn program(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
 /// The bundle every inspection runs: the real frontend (managed inspection
 /// verifies the same bundle identities as startup) beside an inspection-only
 /// companion artifact and their manifest, never launching any companion.
@@ -59,11 +64,11 @@ fn shared_bundle() -> &'static Path {
             .tempdir_in(parent)
             .unwrap()
             .keep();
-        let frontend = staging.join("bterm");
+        let frontend = staging.join(program("bterm"));
         if std::fs::hard_link(source, &frontend).is_err() {
             std::fs::copy(source, &frontend).unwrap();
         }
-        let companion = staging.join("bmux");
+        let companion = staging.join(program("bmux"));
         std::fs::write(&companion, b"inspection-only companion artifact").unwrap();
         let digest = |path: &Path| {
             use std::fmt::Write as _;
@@ -91,13 +96,13 @@ fn shared_bundle() -> &'static Path {
             artifacts: vec![
                 bterm::compatibility::BundleArtifact {
                     role: "frontend".to_owned(),
-                    path: "bterm".into(),
+                    path: program("bterm").into(),
                     sha256: digest(&frontend),
                     pieces: None,
                 },
                 bterm::compatibility::BundleArtifact {
                     role: "companion".to_owned(),
-                    path: "bmux".into(),
+                    path: program("bmux").into(),
                     sha256: digest(&companion),
                     pieces: None,
                 },
@@ -153,7 +158,7 @@ impl Inspection {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(shared_bundle().join("bterm"));
+        let mut command = Command::new(shared_bundle().join(program("bterm")));
         command.env_clear().current_dir(self.root.join("w"));
         for (name, directory) in [
             ("HOME", "h"),
@@ -165,6 +170,22 @@ impl Inspection {
             ("TMPDIR", "t"),
         ] {
             command.env(name, self.root.join(directory));
+        }
+        #[cfg(windows)]
+        {
+            for (name, directory) in [
+                ("USERPROFILE", "h"),
+                ("APPDATA", "c"),
+                ("LOCALAPPDATA", "d"),
+                ("TEMP", "t"),
+                ("TMP", "t"),
+            ] {
+                command.env(name, self.root.join(directory));
+            }
+            // Windows' own libraries need it.
+            if let Some(system) = std::env::var_os("SystemRoot") {
+                command.env("SystemRoot", system);
+            }
         }
         command.env(
             "BMUX_EXECUTABLE_DIGEST_CACHE",

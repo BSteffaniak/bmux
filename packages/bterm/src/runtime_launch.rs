@@ -25,6 +25,9 @@ const MANAGED_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// debug bundle (6 GB) took 52 s on a CI machine.
 const MANAGED_STARTUP_LIMIT: Duration = Duration::from_secs(300);
 const MANAGED_RPC_TIMEOUT: Duration = Duration::from_secs(5);
+/// Whether a companion is started here. Windows builds and runs the tests of everything
+/// around it, but the companion cannot prove itself there yet.
+const MANAGED_SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
 mod native_preparation;
 mod process_activity;
@@ -190,7 +193,14 @@ async fn connect_selection_inner(
             return Ok(client);
         }
         // Held until this returns: a launch below executes these files.
-        RuntimeSelection::Managed { companion, .. } => (companion, companion.admit()?),
+        RuntimeSelection::Managed { companion, .. } => {
+            bmux_error::ensure!(
+                MANAGED_SUPPORTED,
+                "bterm does not support this operating system yet: managed companions run on \
+                 Linux and macOS"
+            );
+            (companion, companion.admit()?)
+        }
     };
     transport_directory::ensure_transport_directory(&roots.runtime_dir)?;
     for path in [&roots.config_dir, &roots.data_dir, &roots.state_dir] {

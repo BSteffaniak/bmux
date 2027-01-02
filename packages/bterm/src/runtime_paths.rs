@@ -367,6 +367,10 @@ pub(crate) fn validate_absolute(path: &Path) -> Result<()> {
 
 /// Read the kernel's boot UUID, never wall time, process identity or a random
 /// per-launch value. Failure must not silently select a different namespace.
+///
+/// It keeps what a boot leaves behind (sockets, locks' files) from being trusted after the
+/// next. On Windows pipes and locks end with the processes that hold them, so nothing is to
+/// be told apart and the name is always the same.
 fn boot_identity() -> Result<String> {
     #[cfg(target_os = "linux")]
     let value = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
@@ -395,10 +399,10 @@ fn boot_identity() -> Result<String> {
             .trim_end_matches('\0')
             .to_owned()
     };
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    bmux_error::bail!(
-        "bterm does not support this operating system yet: managed companions run on Linux and macOS"
-    );
+    #[cfg(windows)]
+    return Ok("0".repeat(32));
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    bmux_error::bail!("bterm does not support this operating system");
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let value = value.trim();
@@ -417,13 +421,23 @@ fn boot_identity() -> Result<String> {
     }
 }
 
+/// The absolute `path`, as an absolute one of this system: Windows' have a drive.
+#[cfg(test)]
+pub(crate) fn rooted(path: &str) -> PathBuf {
+    PathBuf::from(if cfg!(windows) {
+        format!("C:{path}")
+    } else {
+        path.to_owned()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn configured_transport_accepts_long_durable_roots_and_is_boot_scoped() {
-        let root = (0..30).fold(PathBuf::from("/explicit-installation"), |path, _| {
+        let root = (0..30).fold(rooted("/explicit-installation"), |path, _| {
             path.join("long-directory")
         });
         let base = RuntimeRoots::from_root(root).unwrap();
@@ -461,7 +475,7 @@ mod tests {
 
     #[test]
     fn boot_namespace_changes_only_transport_and_keeps_checkout_isolation() {
-        let root = PathBuf::from("/bterm-test");
+        let root = rooted("/bterm-test");
         let first =
             RuntimeRoots::managed_for_boot(root.clone(), "0123456789abcdef0123456789abcdef")
                 .unwrap();
@@ -481,13 +495,13 @@ mod tests {
             assert_eq!(first.state_dir, roots.state_dir);
         }
         let other = RuntimeRoots::managed_for_boot(
-            PathBuf::from("/other-checkout"),
+            rooted("/other-checkout"),
             "0123456789abcdef0123456789abcdef",
         )
         .unwrap();
         assert_ne!(first.runtime_dir, other.runtime_dir);
         // A managed root of any length is accepted; its sockets are aliased.
-        let long = (0..30).fold(PathBuf::from("/long-checkout"), |path, _| {
+        let long = (0..30).fold(rooted("/long-checkout"), |path, _| {
             path.join("long-directory")
         });
         let long =
@@ -506,12 +520,12 @@ mod tests {
             "unknown",
             "0123456789abcdef0123456789abcdeg",
         ] {
-            assert!(RuntimeRoots::managed_for_boot(PathBuf::from("/bterm-test"), invalid).is_err());
+            assert!(RuntimeRoots::managed_for_boot(rooted("/bterm-test"), invalid).is_err());
         }
         // A root of any length is accepted: the transport aliases over-long socket paths.
         assert!(
             RuntimeRoots::managed_for_boot(
-                PathBuf::from(format!("/{}", "x".repeat(108))),
+                rooted(&format!("/{}", "x".repeat(108))),
                 "0123456789abcdef0123456789abcdef"
             )
             .is_ok()

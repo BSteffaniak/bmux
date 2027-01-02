@@ -299,8 +299,10 @@ mod tests {
             companion_sha256: "b".repeat(64),
             configuration_id: "c".repeat(64),
             scope_id: "d".repeat(64),
-            durable_roots: RuntimeRoots::from_root(PathBuf::from("/explicit-installation"))
-                .unwrap(),
+            durable_roots: RuntimeRoots::from_root(crate::runtime_paths::rooted(
+                "/explicit-installation",
+            ))
+            .unwrap(),
         }
     }
 

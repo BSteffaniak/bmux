@@ -1,11 +1,13 @@
 use super::*;
 use bmux_config::ConfigDocument;
 
+use crate::runtime_paths::rooted;
+
 fn family(path: &str, value: &str) -> ConfigFamily {
     ConfigFamily {
         documents: vec![ConfigDocument {
             source: ConfigSource {
-                path: PathBuf::from(path),
+                path: rooted(path),
                 required: true,
             },
             value: Some(bmux_toml::from_str(value).unwrap()),
@@ -21,8 +23,8 @@ fn inputs() -> ConfigInputs {
         ..ConfigOptions::default()
     }
     .capture_selected(
-        BtermPaths::from_root(PathBuf::from("/bterm-unit")).unwrap(),
-        PathBuf::from("/captured-cwd"),
+        BtermPaths::from_root(rooted("/bterm-unit")).unwrap(),
+        rooted("/captured-cwd"),
     )
     .unwrap()
 }
@@ -304,8 +306,7 @@ fn runtime_configuration_excludes_presentation_and_source_provenance() {
 fn resolved_identity_does_not_include_generated_runtime_paths() {
     let input = inputs();
     let first = input.resolve().unwrap();
-    let base =
-        crate::runtime_paths::RuntimeRoots::from_root(PathBuf::from("/installation")).unwrap();
+    let base = crate::runtime_paths::RuntimeRoots::from_root(rooted("/installation")).unwrap();
     let target = "a".repeat(64);
     let _routed = base.for_target(&target).unwrap();
     // Deriving a transport never mutates captured source configuration or feeds
@@ -402,14 +403,14 @@ fn family_sources_order_and_relative_paths_are_captured() {
         cli: Some("cli.toml".into()),
         local: vec!["local.toml".into()],
     };
-    let sources = paths.sources(Path::new("/captured"));
+    let sources = paths.sources(&rooted("/captured"));
     assert_eq!(
         sources
             .iter()
             .map(|source| source.path.clone())
             .collect::<Vec<_>>(),
         ["base", "primary", "state", "local", "env", "cli"]
-            .map(|name| PathBuf::from(format!("/captured/{name}.toml")))
+            .map(|name| rooted(&format!("/captured/{name}.toml")))
     );
     assert_eq!(
         sources
@@ -446,16 +447,16 @@ fn missing_explicit_overlay_is_error_optional_primary_is_retained() {
 #[test]
 fn explicit_root_does_not_import_host_environment() {
     let env = BTreeMap::from([
-        ("HOME".to_owned(), OsString::from("/host-home")),
+        ("HOME".to_owned(), rooted("/host-home").into()),
         (
             "BTERM_CONFIG".to_owned(),
-            OsString::from("/host-bterm-secret.toml"),
+            rooted("/host-bterm-secret.toml").into(),
         ),
         (
             "BMUX_CONFIG".to_owned(),
-            OsString::from("/host-bmux-secret.toml"),
+            rooted("/host-bmux-secret.toml").into(),
         ),
-        ("BMUX_STATE_DIR".to_owned(), OsString::from("/host-state")),
+        ("BMUX_STATE_DIR".to_owned(), rooted("/host-state").into()),
     ]);
     let root = std::env::temp_dir().join("bterm-explicit-unit-root");
     let captured = ConfigOptions::default()
@@ -482,30 +483,27 @@ fn explicit_root_does_not_import_host_environment() {
 #[test]
 fn supplied_environment_controls_paths_not_process_environment() {
     let env = BTreeMap::from([
-        ("HOME".to_owned(), OsString::from("/captured-home")),
+        ("HOME".to_owned(), rooted("/captured-home").into()),
         (
             "BTERM_CONFIG_DIR".to_owned(),
             OsString::from("relative-config"),
         ),
-        ("BTERM_DATA_DIR".to_owned(), OsString::from("/bterm-data")),
-        ("BTERM_STATE_DIR".to_owned(), OsString::from("/bterm-state")),
-        ("BTERM_LOG_DIR".to_owned(), OsString::from("/bterm-logs")),
-        ("BTERM_CACHE_DIR".to_owned(), OsString::from("/bterm-cache")),
-        ("BMUX_DATA_DIR".to_owned(), OsString::from("/host-data")),
+        ("BTERM_DATA_DIR".to_owned(), rooted("/bterm-data").into()),
+        ("BTERM_STATE_DIR".to_owned(), rooted("/bterm-state").into()),
+        ("BTERM_LOG_DIR".to_owned(), rooted("/bterm-logs").into()),
+        ("BTERM_CACHE_DIR".to_owned(), rooted("/bterm-cache").into()),
+        ("BMUX_DATA_DIR".to_owned(), rooted("/host-data").into()),
     ]);
-    let paths = BtermPaths::from_environment(Path::new("/captured-cwd"), &env).unwrap();
+    let paths = BtermPaths::from_environment(&rooted("/captured-cwd"), &env).unwrap();
     assert_eq!(
         paths.config_file(),
-        PathBuf::from("/captured-cwd/relative-config/bterm.toml")
+        rooted("/captured-cwd/relative-config/bterm.toml")
     );
-    assert_eq!(paths.data_dir, PathBuf::from("/bterm-data"));
-    assert_eq!(paths.state_dir, PathBuf::from("/bterm-state"));
-    assert_eq!(paths.log_dir, PathBuf::from("/bterm-logs"));
-    assert_eq!(paths.cache_dir, PathBuf::from("/bterm-cache"));
-    assert_eq!(
-        paths.default_managed_root(),
-        PathBuf::from("/bterm-state/bmux")
-    );
+    assert_eq!(paths.data_dir, rooted("/bterm-data"));
+    assert_eq!(paths.state_dir, rooted("/bterm-state"));
+    assert_eq!(paths.log_dir, rooted("/bterm-logs"));
+    assert_eq!(paths.cache_dir, rooted("/bterm-cache"));
+    assert_eq!(paths.default_managed_root(), rooted("/bterm-state/bmux"));
 }
 
 #[test]
@@ -548,12 +546,12 @@ fn invalid_bmux_schema_is_not_silently_defaulted() {
 
 #[test]
 fn default_source_location_is_not_managed_config_root() {
-    let env = BTreeMap::from([("HOME".to_owned(), OsString::from("/captured-home"))]);
+    let env = BTreeMap::from([("HOME".to_owned(), rooted("/captured-home").into())]);
     let captured = ConfigOptions {
         policy: SourcePolicy::BtermOnly,
         ..ConfigOptions::default()
     }
-    .capture_with_environment(PathBuf::from("/captured-cwd"), env, None)
+    .capture_with_environment(rooted("/captured-cwd"), env, None)
     .unwrap();
     assert!(
         !captured
@@ -918,12 +916,12 @@ fn a_window_notices_shaders_that_are_installed_changed_and_removed() {
 fn only_the_usual_companion_has_the_users_pairings() {
     let capture = |environment: &[(&str, &str)], options: ConfigOptions, root: Option<&Path>| {
         let mut all: BTreeMap<String, OsString> =
-            BTreeMap::from([("HOME".to_owned(), "/home/me".into())]);
+            BTreeMap::from([("HOME".to_owned(), rooted("/home/me").into())]);
         for (name, value) in environment {
-            all.insert((*name).to_owned(), (*value).into());
+            all.insert((*name).to_owned(), rooted(value).into());
         }
         let inputs = options
-            .capture_with_environment("/".into(), all, root)
+            .capture_with_environment(rooted("/"), all, root)
             .unwrap();
         inputs.usual_pairings().is_some()
     };
@@ -935,7 +933,7 @@ fn only_the_usual_companion_has_the_users_pairings() {
         options(),
         None
     ));
-    assert!(!capture(&[], options(), Some(Path::new("/tmp/root"))));
+    assert!(!capture(&[], options(), Some(&rooted("/tmp/root"))));
     assert!(!capture(
         &[("BTERM_STATE_DIR", "/tmp/state")],
         options(),
