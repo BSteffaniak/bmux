@@ -17,6 +17,7 @@ mod native;
 pub mod palette;
 mod renderer;
 mod shaders;
+mod surface_setup;
 pub mod text;
 mod text_cache;
 

@@ -109,6 +109,11 @@ impl StartView {
         news.then_some(&self.told)
     }
 
+    /// Assistive technology forgot what it was told of this window.
+    pub(super) fn tell_again(&mut self) {
+        self.untold = !self.told.regions().is_empty();
+    }
+
     /// Whether another picture follows this one by itself.
     pub(super) fn moves(&self, focused: bool, now: Instant) -> bool {
         let coming = self

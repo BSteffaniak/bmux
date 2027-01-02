@@ -8,6 +8,7 @@ use crate::images::{Texels, widen};
 use crate::label::Overlay;
 use crate::renderer::{FrameTelemetry, PresentPolicy, RenderError, telemetry::elapsed_ns};
 use crate::shaders::{LayerRun, ShaderScene, Shaders, touched};
+use crate::surface_setup::{self, Refused};
 use bmux_frontend_runtime::geometry::PhysicalSize;
 use bmux_gpu::{GpuContext, PipelineCacheFile};
 use bmux_render_policy::AdapterRequest;
@@ -303,10 +304,16 @@ struct InstanceSlot {
 /// The source of a GPU layer ([`bmux_tui::gpu_layer`]).
 type Source = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 
+/// Why a surface could not be configured though nothing is wrong with it.
+const BUSY: &str = "other work kept the GPU busy while the surface was set up";
+
 /// The window a renderer presents to.
 struct WindowSurface {
     surface: bmux_gpu::WindowSurface,
     target: SurfaceTarget,
+    /// Whether the surface still has to be configured as the renderer wants it: other threads
+    /// kept the device busy.
+    outdated: bool,
 }
 
 pub(crate) struct Gpu {
@@ -1072,7 +1079,11 @@ impl Gpu {
         let (context, surface) = device::for_window(&target, request)?;
         Self::checked(
             context,
-            Some(WindowSurface { surface, target }),
+            Some(WindowSurface {
+                surface,
+                target,
+                outdated: false,
+            }),
             size,
             cache,
             policy,
@@ -1112,7 +1123,7 @@ impl Gpu {
 
     fn with_context(
         context: GpuContext,
-        window: Option<WindowSurface>,
+        mut window: Option<WindowSurface>,
         size: PhysicalSize,
         cache: Option<&Path>,
         policy: PresentPolicy,
@@ -1130,7 +1141,7 @@ impl Gpu {
         {
             return Err(RenderError::Capacity("surface exceeds device limits"));
         }
-        let config = if let Some(window) = &window {
+        let config = if let Some(window) = &mut window {
             let mut config = window
                 .surface
                 .get_default_config(adapter, size.width.max(1), size.height.max(1))
@@ -1145,7 +1156,11 @@ impl Gpu {
             // Every later configure (resize, outdated, lost, suboptimal) reuses this config.
             config.present_mode = choose_present_mode(&capabilities.present_modes, policy);
             config.desired_maximum_frame_latency = SURFACE_FRAME_LATENCY;
-            window.surface.configure(&device, &config);
+            match surface_setup::configure(&window.surface, &device, &config) {
+                Ok(()) => {}
+                Err(Refused::Busy) => window.outdated = true,
+                Err(Refused::Invalid(error)) => return Err(RenderError::Device(error)),
+            }
             config
         } else {
             wgpu::SurfaceConfiguration {
@@ -1473,22 +1488,30 @@ impl Gpu {
     /// broken.
     pub(crate) fn settle(&mut self, errors: ErrorScopes) -> Result<(), RenderError> {
         if let Some(error) = errors.finish() {
-            self.completion_failure.get_or_insert_with(|| {
-                format!("GPU validation failed; renderer must be recreated: {error}")
-            });
+            self.unusable(&error);
         }
         self.check_failure()
     }
 
-    /// Configure the window's surface again, as `config` says.
+    /// Configure the window's surface again, as `config` says. What goes wrong is kept for the
+    /// next frame to report, or to do again.
     fn configure_surface(&mut self) {
-        let Some(window) = &self.window else {
+        let errors = self.watch_errors();
+        let Some(window) = &mut self.window else {
             return;
         };
-        let errors = self.watch_errors();
-        window.surface.configure(&self.device, &self.config);
-        // Kept for the next frame to report.
+        let configured = surface_setup::configure(&window.surface, &self.device, &self.config);
+        window.outdated = configured == Err(Refused::Busy);
+        if let Err(Refused::Invalid(error)) = configured {
+            self.unusable(&error);
+        }
         let _ = self.settle(errors);
+    }
+
+    fn unusable(&mut self, error: &str) {
+        self.completion_failure.get_or_insert_with(|| {
+            format!("GPU validation failed; renderer must be recreated: {error}")
+        });
     }
 
     fn check_failure(&self) -> Result<(), RenderError> {
@@ -1559,11 +1582,9 @@ impl Gpu {
                 let (device, config) = (&self.device, &self.config);
                 shaders.fit_layers(|_| retained_target(device, config, true));
             }
-            if let Some(window) = &self.window {
-                window.surface.configure(&self.device, &self.config);
-            }
             // Kept for the next frame to report.
             let _ = self.settle(errors);
+            self.configure_surface();
         }
     }
     pub fn presentation_config(&self) -> (u32, u32) {
@@ -2627,6 +2648,13 @@ impl Gpu {
         if self.size.is_empty() {
             return Err(RenderError::Suspended);
         }
+        if self.window.as_ref().is_some_and(|window| window.outdated) {
+            self.configure_surface();
+            self.check_failure()?;
+            if self.window.as_ref().is_some_and(|window| window.outdated) {
+                return Err(RenderError::Surface(BUSY.into()));
+            }
+        }
         let acquire_start = self.telemetry.as_ref().map(|_| std::time::Instant::now());
         let acquired = self
             .window
@@ -2643,9 +2671,7 @@ impl Gpu {
             Some(wgpu::CurrentSurfaceTexture::Success(frame)) => Some((frame, false)),
             Some(wgpu::CurrentSurfaceTexture::Suboptimal(frame)) => Some((frame, true)),
             Some(wgpu::CurrentSurfaceTexture::Outdated) => {
-                if let Some(window) = &self.window {
-                    window.surface.configure(&self.device, &self.config);
-                }
+                self.configure_surface();
                 return Err(RenderError::Surface(
                     "surface outdated; reconfigured".into(),
                 ));
@@ -2658,8 +2684,8 @@ impl Gpu {
                         .create_surface(window.target.clone())
                         .map(bmux_gpu::WindowSurface::new)
                         .map_err(|error| RenderError::Surface(error.to_string()))?;
-                    window.surface.configure(&self.device, &self.config);
                 }
+                self.configure_surface();
                 return Err(RenderError::Surface("surface lost; recreated".into()));
             }
             Some(wgpu::CurrentSurfaceTexture::Occluded) => return Err(RenderError::Covered),
