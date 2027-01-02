@@ -1,0 +1,40 @@
+# Temporary: bterm's tests on a real Windows, for this branch only. Never on master.
+name: bterm-windows-diag
+on:
+  push:
+    branches: [test-bterm-windows]
+permissions:
+  contents: read
+concurrency:
+  group: bterm-windows-diag
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+defaults:
+  run:
+    shell: bash
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: bterm
+            packages: -p bterm -p bterm_native_platform
+          # On Windows' own software adapter (WARP), if the runner has it.
+          - part: graphics
+            packages: -p bterm_native_renderer -p bterm_start_scenes -p bmux_gpu
+    name: ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1
+      - name: Build
+        run: cargo test --locked --no-run ${{ matrix.packages }}
+      - name: Test
+        timeout-minutes: 30
+        run: cargo test --locked --no-fail-fast ${{ matrix.packages }}
