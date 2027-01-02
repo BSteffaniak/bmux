@@ -692,17 +692,20 @@ async fn a_plugin_hears_that_the_server_started_before_anything_else() {
 
 /// Every session a server restored is there when its plugins hear that it
 /// started, however many: nothing else tells of them.
+#[cfg(feature = "bundled-plugin-snapshot")]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plugin_reads_what_was_restored_when_the_server_started() {
     restored_at_the_start(3).await;
 }
 
 /// The same with more of them than events wait for a plugin.
+#[cfg(feature = "bundled-plugin-snapshot")]
 #[switchy_async::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plugin_reads_what_was_restored_when_that_is_a_lot() {
     restored_at_the_start(300).await;
 }
 
+#[cfg(feature = "bundled-plugin-snapshot")]
 async fn restored_at_the_start(sessions: usize) {
     let mut fixture = Fixture::new("live-plugin-restore");
     let listening = package("listening", &fixture.editions);
@@ -857,6 +860,7 @@ async fn only_the_owner_and_what_the_host_was_built_with_tell_that_state_was_rep
     fixture.server.finish();
 }
 
+#[cfg(feature = "bundled-plugin-snapshot")]
 async fn create_sessions(client: &mut BmuxClient, count: usize) {
     use bmux_sessions_plugin_api::sessions_commands;
     for number in 0..count {
