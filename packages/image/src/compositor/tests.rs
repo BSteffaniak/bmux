@@ -376,7 +376,7 @@ fn images_without_a_placement_leave_the_host_first_then_the_oldest() {
     show(&mut state, &[1]).unwrap();
     show(&mut state, &[2]).unwrap();
     // 3 is the oldest, though not the lowest id.
-    let host = state.resources[&3];
+    let host = state.resources[&3].host;
     let output = show(&mut state, &[4]).unwrap();
     assert!(output.contains(&format!("a=d,d=I,i={host},")));
     let held = |state: &KittyHostState| state.resources.keys().copied().collect::<Vec<_>>();
@@ -481,7 +481,7 @@ fn equal_content_keeps_overlapping_placement_owners_independent() {
     assert_eq!(state.resources.len(), 1);
     assert_eq!(state.transmitted.len(), 2);
     assert_eq!(state.placements.len(), 2);
-    let host = *state.resources.values().next().unwrap();
+    let host = state.resources.values().next().unwrap().host;
     let first_placement = state.placements[&(host, 0, 0, first.id)];
     let second_placement = state.placements[&(host, 0, 0, second.id)];
     assert_ne!(first_placement, second_placement);
@@ -613,7 +613,7 @@ fn alias_protection_keeps_late_shared_content_under_pressure() {
         &mut state,
     )
     .unwrap();
-    assert!(state.resources.values().any(|host| *host == hot));
+    assert!(state.resources.values().any(|held| held.host == hot));
     source.id = 999;
     output.clear();
     let reused = upload_kitty_data(
@@ -667,7 +667,7 @@ fn alias_churn_preserves_canonical_seen_and_predeclared_protection() {
             &mut state,
         )
         .unwrap();
-        assert_eq!(reused, state.resources[&2]);
+        assert_eq!(reused, state.resources[&2].host);
         assert!(state.frame_protected.contains(&1));
         assert!(state.frame_seen.contains(&2));
     }
@@ -686,7 +686,7 @@ fn alias_churn_preserves_canonical_seen_and_predeclared_protection() {
         &mut state,
     )
     .unwrap();
-    assert_eq!(state.resources[&1], hot);
+    assert_eq!(state.resources[&1].host, hot);
     assert!(state.resources.contains_key(&2));
     assert_eq!(state.resources.len(), 128);
     assert_eq!(state.frame_seen.len(), 2);
