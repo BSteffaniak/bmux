@@ -42,7 +42,8 @@ pub(crate) use self::launch::window_gpu;
 use self::output_pacer::{OutputPacer, Turn};
 use self::pointer::native_pointer_icon;
 use self::recovery::{
-    NewSize, PRESENT_RETRIES, Rebuild, RetryBudget, after_resize, next_rebuild, recovery_delay,
+    NewSize, NextTry, OwnPictures, PRESENT_RETRIES, Rebuild, RetryBudget, after_resize,
+    next_rebuild, recovery_delay,
 };
 use self::shader_turn::{ShaderTurn, shader_turn};
 pub use self::startup::StartupPhase;
@@ -238,6 +239,10 @@ pub struct Application<W: AttachWorker> {
     recovery_due: Deadline,
     /// Renderer rebuilds since a frame was last shown, for backoff.
     recovery_attempts: u32,
+    /// The startup and start screens, and when one that failed is drawn again.
+    own_pictures: OwnPictures,
+    /// Whether the last zoom label could not be shown.
+    zoom_label_failing: bool,
     /// Whether the window title shows [`RECOVERING_TITLE`].
     recovering_title: bool,
     /// Animation and polling cadence, from the monitor's refresh rate.
@@ -312,6 +317,8 @@ impl<W: AttachWorker> Application<W> {
             pacer: OutputPacer::default(),
             recovery_due: Deadline::default(),
             recovery_attempts: 0,
+            own_pictures: OwnPictures::default(),
+            zoom_label_failing: false,
             recovering_title: false,
             cadence: FrameCadence::default(),
             idle: IdleWindow::new(),
@@ -589,6 +596,9 @@ impl<W: AttachWorker> Application<W> {
         self.metrics = None;
         self.worker.invalidate_presentation();
         context.invalidate_accessibility();
+        if let Some(start) = &mut self.start {
+            start.tell_again();
+        }
         self.last_output = None;
         self.retained_output = None;
         self.retry = RetryBudget::default();
@@ -620,6 +630,52 @@ impl<W: AttachWorker> Application<W> {
             .event(PlatformEvent::Resized(metrics), self.viewport)?;
         context.request_redraw();
         Ok(())
+    }
+
+    /// The startup or start screen is shown. That ends only its own failures: output may fail
+    /// still, and its rebuilds go on backing off.
+    fn own_picture_shown(&mut self, context: &WindowContext<'_>) {
+        if self.own_pictures.failing() {
+            self.recovered(context);
+        }
+    }
+
+    /// Something is shown again: presentation works.
+    fn recovered(&mut self, context: &WindowContext<'_>) {
+        self.own_pictures.shown();
+        self.recovery_attempts = 0;
+        self.recovery_due.clear();
+        if self.recovering_title {
+            self.recovering_title = false;
+            context.set_title(&self.title);
+        }
+    }
+
+    /// Whether the startup or start screen may be drawn now: not while it waits for its next
+    /// try, or its renderer to be rebuilt.
+    fn own_picture_turn(&mut self, context: &WindowContext<'_>, now: std::time::Instant) -> bool {
+        !self.recovery_due.is_set()
+            && self
+                .own_pictures
+                .may_draw(now, |at| context.request_wake_at(at))
+    }
+
+    /// The `what` could not be shown. Why the renderer has to be rebuilt, if only that helps.
+    fn own_picture_failed(
+        &mut self,
+        context: &WindowContext<'_>,
+        what: &str,
+        error: &RenderError,
+        now: std::time::Instant,
+    ) -> Option<String> {
+        let say = |line| eprintln!("bterm: {line}");
+        match self.own_pictures.failed((what, error), now, say) {
+            NextTry::Rebuild => Some(error.to_string()),
+            NextTry::At(at) => {
+                context.request_wake_at(at);
+                None
+            }
+        }
     }
 
     /// Whether output waiting now is to be shown now. If not, it is discarded (a window nobody
@@ -687,41 +743,54 @@ impl<W: AttachWorker> Application<W> {
     }
 
     /// Until the attachment's first frame, show what the window waits for. It is not a
-    /// presentation: nothing in it takes input or settles a receipt.
-    fn show_startup(&mut self, context: &mut WindowContext<'_>, event: &PlatformEvent) {
+    /// presentation: nothing in it takes input or settles a receipt. Why the renderer has to be
+    /// rebuilt, if it cannot be shown otherwise.
+    fn show_startup(
+        &mut self,
+        context: &mut WindowContext<'_>,
+        event: &PlatformEvent,
+    ) -> Option<String> {
         if self.start.is_some() {
-            self.show_start(context);
-            return;
+            return self.show_start(context);
         }
         if self.last_output.is_some() {
             self.startup_screen = None;
         }
         let now = std::time::Instant::now();
         if !self.active || context.metrics().physical_size.is_empty() || self.pacer.hidden(now) {
-            return;
+            return None;
+        }
+        if self.startup_screen.is_none() || !self.own_picture_turn(context, now) {
+            return None;
         }
         let (Some(screen), Some(phase), Some(renderer)) = (
             &mut self.startup_screen,
             self.worker.startup_phase(),
             &mut self.renderer,
         ) else {
-            return;
+            return None;
         };
-        let redraw = matches!(event, PlatformEvent::RedrawRequested);
+        let changes = screen.changes_at(now);
+        let redraw = matches!(event, PlatformEvent::RedrawRequested) || self.own_pictures.failing();
         if let Some(frame) = screen.next(phase, self.viewport, now, redraw) {
             match renderer.present_shared(frame) {
-                Ok(_) => startup_timing::mark("startup_screen"),
+                Ok(_) => {
+                    startup_timing::mark("startup_screen");
+                    self.own_picture_shown(context);
+                }
                 Err(RenderError::Covered) => {
                     self.not_seen(context, now);
-                    return;
+                    return None;
                 }
-                // The attachment's frames meet the same failure and recover from it.
-                Err(error) => eprintln!("bterm: cannot show the startup screen: {error}"),
+                Err(error) => {
+                    return self.own_picture_failed(context, "startup screen", &error, now);
+                }
             }
         }
-        if let Some(at) = screen.changes_at(now) {
+        if let Some(at) = changes {
             context.request_wake_at(at);
         }
+        None
     }
 
     /// Begin the start screen when there is something to choose, and end it once the session it
@@ -746,14 +815,18 @@ impl<W: AttachWorker> Application<W> {
         }
     }
 
-    fn show_start(&mut self, context: &mut WindowContext<'_>) {
+    /// Draw the start screen's next picture. Returns as [`Self::show_startup`].
+    fn show_start(&mut self, context: &mut WindowContext<'_>) -> Option<String> {
         let now = std::time::Instant::now();
         let metrics = context.metrics();
         if !self.active || metrics.physical_size.is_empty() || self.pacer.hidden(now) {
-            return;
+            return None;
+        }
+        if !self.own_picture_turn(context, now) {
+            return None;
         }
         let (Some(start), Some(renderer)) = (&mut self.start, &mut self.renderer) else {
-            return;
+            return None;
         };
         let still = self.shaders.wants_no_motion(now);
         match start.draw(renderer, metrics, still, now) {
@@ -761,11 +834,16 @@ impl<W: AttachWorker> Application<W> {
             Ok(Some(decision)) => self.worker.start_decided(decision),
             Err(RenderError::Covered) => {
                 self.not_seen(context, now);
-                return;
+                return None;
             }
-            // The attachment's frames meet the same failure and recover from it.
-            Err(error) => eprintln!("bterm: cannot show the start screen: {error}"),
+            Err(error) => {
+                return self.own_picture_failed(context, "start screen", &error, now);
+            }
         }
+        self.own_picture_shown(context);
+        let (Some(start), Some(renderer)) = (&mut self.start, &self.renderer) else {
+            return None;
+        };
         if start.moves(self.focused, now) {
             context.request_redraw();
         }
@@ -794,6 +872,7 @@ impl<W: AttachWorker> Application<W> {
                 eprintln!("bterm: accessibility of the start screen rejected: {error:?}");
             }
         }
+        None
     }
 
     /// Whether `event` was for the start screen.
@@ -1088,12 +1167,18 @@ impl<W: AttachWorker> Application<W> {
             });
         match renderer.set_label(label.as_ref()) {
             Ok((area, changed)) => {
+                self.zoom_label_failing = false;
                 self.zoom_label_area = area;
                 if changed {
                     context.request_redraw();
                 }
             }
-            Err(error) => eprintln!("bterm: cannot show the zoom: {error}"),
+            // Asked for with every frame while it shows: said once.
+            Err(error) => {
+                if !std::mem::replace(&mut self.zoom_label_failing, true) {
+                    eprintln!("bterm: cannot show the zoom: {error}");
+                }
+            }
         }
         if let Some((_, Some(due))) = shown {
             let frame = self.frame_interval(context, now);
@@ -1338,8 +1423,8 @@ impl<W: AttachWorker> Application<W> {
         {
             context.request_redraw();
         }
-        self.show_startup(context, event);
-        if let Some(reason) = recover {
+        let failed = self.show_startup(context, event);
+        if let Some(reason) = recover.or(failed) {
             self.recover(context, &reason)?;
         }
         // Once output stops, no frame comes to give back what it needed.
@@ -1398,14 +1483,7 @@ impl<W: AttachWorker> Application<W> {
             if shown.cursor_changed {
                 self.note_cursor_activity(std::time::Instant::now());
             }
-            if self.recovery_attempts > 0 || self.recovery_due.is_set() {
-                self.recovery_attempts = 0;
-                self.recovery_due.clear();
-            }
-            if self.recovering_title {
-                self.recovering_title = false;
-                context.set_title(&self.title);
-            }
+            self.recovered(context);
             return None;
         };
         // A resize supersedes queued output without indicating a
