@@ -88,6 +88,17 @@ impl NoRoom {
     }
 }
 
+/// One image the host holds. A single record: every frame copies what is known of the host.
+// Without kitty, only what repairs the host is left of the users.
+#[cfg_attr(not(feature = "kitty"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Resource {
+    /// Its ID there.
+    host: u32,
+    /// The frame that showed it last.
+    shown: u64,
+}
+
 /// Tracks kitty images already transmitted to the host terminal.
 /// This enables transmit-once-place-many: only new images are transmitted,
 /// previously transmitted images are re-placed without re-sending data.
@@ -99,7 +110,7 @@ pub(crate) struct KittyHostState {
     pub transmitted: sorted::SortedMap<u64, u32>,
     // Canonical resources have their own accounting; public owner hints must
     // never determine content identity or cause duplicate resource deletion.
-    pub(super) resources: sorted::SortedMap<u64, u32>,
+    pub(super) resources: sorted::SortedMap<u64, Resource>,
     /// Next host-side kitty image ID to allocate.
     cancelled: Option<std::sync::Arc<switchy_thread::sync::atomic::AtomicBool>>,
     #[cfg(feature = "kitty")]
@@ -114,9 +125,6 @@ pub(crate) struct KittyHostState {
     protocol: Option<crate::model::ImageProtocol>,
     #[cfg(feature = "kitty")]
     content_bytes: sorted::SortedMap<u64, Cost>,
-    /// The frame that last showed each content.
-    #[cfg(feature = "kitty")]
-    shown_at: sorted::SortedMap<u64, u64>,
     #[cfg(feature = "kitty")]
     frame: u64,
     /// See [`KittyHostState::set_storage`].
@@ -553,9 +561,10 @@ impl KittyHostState {
                 .map(|transfer| transfer.host_id)
                 .or(self.unfinished);
         }
-        self.repair_ids.extend(self.resources.values().copied());
         self.repair_ids
-            .extend(candidate.resources.values().copied());
+            .extend(self.resources.values().map(|held| held.host));
+        self.repair_ids
+            .extend(candidate.resources.values().map(|held| held.host));
         self.repair_ids
             .extend(candidate.allocated_ids.iter().copied());
         self.repair_ids.extend(candidate.repair_ids.iter().copied());
@@ -598,7 +607,7 @@ impl KittyHostState {
                     let retired: Vec<u64> = self
                         .resources
                         .iter()
-                        .filter(|(_, resource)| **resource == host)
+                        .filter(|(_, held)| held.host == host)
                         .map(|(id, _)| *id)
                         .collect();
                     for id in retired {
@@ -607,15 +616,14 @@ impl KittyHostState {
                     self.transmitted.retain(|_, value| *value != host);
                 }
             }
-            for id in self.oldest_first(self.evictable(None)) {
-                let total = self
-                    .content_bytes
-                    .values()
-                    .fold(Cost::default(), |sum, held| sum.plus(*held));
-                if self.resources.len() <= MAX_CONTENTS && self.room_for(total) {
-                    break;
+            // Nearly every frame ends here: what goes first is only asked when something must.
+            if !self.fits() {
+                for id in self.oldest_first(self.evictable(None)) {
+                    self.evict(out, id)?;
+                    if self.fits() {
+                        break;
+                    }
                 }
-                self.evict(out, id)?;
             }
         }
         self.cache.trim();
@@ -630,7 +638,8 @@ impl KittyHostState {
             self.shared_memory.expire(switchy_time::instant_now());
             let generation = self.shared_memory.generation();
             if self.shared_memory_generation != generation {
-                self.repair_ids.extend(self.resources.values().copied());
+                self.repair_ids
+                    .extend(self.resources.values().map(|held| held.host));
                 self.shared_memory_generation = generation;
             }
         }
@@ -647,7 +656,6 @@ impl KittyHostState {
             self.transmitted.clear();
             self.resources.clear();
             self.content_bytes.clear();
-            self.shown_at.clear();
             self.residency.clear();
             self.placements.clear();
             self.seen_placements.clear();
@@ -666,7 +674,8 @@ impl KittyHostState {
     pub fn reset(&mut self, out: &mut impl Write) -> std::io::Result<()> {
         // Scene reset is speculative. Connection leases survive until their
         // ACK/deadline or an explicit physical-connection abort.
-        self.repair_ids.extend(self.resources.values().copied());
+        self.repair_ids
+            .extend(self.resources.values().map(|held| held.host));
         self.emit_repair(out)?;
         // The cache holds content only (decoded sources, prepared and encoded fragments, keyed by
         // host protocol and cell size), never host resources: it outlives a reset, so a raster
@@ -685,7 +694,8 @@ impl KittyHostState {
         if self.protocol != protocol {
             // Protocol selection belongs to a speculative scene candidate,
             // not physical connection lifetime. Never revoke pending leases.
-            self.repair_ids.extend(self.resources.values().copied());
+            self.repair_ids
+                .extend(self.resources.values().map(|held| held.host));
             self.emit_repair(out)?;
             self.cache.clear();
             self.protocol = protocol;
@@ -785,6 +795,11 @@ impl KittyHostState {
         id: u64,
         cost: Cost,
     ) -> std::io::Result<()> {
+        // Nearly always: what goes first is only asked when something must.
+        if self.fits_with(id, cost) {
+            self.content_bytes.insert(id, cost);
+            return Ok(());
+        }
         let evictable = self.evictable(Some(id));
         let kept = self
             .content_bytes
@@ -805,20 +820,35 @@ impl KittyHostState {
             return Err(NoRoom::error(0));
         }
         for stale in self.oldest_first(evictable) {
-            let total = self
-                .content_bytes
-                .iter()
-                .filter(|(held, _)| **held != id)
-                .fold(cost, |sum, (_, held)| sum.plus(*held));
-            if self.room_for(total)
-                && (self.resources.contains_key(&id) || self.resources.len() < MAX_CONTENTS)
-            {
+            self.evict(out, stale)?;
+            if self.fits_with(id, cost) {
                 break;
             }
-            self.evict(out, stale)?;
         }
         self.content_bytes.insert(id, cost);
         Ok(())
+    }
+
+    /// Whether the host may keep all it holds.
+    #[cfg(feature = "kitty")]
+    fn fits(&self) -> bool {
+        let total = self
+            .content_bytes
+            .values()
+            .fold(Cost::default(), |sum, held| sum.plus(*held));
+        self.resources.len() <= MAX_CONTENTS && self.room_for(total)
+    }
+
+    /// Whether the host may hold content `id` of `cost` beside all it holds.
+    #[cfg(feature = "kitty")]
+    fn fits_with(&self, id: u64, cost: Cost) -> bool {
+        let total = self
+            .content_bytes
+            .iter()
+            .filter(|(held, _)| **held != id)
+            .fold(cost, |sum, (_, held)| sum.plus(*held));
+        self.room_for(total)
+            && (self.resources.contains_key(&id) || self.resources.len() < MAX_CONTENTS)
     }
 
     /// Whether the host and this process may hold content of `total`.
@@ -857,11 +887,8 @@ impl KittyHostState {
             .map(|placement| placement.0)
             .collect();
         contents.sort_by_cached_key(|id| {
-            (
-                placed.contains(&self.resources[id]),
-                self.shown_at.get(id).copied().unwrap_or(0),
-                *id,
-            )
+            let held = self.resources[id];
+            (placed.contains(&held.host), held.shown, *id)
         });
         contents
     }
@@ -869,7 +896,7 @@ impl KittyHostState {
     /// Remove a content and its placements from the host.
     #[cfg(feature = "kitty")]
     fn evict(&mut self, out: &mut impl Write, id: u64) -> std::io::Result<()> {
-        let host = self.resources[&id];
+        let host = self.resources[&id].host;
         write!(out, "\x1b_Ga=d,d=I,i={host},q=2\x1b\\")?;
         self.forget_content(id);
         self.transmitted.retain(|_, value| *value != host);
@@ -884,7 +911,6 @@ impl KittyHostState {
     fn forget_content(&mut self, id: u64) {
         self.resources.remove(&id);
         self.content_bytes.remove(&id);
-        self.shown_at.remove(&id);
         self.residency.remove(id);
     }
 
@@ -901,14 +927,18 @@ impl KittyHostState {
             return Err(NoRoom::error(0));
         }
         self.frame_seen.insert(bmux_image_id);
-        self.shown_at.insert(bmux_image_id, self.frame);
-        if let Some(&host_id) = self.resources.get(&bmux_image_id) {
-            Ok((host_id, false)) // Already transmitted.
+        let shown = self.frame;
+        if let Some(&Resource { host, .. }) = self.resources.get(&bmux_image_id) {
+            self.resources
+                .insert(bmux_image_id, Resource { host, shown });
+            Ok((host, false)) // Already transmitted.
         } else {
             self.next_host_id = self.shared_memory.allocate_id(self.next_host_id)?;
             let host_id = self.next_host_id;
             self.allocated_ids.insert(host_id);
-            self.resources.insert(bmux_image_id, host_id);
+            let host = host_id;
+            self.resources
+                .insert(bmux_image_id, Resource { host, shown });
             self.transmitted.insert(bmux_image_id, host_id);
             Ok((host_id, true)) // Newly allocated, needs transmission.
         }
