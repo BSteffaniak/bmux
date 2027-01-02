@@ -54,7 +54,7 @@ use bmux_plugin_sdk::host_points::host_events_commands;
 use bmux_plugin_sdk::host_points::host_plugins_commands;
 use bmux_plugin_sdk::{CoreCliCommandRequest, PluginCliCommandRequest, PluginEvent};
 use bmux_plugin_ui::{Effects, Element, Mount, MountedUi, PluginUi, ViewCx};
-use declaration::commands::{ASK, AskArgs, EDITION as EDITION_COMMAND, EditionArgs};
+use declaration::commands::{EDITION as EDITION_COMMAND, EditionArgs, PASS_ON, PassOnArgs};
 use declaration::provides::{live_commands, live_events, live_state};
 use declaration::requires::sessions_state;
 use std::collections::BTreeSet;
@@ -254,8 +254,8 @@ async fn edition(_cx: &Call, _args: EditionArgs) -> author::Result<()> {
     Ok(())
 }
 
-async fn ask(cx: &Call, args: AskArgs) -> author::Result<()> {
-    let host = cx.require_host("ask")?.clone();
+async fn pass_on(cx: &Call, args: PassOnArgs) -> author::Result<()> {
+    let host = cx.require_host("pass-on")?.clone();
     let words = args.line.split(' ').map(str::to_owned).collect::<Vec<_>>();
     let refusal = match words.split_first() {
         Some((first, operation)) if first == "invoke" => {
@@ -279,7 +279,7 @@ impl Plugin for Live {
             .provide::<dyn live_commands::v1::LiveCommands>()
             .emits::<live_events::v1::Counted>()
             .command(EDITION_COMMAND, edition)
-            .command(ASK, ask)
+            .command(PASS_ON, pass_on)
             .extend::<presentation_v1::Point>()
             .require::<sessions_state::v1::Client>()
             .on_settings(Self::settings_changed);

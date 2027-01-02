@@ -45,7 +45,7 @@ command edition() title "Print the running edition";
 
 /// Run the command that `line` names: `PLUGIN COMMAND [ARG...]`, or `invoke PLUGIN INTERFACE
 /// OPERATION` for a call of a service. What is for a person refuses.
-command ask(line: string) title "Run another plugin's command";
+command pass-on(line: string) title "Run another plugin's command";
 
 world live {
     provide live-state;
