@@ -195,3 +195,14 @@ async fn a_voter_taken_out_after_it_read_the_members_leaves() {
     assert_eq!(left.state, ClusterMemberState::Left);
     assert_eq!(list_members(leaver.as_ref()).unwrap().cluster_id, None);
 }
+
+#[test]
+fn a_join_goes_on_for_a_while_and_for_three_attempts_at_least() {
+    let now = bmux_plugin_sdk::rt::time::Instant::now();
+    let allowed = |attempt, until| StartsOver { attempt, until }.allowed();
+    // Attempts that are interrupted quickly, by a cluster that elects again and again.
+    assert!(allowed(20, now + StartsOver::FOR));
+    assert!(!allowed(StartsOver::ATTEMPTS, now));
+    // Attempts that each took longer than that.
+    assert!(allowed(StartsOver::ATTEMPTS - 1, now));
+}
