@@ -25,10 +25,11 @@ jobs:
       matrix:
         include:
           - part: bterm
-            packages: -p bterm -p bterm_native_platform
-          # On Windows' own software adapter (WARP), if the runner has it.
-          - part: graphics
-            packages: -p bterm_native_renderer -p bterm_start_scenes -p bmux_gpu
+            packages: -p bmux_windows_launch -p bterm -p bterm_native_platform
+          # bmux's half of the companion's start.
+          - part: bmux
+            packages: -p bmux_cli --lib --test bterm_readiness_integration
+            filter: startup_ownership daemon managed_companion a_companion fresh_companion
     name: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,4 +38,22 @@ jobs:
         run: cargo test --locked --no-run ${{ matrix.packages }}
       - name: Test
         timeout-minutes: 30
-        run: cargo test --locked --no-fail-fast ${{ matrix.packages }}
+        run: cargo test --locked --no-fail-fast ${{ matrix.packages }} -- ${{ matrix.filter }}
+  # As bterm-bundle.yml stages it, then the companion without a window.
+  companion:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1
+      - name: Build
+        env:
+          CARGO_PROFILE_DEV_STRIP: symbols
+        run: |
+          cargo build --locked --target x86_64-pc-windows-msvc -p bmux_cli --bin bmux -p bmux_gpu_probe --bin bmux-gpu-probe -p xtask --bin xtask
+          cargo build --locked --target x86_64-pc-windows-msvc -p bterm --bin bterm
+      - name: Stage
+        run: cargo run --locked -p xtask -- bterm stage --target x86_64-pc-windows-msvc --artifact-dir target/x86_64-pc-windows-msvc/debug --destination "$PWD/dist/Bterm"
+      - name: The companion starts, is found again and stops
+        timeout-minutes: 15
+        run: python3 scripts/check-bterm-companion.py --bundle dist/Bterm
