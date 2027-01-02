@@ -368,6 +368,13 @@ impl<V: Send + Unpin + 'static> Driver<V> {
         receive.await.map_err(|_| ClientError::Stopped(None))?
     }
 
+    /// Ends the engine as a failed disk does, while callers hold this driver.
+    #[cfg(test)]
+    pub async fn end(&self) {
+        let _ = self.commands.send(Command::Shutdown).await;
+        self.commands.closed().await;
+    }
+
     /// Stop admission, finish storage work, and release durable ownership.
     pub async fn shutdown(mut self) {
         let _ = self.commands.send(Command::Shutdown).await;
@@ -571,6 +578,10 @@ async fn run<S: Storage, T: Transport>(run: Run<S, T>) {
     fail_all(&mut state, engine.stopped());
     drop(operations);
     let _ = worker.await;
+    // Dropping the inbox does not wait for a command that is just being sent: nobody would read
+    // it, and its caller would wait for ever, holding this driver and so the durable store.
+    inbox.close();
+    while inbox.recv().await.is_some() {}
 }
 
 fn fail_all<V>(state: &mut Loop<V>, reason: Option<StopReason>) {

@@ -1362,3 +1362,72 @@ async fn a_voter_change_ends_with_the_term_though_nothing_more_is_applied() {
         "{ended:?}"
     );
 }
+
+/// A voter change that cannot finish ends with the node. It would keep the store open otherwise, and
+/// no new node could take over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_voter_change_ends_when_its_node_stops() {
+    let mut cluster = EndpointCluster::new(2);
+    for index in 0..2 {
+        cluster.start(index).await;
+    }
+    let voters = (0..2)
+        .map(|index| (cluster.id(index), cluster.callers[index].endpoint.clone()))
+        .collect::<BTreeMap<_, _>>();
+    cluster.change_voters(voters).await;
+    let first = wait_for_leader(&[cluster.node(0), cluster.node(1)]).await;
+    let leader = usize::from(first != cluster.id(0));
+    // Without the other voter nothing commits any more.
+    cluster.stop(1 - leader).await;
+    let node = cluster.node(leader).clone();
+    let id = cluster.id(leader);
+    let alone = Membership::new(
+        vec![vec![id]],
+        vec![(id, cluster.callers[leader].endpoint.clone())],
+    )
+    .unwrap();
+
+    // Accepted, so that only the wait for its commit is left.
+    let term = node.current_term();
+    let driver = node.driver().unwrap();
+    let proposed = driver.change_membership(alone.clone()).await.unwrap();
+    drop(driver);
+    let mut progress = Progress::new(&node);
+    let changed = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            node.membership_applied(&alone, proposed, term, &mut progress),
+            async { node.driver().unwrap().end().await }
+        )
+        .0
+    })
+    .await
+    .expect("the change ends with its node");
+    // Not that it failed: the other voter may still commit it.
+    assert!(
+        matches!(&changed, Err(ConsensusWriteError::Fatal(why)) if why.contains("unknown")),
+        "{changed:?}"
+    );
+    cluster.stop(leader).await;
+}
+
+/// A call that outlives the first wait does not keep the store for good: once it ends, asking again
+/// releases it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_is_released_once_its_last_call_ends() {
+    let mut cluster = EndpointCluster::new(1);
+    cluster.start(0).await;
+    wait_for_leader(&[cluster.node(0)]).await;
+    let node = cluster.nodes[0].take().unwrap();
+    cluster.registries[0].remove(cluster.id(0)).unwrap();
+
+    let call = node.driver().unwrap();
+    for _ in 0..2 {
+        let released = node.shutdown_within(Duration::from_millis(50)).await;
+        assert!(released.is_err(), "a call is still under way");
+    }
+    drop(call);
+    node.shutdown().await.unwrap();
+    // The store is free: a new node opens it.
+    cluster.start(0).await;
+    cluster.stop(0).await;
+}

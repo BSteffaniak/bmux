@@ -357,7 +357,7 @@ async fn keep_consensus_node(
         if let Some(running) = node.take() {
             // Before the node goes, so that no request finds neither it nor its start.
             starting = Some(nodes.starting());
-            if !release_out_of_space_node(&running, &nodes).await {
+            if !release_out_of_space_node(&running, &nodes, &activity).await {
                 return;
             }
             missing = true;
@@ -399,6 +399,7 @@ async fn keep_consensus_node(
 async fn release_out_of_space_node(
     node: &consensus_runtime::ConsensusNode,
     nodes: &consensus_network::ConsensusNodeRegistry,
+    activity: &consensus_network::Activity,
 ) -> bool {
     let Some(failure) = node.storage_failure().await else {
         return false;
@@ -408,15 +409,22 @@ async fn release_out_of_space_node(
     if !failure.out_of_space {
         return false;
     }
-    // Calls still in flight hold the store a little longer.
-    let released = match node.shutdown().await {
-        Ok(()) => nodes.remove(node_id).map(|_| ()),
-        Err(error) => Err(error),
-    };
-    if let Err(error) = &released {
-        switchy_log::error!(%node_id, %error, "consensus storage stays closed until the server restarts");
+    // Calls still in flight hold the store a little longer. However long that is, this node is
+    // replaced once they end.
+    let mut reported = false;
+    while let Err(error) = node.shutdown().await {
+        if activity.has_ended() {
+            return false;
+        }
+        if !std::mem::replace(&mut reported, true) {
+            switchy_log::error!(%node_id, %error, "consensus storage stays closed until they end");
+        }
     }
-    released.is_ok()
+    if let Err(error) = nodes.remove(node_id) {
+        switchy_log::error!(%node_id, %error, "consensus storage stays closed until the server restarts");
+        return false;
+    }
+    true
 }
 
 /// The founding membership is durable before the first election

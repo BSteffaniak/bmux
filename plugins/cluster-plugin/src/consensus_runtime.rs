@@ -622,6 +622,8 @@ pub struct RpcProviders {
 
 struct Inner {
     driver: switchy_thread::sync::Mutex<Option<Arc<Driver<AppliedView>>>>,
+    /// The driver of a node that stops, while calls that began before still use it.
+    stopping: switchy_thread::sync::Mutex<Option<Arc<Driver<AppliedView>>>>,
     rpc: switchy_thread::sync::Mutex<Option<RpcProviders>>,
     /// Inbound snapshot staging, closed during shutdown before the store.
     staging: switchy_thread::sync::Mutex<Option<Arc<SnapshotStaging>>>,
@@ -769,6 +771,7 @@ impl ConsensusNode {
         Ok(Self {
             inner: Arc::new(Inner {
                 driver: switchy_thread::sync::Mutex::new(Some(Arc::new(driver))),
+                stopping: switchy_thread::sync::Mutex::new(None),
                 rpc: switchy_thread::sync::Mutex::new(None),
                 staging: switchy_thread::sync::Mutex::new(Some(staging)),
                 status,
@@ -1398,18 +1401,13 @@ impl ConsensusNode {
         admission_term: u64,
     ) -> Result<(), ConsensusWriteError> {
         let mut progress = Progress::new(self);
-        let stalled = |what: &str| {
-            ConsensusWriteError::QuorumUnavailable(format!(
-                "membership change was not {what} while the cluster made no progress"
-            ))
-        };
         let driver = self.driver()?;
         let proposed = loop {
             validate_admission_term(admission_term, self.current_term())?;
             let attempt = self
                 .while_progressing(driver.change_membership(target.clone()), &mut progress)
                 .await
-                .ok_or_else(|| stalled("accepted"))?;
+                .ok_or_else(|| stalled_change("accepted"))?;
             match attempt {
                 Ok(identity) => break identity,
                 // Try again on the engine's next step (a learner catches up
@@ -1421,7 +1419,7 @@ impl ConsensusNode {
                     status.mark_unchanged();
                     self.while_progressing(status.changed(), &mut progress)
                         .await
-                        .ok_or_else(|| stalled("accepted"))?
+                        .ok_or_else(|| stalled_change("accepted"))?
                         .map_err(|_| {
                             ConsensusWriteError::Fatal("consensus engine stopped".into())
                         })?;
@@ -1429,7 +1427,21 @@ impl ConsensusNode {
                 Err(error) => return Err(self.write_error(error)),
             }
         };
+        self.membership_applied(&target, proposed, admission_term, &mut progress)
+            .await
+    }
+
+    /// Waits until the final configuration of the change to `target`, which the engine accepted
+    /// as `proposed`, is applied here.
+    async fn membership_applied(
+        &self,
+        target: &Membership,
+        proposed: LogIdentity,
+        admission_term: u64,
+        progress: &mut Progress,
+    ) -> Result<(), ConsensusWriteError> {
         let wanted = target.configurations()[0].clone();
+        let mut stopped = false;
         loop {
             let notified = self.inner.applied.changed.notified();
             if let Some(stored) = self.applied_membership()
@@ -1439,6 +1451,14 @@ impl ConsensusNode {
             {
                 return Ok(());
             }
+            // Nothing is applied here any more. Waiting on would also keep the store open.
+            if stopped {
+                return Err(ConsensusWriteError::Fatal(
+                    "consensus engine stopped before the membership change was applied here; its \
+                     outcome is unknown, the other voters may still commit it"
+                        .into(),
+                ));
+            }
             let mut status = self.status_watch();
             status.mark_unchanged();
             validate_admission_term(admission_term, self.current_term())?;
@@ -1446,13 +1466,14 @@ impl ConsensusNode {
             // one, elected meanwhile, finishes that, all this one sees is that its term is over.
             let moved = async {
                 switchy_async::select! {
-                    () = notified => {}
-                    _ = status.changed() => {}
+                    () = notified => false,
+                    changed = status.changed() => changed.is_err(),
                 }
             };
-            self.while_progressing(moved, &mut progress)
+            stopped = self
+                .while_progressing(moved, progress)
                 .await
-                .ok_or_else(|| stalled("committed"))?;
+                .ok_or_else(|| stalled_change("committed"))?;
         }
     }
 
@@ -2039,15 +2060,18 @@ impl ConsensusNode {
     /// ownership of the store.
     ///
     /// # Errors
-    /// Reports in-flight calls that outlived the bounded wait (durable
-    /// ownership is then released when they finish).
+    /// Reports in-flight calls that outlived the bounded wait. Durable
+    /// ownership is then released by the next call, or once they finish and
+    /// this node is dropped.
     pub async fn shutdown(&self) -> Result<(), String> {
-        let Some(mut driver) = self
-            .inner
-            .driver
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+        self.shutdown_within(SHUTDOWN_TIMEOUT).await
+    }
+
+    async fn shutdown_within(&self, patience: Duration) -> Result<(), String> {
+        let take = |slot: &switchy_thread::sync::Mutex<Option<_>>| {
+            slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+        };
+        let Some(mut driver) = take(&self.inner.driver).or_else(|| take(&self.inner.stopping))
         else {
             return Ok(());
         };
@@ -2065,7 +2089,7 @@ impl ConsensusNode {
         {
             task.abort();
         }
-        let deadline = bmux_plugin_sdk::rt::time::Instant::now() + SHUTDOWN_TIMEOUT;
+        let deadline = bmux_plugin_sdk::rt::time::Instant::now() + patience;
         let driver = loop {
             match Arc::try_unwrap(driver) {
                 Ok(driver) => break driver,
@@ -2073,7 +2097,12 @@ impl ConsensusNode {
                     driver = shared;
                     bmux_plugin_sdk::rt::time::sleep(Duration::from_millis(10)).await;
                 }
-                Err(_) => {
+                Err(shared) => {
+                    *self
+                        .inner
+                        .stopping
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(shared);
                     return Err("in-flight consensus calls outlived the shutdown deadline".into());
                 }
             }
@@ -2100,6 +2129,12 @@ impl ConsensusNode {
         driver.shutdown().await;
         Ok(())
     }
+}
+
+fn stalled_change(what: &str) -> ConsensusWriteError {
+    ConsensusWriteError::QuorumUnavailable(format!(
+        "membership change was not {what} while the cluster made no progress"
+    ))
 }
 
 fn stopped(reason: Option<StopReason>) -> String {

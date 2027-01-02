@@ -554,3 +554,22 @@ async fn a_node_whose_disk_was_full_says_so_and_a_new_one_goes_on() {
         Ok(b"after".to_vec())
     );
 }
+
+/// A command may be on its way while the node stops. Its caller must not wait for ever: it holds the
+/// driver, without which the store is not released and no new node starts.
+#[switchy_async::test]
+async fn a_command_sent_while_the_node_stops_is_refused() {
+    let cluster = Cluster::new(&[1]);
+    let id = cluster.leader(&BTreeSet::new()).await;
+    let driver = cluster.driver(id);
+    let on_its_way = driver.commands.reserve().await.expect("the node runs");
+
+    cluster.disks[&id].lock().unwrap().full = true;
+    assert!(driver.propose(b"lost".to_vec()).await.is_err());
+    driver.commands.closed().await;
+
+    let (respond, receive) = oneshot::channel();
+    on_its_way.send(Command::Read { respond });
+    let answer = bmux_plugin_sdk::rt::time::timeout(Duration::from_secs(5), receive).await;
+    assert!(answer.expect("the caller is told").is_err());
+}
