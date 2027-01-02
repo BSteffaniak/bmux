@@ -5,3 +5,7 @@ os = "ubuntu"
 
 [[config.dependencies]]
 command = "sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers"
+
+# On the software adapter that Windows brings along (WARP).
+[[config]]
+os = "windows"
