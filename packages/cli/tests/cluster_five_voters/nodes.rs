@@ -148,14 +148,19 @@ impl Node {
         // Several files have the same lines, which begin with the time.
         lines.sort_unstable();
         lines.dedup();
-        let last = &lines[lines.len().saturating_sub(40)..];
+        // What failed and what came back may be long ago, behind repeated warnings.
+        let (notable, others): (Vec<_>, Vec<_>) = lines
+            .into_iter()
+            .partition(|line| line.contains("ERROR") || line.contains("runs again"));
+        let tail = |lines: &[&str]| lines[lines.len().saturating_sub(40)..].join("\n");
         format!(
-            "--- {} ({}, running={}, {:?})\n{}",
+            "--- {} ({}, running={}, {:?})\n{}\n...\n{}",
             self.name,
             self.id,
             self.running,
             self.faults.struck(),
-            last.join("\n")
+            tail(&notable),
+            tail(&others)
         )
     }
 
