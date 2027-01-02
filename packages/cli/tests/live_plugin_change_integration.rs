@@ -620,7 +620,7 @@ async fn an_installed_plugin_cannot_have_the_marketplace_ask_for_it() {
     let through = listings[2].clone();
     let mut done_for_it = Vec::new();
     let mut refused = |line: &str, refusal: &str| {
-        let (done, said) = outcome(&["plugin", "run", PLUGIN, "ask", "--line", line]);
+        let (done, said) = outcome(&["plugin", "run", PLUGIN, "pass-on", "--line", line]);
         let refused = said.replace('_', "-").to_lowercase().contains(refusal);
         if !refused {
             done_for_it.push(format!("{line}: {done} {said}"));

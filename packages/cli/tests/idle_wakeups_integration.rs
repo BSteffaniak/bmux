@@ -106,12 +106,11 @@ impl Idle {
         args.push(bmux.to_str().expect("UTF-8 path").to_owned());
         args.extend(program.iter().map(|&argument| argument.to_owned()));
         let started = idle.drive(&args);
-        assert!(
-            started.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&started.stdout),
-            String::from_utf8_lossy(&started.stderr)
-        );
+        let said = [&started.stdout[..], &started.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        // It counts as started, too, when it ended at once.
+        let runs = started.status.success() && !said.contains("program EXITED");
+        assert!(runs, "bmux does not run: {said}");
         idle
     }
 
@@ -373,10 +372,11 @@ fn copies(count: usize, root: &Path) -> String {
     let original = std::fs::read(&library).expect("read the example plugin");
     let mut config = String::new();
     for copy in 0..count {
-        // Its command's name would be taken by another copy, too.
+        // Its commands' names would be taken by another copy, too.
         let names = [
             (EXAMPLE, format!("example.l{copy:03}")),
             ("edition", format!("e{copy:06}")),
+            ("pass-on", format!("p{copy:06}")),
         ];
         let mut bytes = original.clone();
         let mut manifest = sidecar.replace(
